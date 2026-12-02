@@ -33,6 +33,8 @@ type PromotionRow = {
   discount_amount: number | null;
   promo_text_raw: string | null;
   notes: string | null;
+  updated_by_name: string | null;
+  updated_at: string | null;
 };
 
 type DistributorGroup = {
@@ -206,6 +208,28 @@ function prettyDate(value: string | null) {
   return value;
 }
 
+// e.g. "Dec 2, 2026, 11:20 AM" in the viewer's local time zone.
+function prettyDateTime(value: string | null) {
+  if (!value) return "";
+  const d = new Date(value);
+  if (isNaN(d.getTime())) return "";
+  return d.toLocaleString("en-US", {
+    month: "short", day: "numeric", year: "numeric",
+    hour: "numeric", minute: "2-digit",
+  });
+}
+
+// Shown next to Edit / Copy / delete. Hidden when nobody is recorded yet.
+function LastEdited({ item }: { item: PromotionRow }) {
+  if (!item.updated_by_name?.trim()) return null;
+  const when = prettyDateTime(item.updated_at);
+  return (
+    <span className="text-xs text-gray-500">
+      Last Edited by {item.updated_by_name}{when ? ` at ${when}` : ""}
+    </span>
+  );
+}
+
 function getPromoStart(rows: PromotionRow[]) {
   return rows.map((r) => r.start_date).filter(Boolean).sort()[0] ?? null;
 }
@@ -297,6 +321,8 @@ function normalizeStageRow(r: any): PromotionRow {
     discount_amount: r.discount_amount != null ? Number(r.discount_amount) : null,
     promo_text_raw: r.promo_text_raw ?? null,
     notes: r.notes ?? null,
+    updated_by_name: r.updated_by_name ?? null,
+    updated_at: r.updated_at ?? null,
   };
 }
 
@@ -1343,6 +1369,7 @@ function PromotionsInner() {
                           ) : (
                             <button type="button" onClick={() => setDeletingItem(item)} className="text-xs text-gray-400 hover:text-red-500" title="Delete promotion">🗑</button>
                           )}
+                          <LastEdited item={item} />
                         </div>
                       )}
                     </div>
@@ -1458,6 +1485,7 @@ function PromotionsInner() {
                                               ) : (
                                                 <button type="button" onClick={() => setDeletingItem(item)} className="text-xs text-gray-400 hover:text-red-500" title="Delete promotion">🗑</button>
                                               )}
+                                              <LastEdited item={item} />
                                             </div>
                                           )}
                                         </div>
