@@ -82,7 +82,8 @@ type RetailerGroup = {
 
 type BrandOption = { id: string; name: string };
 type RetailerOption = { id: string; name: string; banner: string | null; distributor: string | null };
-type SkuOption = { upc: string; sku_description: string };
+// `key` uniquely identifies a row; several SKUs can share a UPC.
+type SkuOption = { key: string; upc: string; sku_description: string };
 
 type BulkForm = {
   promo_type: string;
@@ -800,17 +801,17 @@ function PromotionsInner() {
     // All SKUs for this brand — no authorization or status restriction
     const { data: bpData } = await supabase
       .from("brand_products")
-      .select("retail_upc,description")
+      .select("id,retail_upc,description")
       .eq("brand_id", bulkBrandId)
       .neq("status", "archived")
       .order("description");
 
-    const skus: SkuOption[] = ((bpData ?? []) as { retail_upc: string | null; description: string }[])
+    const skus: SkuOption[] = ((bpData ?? []) as { id: string; retail_upc: string | null; description: string }[])
       .filter((p) => p.retail_upc)
-      .map((p) => ({ upc: p.retail_upc!, sku_description: p.description }));
+      .map((p) => ({ key: String(p.id), upc: p.retail_upc!, sku_description: p.description }));
 
     setBulkSkus(skus);
-    setBulkSelected(new Set(skus.map((s) => s.upc)));
+    setBulkSelected(new Set(skus.map((s) => s.key)));
 
     setBulkLoadingStep(false);
     setBulkStep(3);
@@ -855,7 +856,7 @@ function PromotionsInner() {
     setBulkError("");
 
     const yearNum = parseInt(bulkForm.promo_year, 10);
-    const selectedSkus = bulkSkus.filter((s) => bulkSelected.has(s.upc));
+    const selectedSkus = bulkSkus.filter((s) => bulkSelected.has(s.key));
 
     const insertRows: object[] = [];
     for (const month of Array.from(bulkSelectedMonths).sort((a, b) => a - b)) {
@@ -1102,7 +1103,7 @@ function PromotionsInner() {
     const seenUpcs = new Set<string>();
     const skus: SkuOption[] = pg.rows
       .filter((r) => r.unit_upc && !seenUpcs.has(r.unit_upc!) && !!seenUpcs.add(r.unit_upc!))
-      .map((r) => ({ upc: r.unit_upc!, sku_description: r.sku_description || "" }));
+      .map((r) => ({ key: r.unit_upc!, upc: r.unit_upc!, sku_description: r.sku_description || "" }));
     setBulkBrandId(firstRow.brand_id ?? "");
     setBulkBrandName(brandGroup.brand_name);
     setBulkRetailerId(firstRow.retailer_id ?? "");
@@ -1110,7 +1111,7 @@ function PromotionsInner() {
     setBulkRetailerBanner(group.retailer_banner);
     setBulkRetailerDistributor(firstRow.distributor);
     setBulkSkus(skus);
-    setBulkSelected(new Set(skus.map((s) => s.upc)));
+    setBulkSelected(new Set(skus.map((s) => s.key)));
     setBulkSelectedMonths(new Set());
     setBulkForm({
       ...EMPTY_BULK_FORM,
@@ -1128,7 +1129,7 @@ function PromotionsInner() {
 
   function openDuplicateItem(item: PromotionRow) {
     const skus: SkuOption[] = item.unit_upc
-      ? [{ upc: item.unit_upc, sku_description: item.sku_description || "" }]
+      ? [{ key: item.unit_upc, upc: item.unit_upc, sku_description: item.sku_description || "" }]
       : [];
     setBulkBrandId(item.brand_id ?? "");
     setBulkBrandName(item.brand_name || "");
@@ -1137,7 +1138,7 @@ function PromotionsInner() {
     setBulkRetailerBanner(item.retailer_banner ?? null);
     setBulkRetailerDistributor(item.distributor);
     setBulkSkus(skus);
-    setBulkSelected(new Set(skus.map((s) => s.upc)));
+    setBulkSelected(new Set(skus.map((s) => s.key)));
     setBulkSelectedMonths(new Set());
     setBulkForm({
       ...EMPTY_BULK_FORM,
@@ -1500,7 +1501,7 @@ function PromotionsInner() {
     const empty = <span className="text-muted-foreground italic">(empty)</span>;
     const show = (v: string | null | undefined) => (v && v.trim() ? v : empty);
     const labelFor = (opts: { value: string; label: string }[], v: string) => opts.find((o) => o.value === v)?.label ?? v;
-    const selectedSkus = bulkSkus.filter((s) => bulkSelected.has(s.upc));
+    const selectedSkus = bulkSkus.filter((s) => bulkSelected.has(s.key));
     const months = Array.from(bulkSelectedMonths).sort((a, b) => a - b).map(monthLabel).join(", ");
     const rows: [string, React.ReactNode][] = [
       ["Brand", show(bulkBrandName)],
@@ -1540,7 +1541,7 @@ function PromotionsInner() {
             {selectedSkus.length === 0 ? empty : (
               <ul className="max-h-40 overflow-y-auto rounded border divide-y" style={{ borderColor: "var(--border)" }}>
                 {selectedSkus.map((sku) => (
-                  <li key={sku.upc} className="flex justify-between gap-3 px-2 py-1">
+                  <li key={sku.key} className="flex justify-between gap-3 px-2 py-1">
                     <span className="text-foreground truncate">{sku.sku_description || "(empty)"}</span>
                     {sku.upc && <span className="text-muted-foreground font-mono text-xs shrink-0">{sku.upc}</span>}
                   </li>
@@ -1629,7 +1630,7 @@ function PromotionsInner() {
             <div className="text-sm font-medium text-foreground">{bulkBrandName} → {bulkRetailerBanner || bulkRetailerName}</div>
             <div className="flex items-center gap-3">
               <label className="text-xs text-muted-foreground">Authorized SKUs ({bulkSelected.size} of {bulkSkus.length} selected)</label>
-              <button onClick={() => setBulkSelected(new Set(bulkSkus.map((s) => s.upc)))} className="text-xs underline text-muted-foreground hover:text-foreground">All</button>
+              <button onClick={() => setBulkSelected(new Set(bulkSkus.map((s) => s.key)))} className="text-xs underline text-muted-foreground hover:text-foreground">All</button>
               <button onClick={() => setBulkSelected(new Set())} className="text-xs underline text-muted-foreground hover:text-foreground">None</button>
             </div>
             {bulkSkus.length === 0 ? (
@@ -1637,10 +1638,10 @@ function PromotionsInner() {
             ) : (
               <div className="max-h-64 overflow-y-auto border border-border rounded-lg divide-y divide-border">
                 {bulkSkus.map((sku) => (
-                  <label key={sku.upc} className="flex items-center gap-3 px-3 py-2 cursor-pointer hover:bg-secondary text-sm">
-                    <input type="checkbox" checked={bulkSelected.has(sku.upc)} onChange={(e) => {
+                  <label key={sku.key} className="flex items-center gap-3 px-3 py-2 cursor-pointer hover:bg-secondary text-sm">
+                    <input type="checkbox" checked={bulkSelected.has(sku.key)} onChange={(e) => {
                       const next = new Set(bulkSelected);
-                      e.target.checked ? next.add(sku.upc) : next.delete(sku.upc);
+                      e.target.checked ? next.add(sku.key) : next.delete(sku.key);
                       setBulkSelected(next);
                     }} />
                     <div>
