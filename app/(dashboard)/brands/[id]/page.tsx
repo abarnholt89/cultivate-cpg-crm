@@ -196,6 +196,7 @@ export default function BrandDashboardPage() {
 
   // new state
   const [repName, setRepName] = useState<string | null>(null);
+  const [brandCategories, setBrandCategories] = useState<string[]>([]);
   const [activityBannerCount, setActivityBannerCount] = useState(0);
   const [bannerSubtext, setBannerSubtext] = useState("");
   const [messagesByRetailer, setMessagesByRetailer] = useState<Record<string, MsgSummary>>({});
@@ -238,6 +239,22 @@ export default function BrandDashboardPage() {
       if (brandError) { setError(brandError.message); return; }
       if (!brandData) { setError("Brand not found."); return; }
       setBrand(brandData);
+
+      // ── categories shown as tags under the brand name (best-effort) ──────
+      const { data: catData } = await supabase
+        .from("brand_category_access")
+        .select("universal_category")
+        .eq("brand_id", brandId);
+      const seenCats = new Set<string>();
+      const cats: string[] = [];
+      for (const row of (catData ?? []) as { universal_category: string | null }[]) {
+        const c = row.universal_category?.trim();
+        if (!c || seenCats.has(c.toLowerCase())) continue;
+        seenCats.add(c.toLowerCase());
+        cats.push(c);
+      }
+      cats.sort((a, b) => a.localeCompare(b));
+      setBrandCategories(cats);
 
       const [pipelineResponse, calendarResponse, authorizedResponse, msgsResponse, manualTimingResponse, promotionsResponse, dismissalsResponse, submissionsResponse] =
         await Promise.all([
@@ -738,16 +755,25 @@ export default function BrandDashboardPage() {
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-3xl font-bold mt-2">{brand?.name ?? "Brand"}</h1>
-          <p className="text-gray-500 mt-1 text-sm">
-            Brand dashboard
-            {repName ? (
-              <>
-                {" · "}
-                <span className="font-medium text-gray-700">{repName}</span>
-                {" is your account lead"}
-              </>
-            ) : null}
-          </p>
+          {brandCategories.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 mt-2">
+              {brandCategories.map((cat) => (
+                <span
+                  key={cat}
+                  className="text-xs px-2 py-0.5 rounded-md font-medium"
+                  style={{ background: "var(--sidebar)", color: "var(--sidebar-foreground)" }}
+                >
+                  {cat}
+                </span>
+              ))}
+            </div>
+          )}
+          {repName ? (
+            <p className="text-gray-500 mt-1 text-sm">
+              <span className="font-medium text-gray-700">{repName}</span>
+              {" is your account lead"}
+            </p>
+          ) : null}
           {error ? <div className="text-red-600 text-sm mt-2">{error}</div> : null}
           {/* Internal-only status badge — never visible to client role */}
           {role !== null && role !== "client" && (brand?.brand_status || brand?.cultivate_lead || brand?.tier) && (
