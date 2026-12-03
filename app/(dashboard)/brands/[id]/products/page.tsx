@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react"
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { supabase } from "@/lib/supabaseClient";
+import AddProductsSheet from "@/components/products/AddProductsSheet";
 
 type Role = "admin" | "rep" | "client" | null;
 
@@ -39,39 +40,6 @@ type Product = {
 type Brand = { id: string; name: string };
 type Retailer = { id: string; name: string; banner: string | null };
 type DcCode = { code: string; name: string };
-
-type EditForm = {
-  description: string;
-  retail_upc: string;
-  size: string;
-  uom: string;
-  kehe_item: string;
-  unfi_east_item: string;
-  unfi_west_item: string;
-  cost: string;
-  kehe_cost: string;
-  unfi_cost: string;
-  case_cost: string;
-  srp: string;
-  unit_pack: string;
-  inner_pack: string;
-  master_case_pack: string;
-  ti: string;
-  hi: string;
-  cert_non_gmo: boolean;
-  cert_organic: boolean;
-  cert_gluten_free: boolean;
-  cert_kosher: boolean;
-  cert_vegan: boolean;
-};
-
-const EMPTY_FORM: EditForm = {
-  description: "", retail_upc: "", size: "", uom: "", kehe_item: "", unfi_east_item: "",
-  unfi_west_item: "", cost: "", kehe_cost: "", unfi_cost: "", case_cost: "", srp: "",
-  unit_pack: "", inner_pack: "", master_case_pack: "", ti: "", hi: "",
-  cert_non_gmo: false, cert_organic: false, cert_gluten_free: false, cert_kosher: false,
-  cert_vegan: false,
-};
 
 const PRODUCT_SELECT = [
   "id", "brand_id", "description", "retail_upc", "size", "uom",
@@ -128,9 +96,6 @@ export default function BrandProductsPage() {
   const [showArchived, setShowArchived] = useState(false);
 
   const [addOpen, setAddOpen] = useState(false);
-  const [form, setForm] = useState<EditForm>(EMPTY_FORM);
-  const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState("");
 
   const csvRef = useRef<HTMLInputElement>(null);
   const [csvUploading, setCsvUploading] = useState(false);
@@ -138,14 +103,19 @@ export default function BrandProductsPage() {
 
   const [query, setQuery] = useState("");
 
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editForm, setEditForm] = useState<EditForm>(EMPTY_FORM);
-  const [editSaving, setEditSaving] = useState(false);
-  const [editError, setEditError] = useState("");
 
   // Tab state
   const [activeTab, setActiveTab] = useState<"products" | "apl" | "dc">("products");
   const [copyMode, setCopyMode] = useState(false);
+  // Edit Mode: every editable cell becomes an input that saves on blur / Enter.
+  const [editMode, setEditMode] = useState(false);
+  // Edits are staged here (product id → changed fields) and only written to
+  // Supabase when the user clicks "Save Changes" on exit.
+  const [pendingEdits, setPendingEdits] = useState<Record<string, Partial<Product>>>({});
+  const [cellErrors, setCellErrors] = useState<Record<string, string>>({});
+  const [exitPromptOpen, setExitPromptOpen] = useState(false);
+  const [savingEdits, setSavingEdits] = useState(false);
+  const [saveEditsError, setSaveEditsError] = useState("");
   const [selectedCells, setSelectedCells] = useState<Set<string>>(new Set());
   const [copyConfirm, setCopyConfirm] = useState(false);
   const [includeHeaders, setIncludeHeaders] = useState(true);
@@ -448,106 +418,16 @@ export default function BrandProductsPage() {
 
   const dcProducts = useMemo(() => products.filter((p) => p.status === "active"), [products]);
 
-  async function addProduct() {
-    if (!form.description.trim()) { setSaveError("Description is required"); return; }
-    setSaving(true);
-    setSaveError("");
-    const { data, error } = await supabase
-      .from("brand_products")
-      .insert({
-        brand_id: brandId,
-        description: form.description.trim(),
-        retail_upc: form.retail_upc.trim() || null,
-        size: form.size.trim() || null,
-        srp: form.srp ? parseFloat(form.srp) : null,
-        cost: form.cost ? parseFloat(form.cost) : null,
-        status: "active",
-      })
-      .select(PRODUCT_SELECT)
-      .single();
-
-    if (error) { setSaveError(error.message); setSaving(false); return; }
-    setProducts((prev) => [...prev, data as unknown as Product].sort((a, b) => a.description.localeCompare(b.description)));
-    setForm(EMPTY_FORM);
-    setAddOpen(false);
-    setSaving(false);
-  }
-
-  async function archiveProduct(id: string) {
-    await supabase.from("brand_products").update({ status: "archived" }).eq("id", id);
-    setProducts((prev) => prev.map((p) => p.id === id ? { ...p, status: "archived" } : p));
-  }
-
-  async function restoreProduct(id: string) {
-    await supabase.from("brand_products").update({ status: "active" }).eq("id", id);
-    setProducts((prev) => prev.map((p) => p.id === id ? { ...p, status: "active" } : p));
-  }
-
-  function startEdit(product: Product) {
-    setEditingId(product.id);
-    setEditForm({
-      description: product.description,
-      retail_upc: product.retail_upc ?? "",
-      size: product.size ?? "",
-      uom: product.uom ?? "",
-      kehe_item: product.kehe_item ?? "",
-      unfi_east_item: product.unfi_east_item ?? "",
-      unfi_west_item: product.unfi_west_item ?? "",
-      cost: product.cost != null ? String(product.cost) : "",
-      kehe_cost: product.kehe_cost != null ? String(product.kehe_cost) : "",
-      unfi_cost: product.unfi_cost != null ? String(product.unfi_cost) : "",
-      case_cost: product.case_cost != null ? String(product.case_cost) : "",
-      srp: product.srp != null ? String(product.srp) : "",
-      unit_pack: product.unit_pack ?? "",
-      inner_pack: product.inner_pack ?? "",
-      master_case_pack: product.master_case_pack ?? "",
-      ti: product.ti != null ? String(product.ti) : "",
-      hi: product.hi != null ? String(product.hi) : "",
-      cert_non_gmo: product.cert_non_gmo ?? false,
-      cert_organic: product.cert_organic ?? false,
-      cert_gluten_free: product.cert_gluten_free ?? false,
-      cert_kosher: product.cert_kosher ?? false,
-      cert_vegan: product.cert_vegan ?? false,
-    });
-    setEditError("");
-  }
-
-  function cancelEdit() { setEditingId(null); setEditError(""); }
-
-  async function saveEdit() {
-    if (!editingId) return;
-    if (!editForm.description.trim()) { setEditError("Description is required"); return; }
-    setEditSaving(true);
-    setEditError("");
-    const updates = {
-      description: editForm.description.trim(),
-      retail_upc: editForm.retail_upc.trim() || null,
-      size: editForm.size.trim() || null,
-      uom: editForm.uom.trim() || null,
-      kehe_item: editForm.kehe_item.trim() || null,
-      unfi_east_item: editForm.unfi_east_item.trim() || null,
-      unfi_west_item: editForm.unfi_west_item.trim() || null,
-      cost: editForm.cost ? parseFloat(editForm.cost) : null,
-      kehe_cost: editForm.kehe_cost ? parseFloat(editForm.kehe_cost) : null,
-      unfi_cost: editForm.unfi_cost ? parseFloat(editForm.unfi_cost) : null,
-      case_cost: editForm.case_cost ? parseFloat(editForm.case_cost) : null,
-      srp: editForm.srp ? parseFloat(editForm.srp) : null,
-      unit_pack: editForm.unit_pack.trim() || null,
-      inner_pack: editForm.inner_pack.trim() || null,
-      master_case_pack: editForm.master_case_pack.trim() || null,
-      ti: editForm.ti ? parseFloat(editForm.ti) : null,
-      hi: editForm.hi ? parseFloat(editForm.hi) : null,
-      cert_non_gmo: editForm.cert_non_gmo || null,
-      cert_organic: editForm.cert_organic || null,
-      cert_gluten_free: editForm.cert_gluten_free || null,
-      cert_kosher: editForm.cert_kosher || null,
-      cert_vegan: editForm.cert_vegan || null,
-    };
-    const { error } = await supabase.from("brand_products").update(updates).eq("id", editingId);
-    if (error) { setEditError(error.message); setEditSaving(false); return; }
-    setProducts((prev) => prev.map((p) => p.id === editingId ? { ...p, ...updates } : p));
-    setEditingId(null);
-    setEditSaving(false);
+  // Status dropdown: "Active" = status 'active', "Archived" = status 'archived'
+  // (the database value is unchanged, so archived SKUs stay hidden elsewhere).
+  async function setProductStatus(id: string, status: "active" | "archived") {
+    const prevStatus = products.find((p) => p.id === id)?.status;
+    setProducts((prev) => prev.map((p) => p.id === id ? { ...p, status } : p));
+    const { error: err } = await supabase.from("brand_products").update({ status }).eq("id", id);
+    if (err) {
+      setProducts((prev) => prev.map((p) => p.id === id ? { ...p, status: prevStatus ?? p.status } : p));
+      setError(`Status not saved: ${err.message}`);
+    }
   }
 
   async function handleCsvUpload(file: File) {
@@ -588,7 +468,6 @@ export default function BrandProductsPage() {
   const thStyle = "px-3 py-2 font-medium text-muted-foreground whitespace-nowrap text-left text-xs";
   const tdStyle = "px-3 py-2 text-xs whitespace-nowrap";
   const groupTh = "px-3 py-1 text-xs font-semibold text-white/80 text-center";
-  const totalCols = 22 + (isRepOrAdmin ? 1 : 0);
 
   // Shared tab button style
   function tabCls(tab: string) {
@@ -687,6 +566,122 @@ export default function BrandProductsPage() {
     }, 50);
   }
 
+  // ── Edit Mode (per-cell editing) ────────────────────────────────────────
+  type CellKind = "text" | "money" | "number" | "bool";
+  type EditableField =
+    | "description" | "retail_upc" | "size" | "uom" | "kehe_item" | "unfi_east_item" | "unfi_west_item"
+    | "cost" | "kehe_cost" | "unfi_cost" | "case_cost" | "srp"
+    | "unit_pack" | "inner_pack" | "master_case_pack" | "ti" | "hi"
+    | "cert_non_gmo" | "cert_organic" | "cert_gluten_free" | "cert_kosher" | "cert_vegan";
+
+  const pendingCount = Object.values(pendingEdits).reduce((n, patch) => n + Object.keys(patch).length, 0);
+
+  // Same parsing rules as the product Edit form used.
+  function parseCell(field: EditableField, kind: CellKind, raw: string | boolean): { value: string | number | boolean | null } | { error: string } {
+    if (kind === "bool") return { value: raw ? true : null };
+    if (kind === "text") {
+      const v = String(raw).trim() || null;
+      if (field === "description" && !v) return { error: "Description is required." };
+      return { value: v };
+    }
+    const t = String(raw).trim().replace(/^\$/, "");
+    if (t === "") return { value: null };
+    const n = parseFloat(t);
+    return isNaN(n) ? { error: `"${raw}" is not a number.` } : { value: n };
+  }
+
+  // Stage a cell change locally; nothing is written until Save Changes.
+  function stageCell(product: Product, field: EditableField, kind: CellKind, raw: string | boolean) {
+    const key = `${product.id}|${field}`;
+    const parsed = parseCell(field, kind, raw);
+    if ("error" in parsed) { setCellErrors((e) => ({ ...e, [key]: parsed.error })); return; }
+    setCellErrors((e) => { const n = { ...e }; delete n[key]; return n; });
+    setPendingEdits((prev) => {
+      const patch = { ...(prev[product.id] ?? {}) } as Record<string, unknown>;
+      if ((product[field] ?? null) === parsed.value) delete patch[field];
+      else patch[field] = parsed.value;
+      const next = { ...prev };
+      if (Object.keys(patch).length) next[product.id] = patch as Partial<Product>;
+      else delete next[product.id];
+      return next;
+    });
+  }
+
+  function leaveEditMode() {
+    setEditMode(false);
+    setPendingEdits({});
+    setCellErrors({});
+    setExitPromptOpen(false);
+    setSaveEditsError("");
+  }
+
+  // Exit Edit Mode: ask Save / Cancel only if something changed.
+  function requestExitEditMode() {
+    if (pendingCount === 0 && Object.keys(cellErrors).length === 0) leaveEditMode();
+    else { setSaveEditsError(""); setExitPromptOpen(true); }
+  }
+
+  async function saveAllEdits() {
+    setSavingEdits(true);
+    setSaveEditsError("");
+    const failed: Record<string, Partial<Product>> = {};
+    const messages: string[] = [];
+    for (const [id, patch] of Object.entries(pendingEdits)) {
+      const { error } = await supabase.from("brand_products").update(patch).eq("id", id);
+      if (error) { failed[id] = patch; messages.push(error.message); continue; }
+      setProducts((prev) => prev.map((p) => (p.id === id ? { ...p, ...patch } : p)));
+    }
+    setSavingEdits(false);
+    if (messages.length) {
+      // Keep only the failed edits so the user can retry or cancel them.
+      setPendingEdits(failed);
+      setSaveEditsError(`${Object.keys(failed).length} SKU(s) not saved: ${[...new Set(messages)].join("; ")}`);
+      return;
+    }
+    leaveEditMode();
+  }
+
+  function editCell(product: Product, field: EditableField, kind: CellKind) {
+    const key = `${product.id}|${field}`;
+    const staged = pendingEdits[product.id];
+    const isChanged = !!staged && field in staged;
+    const shown = isChanged ? staged[field] : product[field];
+    const err = cellErrors[key];
+    const changedStyle = isChanged ? { background: "#fef9c3" } : {};
+    if (kind === "bool") {
+      return (
+        <input
+          type="checkbox"
+          checked={!!shown}
+          onChange={(e) => stageCell(product, field, kind, e.target.checked)}
+          style={isChanged ? { outline: "2px solid #facc15" } : undefined}
+        />
+      );
+    }
+    const initial = shown == null ? "" : String(shown);
+    return (
+      <input
+        key={`${key}|${initial}`}
+        type="text"
+        defaultValue={initial}
+        title={err}
+        inputMode={kind === "text" ? undefined : "decimal"}
+        onBlur={(e) => { if (e.target.value !== initial || err) stageCell(product, field, kind, e.target.value); }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+          if (e.key === "Escape") { (e.target as HTMLInputElement).value = initial; (e.target as HTMLInputElement).blur(); }
+        }}
+        className={`w-full min-w-[70px] rounded px-1.5 py-0.5 text-xs ${field === "retail_upc" ? "font-mono" : ""}`}
+        style={{
+          border: `1px solid ${err ? "#ef4444" : isChanged ? "#facc15" : "var(--border)"}`,
+          background: "var(--background)",
+          color: "var(--foreground)",
+          ...changedStyle,
+        }}
+      />
+    );
+  }
+
   function mkSelStyle(rowIdx: number, col: string, base?: CSSProperties): CSSProperties {
     if (!copyMode) return base ?? {};
     const isSel = selectedCells.has(`${rowIdx}-${col}`);
@@ -751,7 +746,7 @@ export default function BrandProductsPage() {
               </>
             )}
             <button
-              onClick={() => { setCopyMode((v) => { if (v) setSelectedCells(new Set()); return !v; }); }}
+              onClick={() => { if (editMode) { requestExitEditMode(); return; } setCopyMode((v) => { if (v) setSelectedCells(new Set()); return !v; }); }}
               className="px-3 py-2 rounded-lg text-sm font-medium border transition-colors whitespace-nowrap"
               style={copyMode
                 ? { background: "#0d9488", color: "#fff", borderColor: "#0d9488" }
@@ -759,6 +754,21 @@ export default function BrandProductsPage() {
             >
               {copyMode ? "Exit Copy Mode" : "Copy Mode"}
             </button>
+            {isRepOrAdmin && (
+              <button
+                onClick={() => {
+                  if (editMode) { requestExitEditMode(); return; }
+                  setCopyMode(false); setSelectedCells(new Set());
+                  setEditMode(true);
+                }}
+                className="px-3 py-2 rounded-lg text-sm font-medium border transition-colors whitespace-nowrap"
+                style={editMode
+                  ? { background: "var(--sidebar)", color: "var(--sidebar-foreground)", borderColor: "var(--sidebar)" }
+                  : { border: "1px solid var(--border)", background: "var(--card)", color: "var(--muted-foreground)" }}
+              >
+                {editMode ? `Exit Edit Mode${pendingCount ? ` (${pendingCount})` : ""}` : "Edit Mode"}
+              </button>
+            )}
             {copyMode && selectedCells.size > 0 && (
               <>
                 <button
@@ -786,6 +796,54 @@ export default function BrandProductsPage() {
             )}
           </div>
 
+          {editMode && (
+            <div className="rounded-lg px-3 py-2 text-xs" style={{ background: "var(--accent)", border: "1px solid var(--border)", color: "var(--accent-foreground)" }}>
+              Edit Mode is on — click a cell and type. Changed cells turn yellow; nothing is saved until you click Exit Edit Mode → Save Changes. Esc undoes the cell you&apos;re typing in.
+              {pendingCount > 0 && <span className="ml-2 font-medium">{pendingCount} unsaved change{pendingCount !== 1 ? "s" : ""}</span>}
+              {Object.keys(cellErrors).length > 0 && (
+                <span className="ml-2 font-medium text-red-600">{Object.values(cellErrors)[0]}</span>
+              )}
+            </div>
+          )}
+
+          {exitPromptOpen && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+              <div className="w-full max-w-sm rounded-xl border bg-background p-5 shadow-xl space-y-3">
+                <h2 className="text-base font-semibold text-foreground">Save your changes?</h2>
+                <p className="text-sm text-muted-foreground">
+                  {pendingCount > 0
+                    ? `You have ${pendingCount} unsaved change${pendingCount !== 1 ? "s" : ""} across ${Object.keys(pendingEdits).length} SKU${Object.keys(pendingEdits).length !== 1 ? "s" : ""}.`
+                    : "Some cells have invalid values and can't be saved."}
+                  {" "}Cancel discards them.
+                </p>
+                {Object.keys(cellErrors).length > 0 && (
+                  <p className="text-xs text-red-600">{Object.keys(cellErrors).length} cell(s) with invalid values will not be saved.</p>
+                )}
+                {saveEditsError && <p className="text-xs text-red-600">{saveEditsError}</p>}
+                <div className="flex justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={leaveEditMode}
+                    disabled={savingEdits}
+                    className="px-3 py-1.5 rounded-lg text-sm border disabled:opacity-50"
+                    style={{ borderColor: "var(--border)", color: "var(--muted-foreground)" }}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={saveAllEdits}
+                    disabled={savingEdits || pendingCount === 0}
+                    className="px-3 py-1.5 rounded-lg text-sm font-medium disabled:opacity-50"
+                    style={{ background: "var(--sidebar)", color: "var(--sidebar-foreground)" }}
+                  >
+                    {savingEdits ? "Saving…" : "Save Changes"}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           {copyMode && (
             <div className="flex items-center gap-4 rounded-lg px-3 py-2 text-xs text-teal-700" style={{ background: "#f0fdfa", border: "1px solid #99f6e4" }}>
               <span>{selectedCells.size === 0 ? "Click cells to select them, then click Copy Selected." : `${selectedCells.size} cell${selectedCells.size !== 1 ? "s" : ""} selected`}</span>
@@ -799,38 +857,15 @@ export default function BrandProductsPage() {
           {csvStatus && <p className="text-sm text-muted-foreground">{csvStatus}</p>}
 
           {addOpen && isRepOrAdmin && (
-            <div className="rounded-xl border border-border bg-card p-4 space-y-3">
-              <div className="text-sm font-semibold text-foreground">New Product</div>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <div className="md:col-span-2">
-                  <label className="block text-xs text-muted-foreground mb-1">Description *</label>
-                  <input type="text" value={form.description} onChange={(e) => setForm((p) => ({ ...p, description: e.target.value }))} placeholder="e.g. Original Flavor 2.2oz" className="border rounded-lg px-3 py-2 w-full text-sm" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} />
-                </div>
-                <div>
-                  <label className="block text-xs text-muted-foreground mb-1">Retail UPC</label>
-                  <input type="text" value={form.retail_upc} onChange={(e) => setForm((p) => ({ ...p, retail_upc: e.target.value }))} placeholder="00000000000000" className="border rounded-lg px-3 py-2 w-full text-sm" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} />
-                </div>
-                <div>
-                  <label className="block text-xs text-muted-foreground mb-1">Size</label>
-                  <input type="text" value={form.size} onChange={(e) => setForm((p) => ({ ...p, size: e.target.value }))} placeholder="e.g. 2.2 oz" className="border rounded-lg px-3 py-2 w-full text-sm" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} />
-                </div>
-                <div>
-                  <label className="block text-xs text-muted-foreground mb-1">SRP</label>
-                  <input type="number" step="0.01" value={form.srp} onChange={(e) => setForm((p) => ({ ...p, srp: e.target.value }))} placeholder="5.99" className="border rounded-lg px-3 py-2 w-full text-sm" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} />
-                </div>
-                <div>
-                  <label className="block text-xs text-muted-foreground mb-1">Unit Cost</label>
-                  <input type="number" step="0.01" value={form.cost} onChange={(e) => setForm((p) => ({ ...p, cost: e.target.value }))} placeholder="3.20" className="border rounded-lg px-3 py-2 w-full text-sm" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} />
-                </div>
-              </div>
-              {saveError && <p className="text-sm text-red-600">{saveError}</p>}
-              <div className="flex gap-2">
-                <button onClick={addProduct} disabled={!form.description.trim() || saving} className="px-4 py-2 rounded-lg text-sm font-medium disabled:opacity-50" style={{ background: "var(--foreground)", color: "var(--background)" }}>
-                  {saving ? "Saving…" : "Save Product"}
-                </button>
-                <button onClick={() => { setAddOpen(false); setForm(EMPTY_FORM); setSaveError(""); }} className="px-4 py-2 rounded-lg text-sm text-muted-foreground hover:text-foreground transition-colors">Cancel</button>
-              </div>
-            </div>
+            <AddProductsSheet
+              brandId={brandId}
+              productSelect={PRODUCT_SELECT}
+              onCancel={() => setAddOpen(false)}
+              onSaved={(rows) => {
+                setProducts((prev) => [...prev, ...(rows as Product[])].sort((a, b) => a.description.localeCompare(b.description)));
+                setAddOpen(false);
+              }}
+            />
           )}
 
           {displayProducts.length === 0 ? (
@@ -844,18 +879,19 @@ export default function BrandProductsPage() {
               <table className={copyMode ? "text-sm copy-mode-table" : "text-sm"} style={{ minWidth: "max-content", width: "100%", userSelect: copyMode ? "none" : undefined }}>
                 <thead>
                   <tr style={{ background: "#1e3a4a" }}>
-                    <th className={groupTh} colSpan={4} style={{ borderRight: "1px solid rgba(255,255,255,0.15)" }}>Identity</th>
+                    {/* Description / UPC are frozen (sticky) when scrolling sideways */}
+                    <th className={groupTh} colSpan={2} style={{ position: "sticky", left: 0, zIndex: 3, background: "#1e3a4a", borderRight: "2px solid rgba(255,255,255,0.2)" }}>Identity</th>
+                    <th className={groupTh} colSpan={2} style={{ borderRight: "1px solid rgba(255,255,255,0.15)" }} />
                     <th className={groupTh} colSpan={3} style={{ borderRight: "1px solid rgba(255,255,255,0.15)" }}>Distributor Items</th>
                     <th className={groupTh} colSpan={5} style={{ borderRight: "1px solid rgba(255,255,255,0.15)" }}>Pricing</th>
                     <th className={groupTh} colSpan={5} style={{ borderRight: "1px solid rgba(255,255,255,0.15)" }}>Pack Info</th>
                     <th className={groupTh} colSpan={5} style={{ borderRight: "1px solid rgba(255,255,255,0.15)" }}>Certifications</th>
                     <th className={groupTh} colSpan={1}>Auth.</th>
                     <th className={groupTh} colSpan={1}>Status</th>
-                    {isRepOrAdmin && <th className={groupTh} colSpan={1} />}
                   </tr>
                   <tr className="border-b border-border bg-secondary text-left">
-                    <th className={thStyle}>Description</th>
-                    <th className={thStyle}>UPC</th>
+                    <th className={thStyle} style={{ ...stickyDescBody("var(--secondary)"), zIndex: 3 }}>Description</th>
+                    <th className={thStyle} style={{ ...stickyUpcBody("var(--secondary)"), zIndex: 3 }}>UPC</th>
                     <th className={thStyle}>Size</th>
                     <th className={thStyle} style={{ borderRight: "1px solid var(--border)" }}>UOM</th>
                     <th className={thStyle}>KeHE</th>
@@ -878,180 +914,80 @@ export default function BrandProductsPage() {
                     <th className={thStyle} style={{ borderRight: "1px solid var(--border)" }}>Vegan</th>
                     <th className={thStyle}>Auth.</th>
                     <th className={thStyle}>Status</th>
-                    {isRepOrAdmin && <th className={thStyle} />}
                   </tr>
                 </thead>
                 <tbody>
                   {displayProducts.map((product, idx) => {
                     const isEven = idx % 2 === 0;
                     const authCount = product.retail_upc ? (authorizedCounts[product.retail_upc] ?? 0) : 0;
-                    const isEditing = editingId === product.id;
                     const rowBg = isEven ? "var(--card)" : "var(--secondary)";
 
-                    return [
+                    return (
                       <tr key={product.id} className="border-b border-border last:border-0" style={{ background: rowBg }}>
-                        <td className="px-3 py-2 text-xs text-foreground font-medium" data-sel={copyMode ? "1" : undefined} data-selected={selectedCells.has(`${idx}-description`) ? "true" : undefined} style={mkSelStyle(idx, "description", { whiteSpace: "normal" })}>
-                          <span className="cell-hit" onClick={mkSelClick(idx, "description")}>{product.description}</span>
+                        <td className="px-3 py-2 text-xs text-foreground font-medium" data-sel={copyMode ? "1" : undefined} data-selected={selectedCells.has(`${idx}-description`) ? "true" : undefined} style={mkSelStyle(idx, "description", stickyDescBody(rowBg))}>
+                          {editMode ? editCell(product, "description", "text") : <span className="cell-hit" onClick={mkSelClick(idx, "description")}>{product.description}</span>}
                         </td>
-                        <td className={`${tdStyle} font-mono text-muted-foreground`} data-sel={copyMode ? "1" : undefined} data-selected={selectedCells.has(`${idx}-retail_upc`) ? "true" : undefined} style={mkSelStyle(idx, "retail_upc")}>
-                          <span className="cell-hit" onClick={mkSelClick(idx, "retail_upc")}>{product.retail_upc ?? "—"}</span>
+                        <td className={`${tdStyle} font-mono text-muted-foreground`} data-sel={copyMode ? "1" : undefined} data-selected={selectedCells.has(`${idx}-retail_upc`) ? "true" : undefined} style={mkSelStyle(idx, "retail_upc", stickyUpcBody(rowBg))}>
+                          {editMode ? editCell(product, "retail_upc", "text") : <span className="cell-hit" onClick={mkSelClick(idx, "retail_upc")}>{product.retail_upc ?? "—"}</span>}
                         </td>
                         <td className={`${tdStyle} text-muted-foreground`} data-sel={copyMode ? "1" : undefined} data-selected={selectedCells.has(`${idx}-size`) ? "true" : undefined} style={mkSelStyle(idx, "size")}>
-                          <span className="cell-hit" onClick={mkSelClick(idx, "size")}>{product.size ?? "—"}</span>
+                          {editMode ? editCell(product, "size", "text") : <span className="cell-hit" onClick={mkSelClick(idx, "size")}>{product.size ?? "—"}</span>}
                         </td>
                         <td className={`${tdStyle} text-muted-foreground`} data-sel={copyMode ? "1" : undefined} data-selected={selectedCells.has(`${idx}-uom`) ? "true" : undefined} style={mkSelStyle(idx, "uom", { borderRight: "1px solid var(--border)" })}>
-                          <span className="cell-hit" onClick={mkSelClick(idx, "uom")}>{product.uom ?? "—"}</span>
+                          {editMode ? editCell(product, "uom", "text") : <span className="cell-hit" onClick={mkSelClick(idx, "uom")}>{product.uom ?? "—"}</span>}
                         </td>
                         <td className={`${tdStyle} text-muted-foreground`} data-sel={copyMode ? "1" : undefined} data-selected={selectedCells.has(`${idx}-kehe_item`) ? "true" : undefined} style={mkSelStyle(idx, "kehe_item")}>
-                          <span className="cell-hit" onClick={mkSelClick(idx, "kehe_item")}>{product.kehe_item ?? "—"}</span>
+                          {editMode ? editCell(product, "kehe_item", "text") : <span className="cell-hit" onClick={mkSelClick(idx, "kehe_item")}>{product.kehe_item ?? "—"}</span>}
                         </td>
                         <td className={`${tdStyle} text-muted-foreground`} data-sel={copyMode ? "1" : undefined} data-selected={selectedCells.has(`${idx}-unfi_east_item`) ? "true" : undefined} style={mkSelStyle(idx, "unfi_east_item")}>
-                          <span className="cell-hit" onClick={mkSelClick(idx, "unfi_east_item")}>{product.unfi_east_item ?? "—"}</span>
+                          {editMode ? editCell(product, "unfi_east_item", "text") : <span className="cell-hit" onClick={mkSelClick(idx, "unfi_east_item")}>{product.unfi_east_item ?? "—"}</span>}
                         </td>
                         <td className={`${tdStyle} text-muted-foreground`} data-sel={copyMode ? "1" : undefined} data-selected={selectedCells.has(`${idx}-unfi_west_item`) ? "true" : undefined} style={mkSelStyle(idx, "unfi_west_item", { borderRight: "1px solid var(--border)" })}>
-                          <span className="cell-hit" onClick={mkSelClick(idx, "unfi_west_item")}>{product.unfi_west_item ?? "—"}</span>
+                          {editMode ? editCell(product, "unfi_west_item", "text") : <span className="cell-hit" onClick={mkSelClick(idx, "unfi_west_item")}>{product.unfi_west_item ?? "—"}</span>}
                         </td>
                         <td className={`${tdStyle} text-muted-foreground`} data-sel={copyMode ? "1" : undefined} data-selected={selectedCells.has(`${idx}-cost`) ? "true" : undefined} style={mkSelStyle(idx, "cost")}>
-                          <span className="cell-hit" onClick={mkSelClick(idx, "cost")}>{fmt$(product.cost)}</span>
+                          {editMode ? editCell(product, "cost", "money") : <span className="cell-hit" onClick={mkSelClick(idx, "cost")}>{fmt$(product.cost)}</span>}
                         </td>
-                        <td className={`${tdStyle} text-muted-foreground`}>{fmt$(product.kehe_cost)}</td>
-                        <td className={`${tdStyle} text-muted-foreground`}>{fmt$(product.unfi_cost)}</td>
+                        <td className={`${tdStyle} text-muted-foreground`}>{editMode ? editCell(product, "kehe_cost", "money") : fmt$(product.kehe_cost)}</td>
+                        <td className={`${tdStyle} text-muted-foreground`}>{editMode ? editCell(product, "unfi_cost", "money") : fmt$(product.unfi_cost)}</td>
                         <td className={`${tdStyle} text-muted-foreground`} data-sel={copyMode ? "1" : undefined} data-selected={selectedCells.has(`${idx}-case_cost`) ? "true" : undefined} style={mkSelStyle(idx, "case_cost")}>
-                          <span className="cell-hit" onClick={mkSelClick(idx, "case_cost")}>{fmt$(product.case_cost)}</span>
+                          {editMode ? editCell(product, "case_cost", "money") : <span className="cell-hit" onClick={mkSelClick(idx, "case_cost")}>{fmt$(product.case_cost)}</span>}
                         </td>
                         <td className={`${tdStyle} text-muted-foreground`} data-sel={copyMode ? "1" : undefined} data-selected={selectedCells.has(`${idx}-srp`) ? "true" : undefined} style={mkSelStyle(idx, "srp", { borderRight: "1px solid var(--border)" })}>
-                          <span className="cell-hit" onClick={mkSelClick(idx, "srp")}>{fmt$(product.srp)}</span>
+                          {editMode ? editCell(product, "srp", "money") : <span className="cell-hit" onClick={mkSelClick(idx, "srp")}>{fmt$(product.srp)}</span>}
                         </td>
-                        <td className={`${tdStyle} text-muted-foreground`}>{product.unit_pack ?? "—"}</td>
-                        <td className={`${tdStyle} text-muted-foreground`}>{product.inner_pack ?? "—"}</td>
-                        <td className={`${tdStyle} text-muted-foreground`}>{product.master_case_pack ?? "—"}</td>
-                        <td className={`${tdStyle} text-muted-foreground`}>{fmtN(product.ti)}</td>
-                        <td className={`${tdStyle} text-muted-foreground`} style={{ borderRight: "1px solid var(--border)" }}>{fmtN(product.hi)}</td>
-                        <td className={`${tdStyle} text-center`}><Check v={product.cert_non_gmo} /></td>
-                        <td className={`${tdStyle} text-center`}><Check v={product.cert_organic} /></td>
-                        <td className={`${tdStyle} text-center`}><Check v={product.cert_gluten_free} /></td>
-                        <td className={`${tdStyle} text-center`}><Check v={product.cert_kosher} /></td>
-                        <td className={`${tdStyle} text-center`} style={{ borderRight: "1px solid var(--border)" }}><Check v={product.cert_vegan} /></td>
+                        <td className={`${tdStyle} text-muted-foreground`}>{editMode ? editCell(product, "unit_pack", "text") : product.unit_pack ?? "—"}</td>
+                        <td className={`${tdStyle} text-muted-foreground`}>{editMode ? editCell(product, "inner_pack", "text") : product.inner_pack ?? "—"}</td>
+                        <td className={`${tdStyle} text-muted-foreground`}>{editMode ? editCell(product, "master_case_pack", "text") : product.master_case_pack ?? "—"}</td>
+                        <td className={`${tdStyle} text-muted-foreground`}>{editMode ? editCell(product, "ti", "number") : fmtN(product.ti)}</td>
+                        <td className={`${tdStyle} text-muted-foreground`} style={{ borderRight: "1px solid var(--border)" }}>{editMode ? editCell(product, "hi", "number") : fmtN(product.hi)}</td>
+                        <td className={`${tdStyle} text-center`}>{editMode ? editCell(product, "cert_non_gmo", "bool") : <Check v={product.cert_non_gmo} />}</td>
+                        <td className={`${tdStyle} text-center`}>{editMode ? editCell(product, "cert_organic", "bool") : <Check v={product.cert_organic} />}</td>
+                        <td className={`${tdStyle} text-center`}>{editMode ? editCell(product, "cert_gluten_free", "bool") : <Check v={product.cert_gluten_free} />}</td>
+                        <td className={`${tdStyle} text-center`}>{editMode ? editCell(product, "cert_kosher", "bool") : <Check v={product.cert_kosher} />}</td>
+                        <td className={`${tdStyle} text-center`} style={{ borderRight: "1px solid var(--border)" }}>{editMode ? editCell(product, "cert_vegan", "bool") : <Check v={product.cert_vegan} />}</td>
                         <td className={tdStyle}>
                           {authCount > 0
                             ? <span className="inline-flex items-center rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-800">{authCount}</span>
                             : <span className="text-muted-foreground">—</span>}
                         </td>
                         <td className={tdStyle}>
-                          {product.status === "archived"
+                          {isRepOrAdmin && !copyMode ? (
+                            <select
+                              value={product.status === "archived" ? "archived" : "active"}
+                              onChange={(e) => setProductStatus(product.id, e.target.value as "active" | "archived")}
+                              className={`rounded-full px-2 py-0.5 text-xs font-medium cursor-pointer border-0 focus:outline-none focus:ring-2 focus:ring-teal-400 ${
+                                product.status === "archived" ? "bg-gray-100 text-gray-600" : "bg-teal-100 text-teal-700"}`}
+                            >
+                              <option value="active">Active</option>
+                              <option value="archived">Archived</option>
+                            </select>
+                          ) : product.status === "archived"
                             ? <span className="inline-flex items-center rounded-full bg-gray-100 px-2 py-0.5 text-xs text-gray-500">Archived</span>
                             : <span className="inline-flex items-center rounded-full bg-teal-100 px-2 py-0.5 text-xs text-teal-700">Active</span>}
                         </td>
-                        {isRepOrAdmin && (
-                          <td className={`${tdStyle} text-right`}>
-                            <button onClick={copyMode ? undefined : () => startEdit(product)} className="text-xs text-muted-foreground hover:text-foreground transition-colors mr-3">Edit</button>
-                            {product.status === "active"
-                              ? <button onClick={copyMode ? undefined : () => archiveProduct(product.id)} className="text-xs text-muted-foreground hover:text-foreground transition-colors">Archive</button>
-                              : <button onClick={copyMode ? undefined : () => restoreProduct(product.id)} className="text-xs text-muted-foreground hover:text-foreground transition-colors">Restore</button>}
-                          </td>
-                        )}
-                      </tr>,
-                      isEditing && (
-                        <tr key={`${product.id}-edit`} className="border-b border-border" style={{ background: "var(--card)" }}>
-                          <td colSpan={totalCols} className="px-4 py-3">
-                            <div className="space-y-3">
-                              <div className="grid grid-cols-4 gap-3">
-                                <div className="col-span-2">
-                                  <label className="block text-xs text-muted-foreground mb-1">Description *</label>
-                                  <input type="text" value={editForm.description} onChange={(e) => setEditForm((f) => ({ ...f, description: e.target.value }))} className="border rounded px-2 py-1 text-sm w-full" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} />
-                                </div>
-                                <div>
-                                  <label className="block text-xs text-muted-foreground mb-1">UPC</label>
-                                  <input type="text" value={editForm.retail_upc} onChange={(e) => setEditForm((f) => ({ ...f, retail_upc: e.target.value }))} className="border rounded px-2 py-1 text-sm w-full font-mono" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} />
-                                </div>
-                                <div>
-                                  <label className="block text-xs text-muted-foreground mb-1">Size</label>
-                                  <input type="text" value={editForm.size} onChange={(e) => setEditForm((f) => ({ ...f, size: e.target.value }))} className="border rounded px-2 py-1 text-sm w-full" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} />
-                                </div>
-                              </div>
-                              <div className="grid grid-cols-4 gap-3">
-                                <div>
-                                  <label className="block text-xs text-muted-foreground mb-1">UOM</label>
-                                  <input type="text" value={editForm.uom} onChange={(e) => setEditForm((f) => ({ ...f, uom: e.target.value }))} className="border rounded px-2 py-1 text-sm w-full" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} />
-                                </div>
-                                <div>
-                                  <label className="block text-xs text-muted-foreground mb-1">KeHE Item #</label>
-                                  <input type="text" value={editForm.kehe_item} onChange={(e) => setEditForm((f) => ({ ...f, kehe_item: e.target.value }))} className="border rounded px-2 py-1 text-sm w-full font-mono" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} />
-                                </div>
-                                <div>
-                                  <label className="block text-xs text-muted-foreground mb-1">UNFI East #</label>
-                                  <input type="text" value={editForm.unfi_east_item} onChange={(e) => setEditForm((f) => ({ ...f, unfi_east_item: e.target.value }))} className="border rounded px-2 py-1 text-sm w-full font-mono" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} />
-                                </div>
-                                <div>
-                                  <label className="block text-xs text-muted-foreground mb-1">UNFI West #</label>
-                                  <input type="text" value={editForm.unfi_west_item} onChange={(e) => setEditForm((f) => ({ ...f, unfi_west_item: e.target.value }))} className="border rounded px-2 py-1 text-sm w-full font-mono" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} />
-                                </div>
-                              </div>
-                              <div className="grid grid-cols-5 gap-3">
-                                <div>
-                                  <label className="block text-xs text-muted-foreground mb-1">Unit Cost ($)</label>
-                                  <input type="number" step="0.01" value={editForm.cost} onChange={(e) => setEditForm((f) => ({ ...f, cost: e.target.value }))} className="border rounded px-2 py-1 text-sm w-full" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} />
-                                </div>
-                                <div>
-                                  <label className="block text-xs text-muted-foreground mb-1">KeHE Cost ($)</label>
-                                  <input type="number" step="0.01" value={editForm.kehe_cost} onChange={(e) => setEditForm((f) => ({ ...f, kehe_cost: e.target.value }))} className="border rounded px-2 py-1 text-sm w-full" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} />
-                                </div>
-                                <div>
-                                  <label className="block text-xs text-muted-foreground mb-1">UNFI Cost ($)</label>
-                                  <input type="number" step="0.01" value={editForm.unfi_cost} onChange={(e) => setEditForm((f) => ({ ...f, unfi_cost: e.target.value }))} className="border rounded px-2 py-1 text-sm w-full" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} />
-                                </div>
-                                <div>
-                                  <label className="block text-xs text-muted-foreground mb-1">Case Cost ($)</label>
-                                  <input type="number" step="0.01" value={editForm.case_cost} onChange={(e) => setEditForm((f) => ({ ...f, case_cost: e.target.value }))} className="border rounded px-2 py-1 text-sm w-full" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} />
-                                </div>
-                                <div>
-                                  <label className="block text-xs text-muted-foreground mb-1">SRP ($)</label>
-                                  <input type="number" step="0.01" value={editForm.srp} onChange={(e) => setEditForm((f) => ({ ...f, srp: e.target.value }))} className="border rounded px-2 py-1 text-sm w-full" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} />
-                                </div>
-                              </div>
-                              <div className="grid grid-cols-5 gap-3">
-                                <div>
-                                  <label className="block text-xs text-muted-foreground mb-1">Unit Pack</label>
-                                  <input type="text" value={editForm.unit_pack} onChange={(e) => setEditForm((f) => ({ ...f, unit_pack: e.target.value }))} className="border rounded px-2 py-1 text-sm w-full" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} />
-                                </div>
-                                <div>
-                                  <label className="block text-xs text-muted-foreground mb-1">Inner Pack</label>
-                                  <input type="text" value={editForm.inner_pack} onChange={(e) => setEditForm((f) => ({ ...f, inner_pack: e.target.value }))} className="border rounded px-2 py-1 text-sm w-full" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} />
-                                </div>
-                                <div>
-                                  <label className="block text-xs text-muted-foreground mb-1">Master Case</label>
-                                  <input type="text" value={editForm.master_case_pack} onChange={(e) => setEditForm((f) => ({ ...f, master_case_pack: e.target.value }))} className="border rounded px-2 py-1 text-sm w-full" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} />
-                                </div>
-                                <div>
-                                  <label className="block text-xs text-muted-foreground mb-1">TI</label>
-                                  <input type="number" step="1" value={editForm.ti} onChange={(e) => setEditForm((f) => ({ ...f, ti: e.target.value }))} className="border rounded px-2 py-1 text-sm w-full" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} />
-                                </div>
-                                <div>
-                                  <label className="block text-xs text-muted-foreground mb-1">HI</label>
-                                  <input type="number" step="1" value={editForm.hi} onChange={(e) => setEditForm((f) => ({ ...f, hi: e.target.value }))} className="border rounded px-2 py-1 text-sm w-full" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} />
-                                </div>
-                              </div>
-                              <div className="flex flex-wrap items-center gap-4">
-                                <span className="text-xs text-muted-foreground font-medium">Certifications:</span>
-                                {(["cert_non_gmo", "cert_organic", "cert_gluten_free", "cert_kosher", "cert_vegan"] as const).map((field) => (
-                                  <label key={field} className="flex items-center gap-1.5 text-xs text-foreground cursor-pointer">
-                                    <input type="checkbox" checked={editForm[field]} onChange={(e) => setEditForm((f) => ({ ...f, [field]: e.target.checked }))} className="rounded" />
-                                    {field === "cert_non_gmo" ? "Non-GMO" : field === "cert_organic" ? "Organic" : field === "cert_gluten_free" ? "GF" : field === "cert_kosher" ? "Kosher" : "Vegan"}
-                                  </label>
-                                ))}
-                                <div className="flex items-center gap-2 ml-auto">
-                                  {editError && <span className="text-xs text-red-600">{editError}</span>}
-                                  <button onClick={saveEdit} disabled={editSaving} className="px-3 py-1.5 rounded text-xs font-medium disabled:opacity-50" style={{ background: "var(--foreground)", color: "var(--background)" }}>
-                                    {editSaving ? "Saving…" : "Save"}
-                                  </button>
-                                  <button onClick={cancelEdit} className="text-xs text-muted-foreground hover:text-foreground">Cancel</button>
-                                </div>
-                              </div>
-                            </div>
-                          </td>
-                        </tr>
-                      ),
-                    ].filter(Boolean);
+                      </tr>
+                    );
                   })}
                 </tbody>
               </table>
