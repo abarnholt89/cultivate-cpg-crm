@@ -115,6 +115,13 @@ const mkHead = (left: number, w: number, borderRight = false) => ({
   background: "#1e3a4a",
   ...(borderRight ? { borderRight: "2px solid rgba(255,255,255,0.2)" } : {}),
 });
+// Frozen header cell on the light second header row of the Products table.
+const frozenTh = (left: number, w: number, borderRight = false): CSSProperties => ({
+  position: "sticky", left, zIndex: 3,
+  minWidth: w, maxWidth: w,
+  background: "var(--secondary)",
+  ...(borderRight ? { borderRight: "2px solid var(--border)" } : {}),
+});
 const mkBody = (left: number, w: number, bg: string, borderRight = false) => ({
   position: "sticky" as const, left, zIndex: 2,
   minWidth: w, maxWidth: w,
@@ -146,6 +153,15 @@ export default function ProductsLibraryPage() {
   // Tab state
   const [activeTab, setActiveTab] = useState<"products" | "apl" | "dc">("products");
   const [copyMode, setCopyMode] = useState(false);
+  // Edit Mode: every editable cell becomes an input that saves on blur / Enter.
+  const [editMode, setEditMode] = useState(false);
+  // Edits are staged here (product id → changed fields) and only written to
+  // Supabase when the user clicks "Save Changes" on exit.
+  const [pendingEdits, setPendingEdits] = useState<Record<string, Partial<Product>>>({});
+  const [cellErrors, setCellErrors] = useState<Record<string, string>>({});
+  const [exitPromptOpen, setExitPromptOpen] = useState(false);
+  const [savingEdits, setSavingEdits] = useState(false);
+  const [saveEditsError, setSaveEditsError] = useState("");
   const [exporting, setExporting] = useState(false);
   const [libExportOpen, setLibExportOpen] = useState(false);
   const [libExportSel, setLibExportSel] = useState({ products: true, apl: true, dc: true });
@@ -821,6 +837,122 @@ export default function ProductsLibraryPage() {
     }, 50);
   }
 
+  // ── Edit Mode (per-cell editing) ────────────────────────────────────────
+  type CellKind = "text" | "money" | "number" | "bool";
+  type EditableField =
+    | "description" | "retail_upc" | "size" | "uom" | "kehe_item" | "unfi_east_item" | "unfi_west_item"
+    | "cost" | "kehe_cost" | "unfi_cost" | "case_cost" | "srp"
+    | "unit_pack" | "inner_pack" | "master_case_pack" | "ti" | "hi"
+    | "cert_non_gmo" | "cert_organic" | "cert_gluten_free" | "cert_kosher" | "cert_vegan";
+
+  const pendingCount = Object.values(pendingEdits).reduce((n, patch) => n + Object.keys(patch).length, 0);
+
+  // Same parsing rules as the row Edit form (saveEdit).
+  function parseCell(field: EditableField, kind: CellKind, raw: string | boolean): { value: string | number | boolean | null } | { error: string } {
+    if (kind === "bool") return { value: raw ? true : null };
+    if (kind === "text") {
+      const v = String(raw).trim() || null;
+      if (field === "description" && !v) return { error: "Description is required." };
+      return { value: v };
+    }
+    const t = String(raw).trim().replace(/^\$/, "");
+    if (t === "") return { value: null };
+    const n = parseFloat(t);
+    return isNaN(n) ? { error: `"${raw}" is not a number.` } : { value: n };
+  }
+
+  // Stage a cell change locally; nothing is written until Save Changes.
+  function stageCell(product: Product, field: EditableField, kind: CellKind, raw: string | boolean) {
+    const key = `${product.id}|${field}`;
+    const parsed = parseCell(field, kind, raw);
+    if ("error" in parsed) { setCellErrors((e) => ({ ...e, [key]: parsed.error })); return; }
+    setCellErrors((e) => { const n = { ...e }; delete n[key]; return n; });
+    setPendingEdits((prev) => {
+      const patch = { ...(prev[product.id] ?? {}) } as Record<string, unknown>;
+      if ((product[field] ?? null) === parsed.value) delete patch[field];
+      else patch[field] = parsed.value;
+      const next = { ...prev };
+      if (Object.keys(patch).length) next[product.id] = patch as Partial<Product>;
+      else delete next[product.id];
+      return next;
+    });
+  }
+
+  function leaveEditMode() {
+    setEditMode(false);
+    setPendingEdits({});
+    setCellErrors({});
+    setExitPromptOpen(false);
+    setSaveEditsError("");
+  }
+
+  // Exit Edit Mode: ask Save / Cancel only if something changed.
+  function requestExitEditMode() {
+    if (pendingCount === 0 && Object.keys(cellErrors).length === 0) leaveEditMode();
+    else { setSaveEditsError(""); setExitPromptOpen(true); }
+  }
+
+  async function saveAllEdits() {
+    setSavingEdits(true);
+    setSaveEditsError("");
+    const failed: Record<string, Partial<Product>> = {};
+    const messages: string[] = [];
+    for (const [id, patch] of Object.entries(pendingEdits)) {
+      const { error } = await supabase.from("brand_products").update(patch).eq("id", id);
+      if (error) { failed[id] = patch; messages.push(error.message); continue; }
+      setProducts((prev) => prev.map((p) => (p.id === id ? { ...p, ...patch } : p)));
+    }
+    setSavingEdits(false);
+    if (messages.length) {
+      // Keep only the failed edits so the user can retry or cancel them.
+      setPendingEdits(failed);
+      setSaveEditsError(`${Object.keys(failed).length} SKU(s) not saved: ${[...new Set(messages)].join("; ")}`);
+      return;
+    }
+    leaveEditMode();
+  }
+
+  function editCell(product: Product, field: EditableField, kind: CellKind) {
+    const key = `${product.id}|${field}`;
+    const staged = pendingEdits[product.id];
+    const isChanged = !!staged && field in staged;
+    const shown = isChanged ? staged[field] : product[field];
+    const err = cellErrors[key];
+    const changedStyle = isChanged ? { background: "#fef9c3" } : {};
+    if (kind === "bool") {
+      return (
+        <input
+          type="checkbox"
+          checked={!!shown}
+          onChange={(e) => stageCell(product, field, kind, e.target.checked)}
+          style={isChanged ? { outline: "2px solid #facc15" } : undefined}
+        />
+      );
+    }
+    const initial = shown == null ? "" : String(shown);
+    return (
+      <input
+        key={`${key}|${initial}`}
+        type="text"
+        defaultValue={initial}
+        title={err}
+        inputMode={kind === "text" ? undefined : "decimal"}
+        onBlur={(e) => { if (e.target.value !== initial || err) stageCell(product, field, kind, e.target.value); }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+          if (e.key === "Escape") { (e.target as HTMLInputElement).value = initial; (e.target as HTMLInputElement).blur(); }
+        }}
+        className={`w-full min-w-[70px] rounded px-1.5 py-0.5 text-xs ${field === "retail_upc" ? "font-mono" : ""}`}
+        style={{
+          border: `1px solid ${err ? "#ef4444" : isChanged ? "#facc15" : "var(--border)"}`,
+          background: "var(--background)",
+          color: "var(--foreground)",
+          ...changedStyle,
+        }}
+      />
+    );
+  }
+
   function mkSelStyle(rowIdx: number, col: string, base?: CSSProperties): CSSProperties {
     if (!copyMode) return base ?? {};
     const isSel = selectedCells.has(`${rowIdx}-${col}`);
@@ -917,13 +1049,28 @@ export default function ProductsLibraryPage() {
         )}
         {activeTab === "products" && (
           <button
-            onClick={() => { setCopyMode((v) => { if (v) setSelectedCells(new Set()); return !v; }); }}
+            onClick={() => { if (editMode) { requestExitEditMode(); return; } setCopyMode((v) => { if (v) setSelectedCells(new Set()); return !v; }); }}
             className="px-3 py-2 rounded-lg text-sm font-medium border transition-colors whitespace-nowrap"
             style={copyMode
               ? { background: "#0d9488", color: "#fff", borderColor: "#0d9488" }
               : { border: "1px solid var(--border)", background: "var(--card)", color: "var(--muted-foreground)" }}
           >
             {copyMode ? "Exit Copy Mode" : "Copy Mode"}
+          </button>
+        )}
+        {activeTab === "products" && isRepOrAdminLocal && (
+          <button
+            onClick={() => {
+              if (editMode) { requestExitEditMode(); return; }
+              setCopyMode(false); setSelectedCells(new Set()); setEditingId(null);
+              setEditMode(true);
+            }}
+            className="px-3 py-2 rounded-lg text-sm font-medium border transition-colors whitespace-nowrap"
+            style={editMode
+              ? { background: "var(--sidebar)", color: "var(--sidebar-foreground)", borderColor: "var(--sidebar)" }
+              : { border: "1px solid var(--border)", background: "var(--card)", color: "var(--muted-foreground)" }}
+          >
+            {editMode ? `Exit Edit Mode${pendingCount ? ` (${pendingCount})` : ""}` : "Edit Mode"}
           </button>
         )}
         {activeTab === "products" && copyMode && selectedCells.size > 0 && (
@@ -952,6 +1099,54 @@ export default function ProductsLibraryPage() {
           </>
         )}
       </div>
+
+      {activeTab === "products" && editMode && (
+        <div className="rounded-lg px-3 py-2 text-xs" style={{ background: "var(--accent)", border: "1px solid var(--border)", color: "var(--accent-foreground)" }}>
+          Edit Mode is on — click a cell and type. Changed cells turn yellow; nothing is saved until you click Exit Edit Mode → Save Changes. Esc undoes the cell you&apos;re typing in.
+          {pendingCount > 0 && <span className="ml-2 font-medium">{pendingCount} unsaved change{pendingCount !== 1 ? "s" : ""}</span>}
+          {Object.keys(cellErrors).length > 0 && (
+            <span className="ml-2 font-medium text-red-600">{Object.values(cellErrors)[0]}</span>
+          )}
+        </div>
+      )}
+
+      {exitPromptOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="w-full max-w-sm rounded-xl border bg-background p-5 shadow-xl space-y-3">
+            <h2 className="text-base font-semibold text-foreground">Save your changes?</h2>
+            <p className="text-sm text-muted-foreground">
+              {pendingCount > 0
+                ? `You have ${pendingCount} unsaved change${pendingCount !== 1 ? "s" : ""} across ${Object.keys(pendingEdits).length} SKU${Object.keys(pendingEdits).length !== 1 ? "s" : ""}.`
+                : "Some cells have invalid values and can't be saved."}
+              {" "}Cancel discards them.
+            </p>
+            {Object.keys(cellErrors).length > 0 && (
+              <p className="text-xs text-red-600">{Object.keys(cellErrors).length} cell(s) with invalid values will not be saved.</p>
+            )}
+            {saveEditsError && <p className="text-xs text-red-600">{saveEditsError}</p>}
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={leaveEditMode}
+                disabled={savingEdits}
+                className="px-3 py-1.5 rounded-lg text-sm border disabled:opacity-50"
+                style={{ borderColor: "var(--border)", color: "var(--muted-foreground)" }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={saveAllEdits}
+                disabled={savingEdits || pendingCount === 0}
+                className="px-3 py-1.5 rounded-lg text-sm font-medium disabled:opacity-50"
+                style={{ background: "var(--sidebar)", color: "var(--sidebar-foreground)" }}
+              >
+                {savingEdits ? "Saving…" : "Save Changes"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {activeTab === "products" && copyMode && (
         <div className="flex items-center gap-4 rounded-lg px-3 py-2 text-xs text-teal-700" style={{ background: "#f0fdfa", border: "1px solid #99f6e4" }}>
@@ -984,8 +1179,10 @@ export default function ProductsLibraryPage() {
               <table className={copyMode ? "text-sm copy-mode-table" : "text-sm"} style={{ minWidth: "max-content", width: "100%", userSelect: copyMode ? "none" : undefined }}>
                 <thead>
                   <tr style={{ background: "#1e3a4a" }}>
-                    <th className={groupTh} colSpan={1} style={{ borderRight: "1px solid rgba(255,255,255,0.15)" }}>Brand</th>
-                    <th className={groupTh} colSpan={4} style={{ borderRight: "1px solid rgba(255,255,255,0.15)" }}>Identity</th>
+                    {/* Brand / Description / UPC are frozen (sticky) when scrolling sideways */}
+                    <th className={groupTh} colSpan={1} style={{ ...mkHead(0, FROZEN_BRAND_W), top: undefined, zIndex: 3, borderRight: "1px solid rgba(255,255,255,0.15)" }}>Brand</th>
+                    <th className={groupTh} colSpan={2} style={{ ...mkHead(FROZEN_DESC_LEFT, FROZEN_DESC_W + FROZEN_UPC_W, true), top: undefined, zIndex: 3 }}>Identity</th>
+                    <th className={groupTh} colSpan={2} style={{ borderRight: "1px solid rgba(255,255,255,0.15)" }} />
                     <th className={groupTh} colSpan={3} style={{ borderRight: "1px solid rgba(255,255,255,0.15)" }}>Distributor Items</th>
                     <th className={groupTh} colSpan={5} style={{ borderRight: "1px solid rgba(255,255,255,0.15)" }}>Pricing</th>
                     <th className={groupTh} colSpan={5} style={{ borderRight: "1px solid rgba(255,255,255,0.15)" }}>Pack Info</th>
@@ -994,9 +1191,9 @@ export default function ProductsLibraryPage() {
                     {isRepOrAdminLocal && <th className={groupTh} colSpan={1} />}
                   </tr>
                   <tr className="border-b border-border bg-secondary text-left">
-                    <th className={thStyle} style={{ borderRight: "1px solid var(--border)" }}>Brand</th>
-                    <th className={thStyle}>Description</th>
-                    <th className={thStyle}>UPC</th>
+                    <th className={thStyle} style={{ ...frozenTh(0, FROZEN_BRAND_W), borderRight: "1px solid var(--border)" }}>Brand</th>
+                    <th className={thStyle} style={frozenTh(FROZEN_DESC_LEFT, FROZEN_DESC_W)}>Description</th>
+                    <th className={thStyle} style={frozenTh(FROZEN_UPC_LEFT, FROZEN_UPC_W, true)}>UPC</th>
                     <th className={thStyle}>Size</th>
                     <th className={thStyle} style={{ borderRight: "1px solid var(--border)" }}>UOM</th>
                     <th className={thStyle}>KeHE</th>
@@ -1031,55 +1228,55 @@ export default function ProductsLibraryPage() {
 
                     return [
                       <tr key={product.id} className="border-b border-border last:border-0" style={{ background: rowBg }}>
-                        <td className={tdStyle} data-sel={copyMode ? "1" : undefined} data-selected={selectedCells.has(`${idx}-brand`) ? "true" : undefined} style={mkSelStyle(idx, "brand", { borderRight: "1px solid var(--border)" })}>
+                        <td className={tdStyle} data-sel={copyMode ? "1" : undefined} data-selected={selectedCells.has(`${idx}-brand`) ? "true" : undefined} style={mkSelStyle(idx, "brand", { ...mkBody(0, FROZEN_BRAND_W, rowBg), borderRight: "1px solid var(--border)" })}>
                           <span className="cell-hit" onClick={mkSelClick(idx, "brand")}>
                             {brand
-                              ? <Link href={`/brands/${product.brand_id}/products`} className="text-xs font-medium text-foreground hover:underline whitespace-nowrap" onClick={copyMode ? (e) => { e.preventDefault(); e.stopPropagation(); toggleCell(idx, "brand"); } : undefined}>{brand.name}</Link>
+                              ? <Link href={`/brands/${product.brand_id}/products`} className="text-xs font-medium text-foreground hover:underline" onClick={copyMode ? (e) => { e.preventDefault(); e.stopPropagation(); toggleCell(idx, "brand"); } : undefined}>{brand.name}</Link>
                               : <span className="text-muted-foreground">—</span>}
                           </span>
                         </td>
-                        <td className="px-3 py-2 text-xs text-foreground font-medium" data-sel={copyMode ? "1" : undefined} data-selected={selectedCells.has(`${idx}-description`) ? "true" : undefined} style={mkSelStyle(idx, "description", { whiteSpace: "normal" })}>
-                          <span className="cell-hit" onClick={mkSelClick(idx, "description")}>{product.description}</span>
+                        <td className="px-3 py-2 text-xs text-foreground font-medium" data-sel={copyMode ? "1" : undefined} data-selected={selectedCells.has(`${idx}-description`) ? "true" : undefined} style={mkSelStyle(idx, "description", mkBody(FROZEN_DESC_LEFT, FROZEN_DESC_W, rowBg))}>
+                          {editMode ? editCell(product, "description", "text") : <span className="cell-hit" onClick={mkSelClick(idx, "description")}>{product.description}</span>}
                         </td>
-                        <td className={`${tdStyle} font-mono text-muted-foreground`} data-sel={copyMode ? "1" : undefined} data-selected={selectedCells.has(`${idx}-retail_upc`) ? "true" : undefined} style={mkSelStyle(idx, "retail_upc")}>
-                          <span className="cell-hit" onClick={mkSelClick(idx, "retail_upc")}>{product.retail_upc ?? "—"}</span>
+                        <td className={`${tdStyle} font-mono text-muted-foreground`} data-sel={copyMode ? "1" : undefined} data-selected={selectedCells.has(`${idx}-retail_upc`) ? "true" : undefined} style={mkSelStyle(idx, "retail_upc", mkBody(FROZEN_UPC_LEFT, FROZEN_UPC_W, rowBg, true))}>
+                          {editMode ? editCell(product, "retail_upc", "text") : <span className="cell-hit" onClick={mkSelClick(idx, "retail_upc")}>{product.retail_upc ?? "—"}</span>}
                         </td>
                         <td className={`${tdStyle} text-muted-foreground`} data-sel={copyMode ? "1" : undefined} data-selected={selectedCells.has(`${idx}-size`) ? "true" : undefined} style={mkSelStyle(idx, "size")}>
-                          <span className="cell-hit" onClick={mkSelClick(idx, "size")}>{product.size ?? "—"}</span>
+                          {editMode ? editCell(product, "size", "text") : <span className="cell-hit" onClick={mkSelClick(idx, "size")}>{product.size ?? "—"}</span>}
                         </td>
                         <td className={`${tdStyle} text-muted-foreground`} data-sel={copyMode ? "1" : undefined} data-selected={selectedCells.has(`${idx}-uom`) ? "true" : undefined} style={mkSelStyle(idx, "uom", { borderRight: "1px solid var(--border)" })}>
-                          <span className="cell-hit" onClick={mkSelClick(idx, "uom")}>{product.uom ?? "—"}</span>
+                          {editMode ? editCell(product, "uom", "text") : <span className="cell-hit" onClick={mkSelClick(idx, "uom")}>{product.uom ?? "—"}</span>}
                         </td>
                         <td className={`${tdStyle} text-muted-foreground`} data-sel={copyMode ? "1" : undefined} data-selected={selectedCells.has(`${idx}-kehe_item`) ? "true" : undefined} style={mkSelStyle(idx, "kehe_item")}>
-                          <span className="cell-hit" onClick={mkSelClick(idx, "kehe_item")}>{product.kehe_item ?? "—"}</span>
+                          {editMode ? editCell(product, "kehe_item", "text") : <span className="cell-hit" onClick={mkSelClick(idx, "kehe_item")}>{product.kehe_item ?? "—"}</span>}
                         </td>
                         <td className={`${tdStyle} text-muted-foreground`} data-sel={copyMode ? "1" : undefined} data-selected={selectedCells.has(`${idx}-unfi_east_item`) ? "true" : undefined} style={mkSelStyle(idx, "unfi_east_item")}>
-                          <span className="cell-hit" onClick={mkSelClick(idx, "unfi_east_item")}>{product.unfi_east_item ?? "—"}</span>
+                          {editMode ? editCell(product, "unfi_east_item", "text") : <span className="cell-hit" onClick={mkSelClick(idx, "unfi_east_item")}>{product.unfi_east_item ?? "—"}</span>}
                         </td>
                         <td className={`${tdStyle} text-muted-foreground`} data-sel={copyMode ? "1" : undefined} data-selected={selectedCells.has(`${idx}-unfi_west_item`) ? "true" : undefined} style={mkSelStyle(idx, "unfi_west_item", { borderRight: "1px solid var(--border)" })}>
-                          <span className="cell-hit" onClick={mkSelClick(idx, "unfi_west_item")}>{product.unfi_west_item ?? "—"}</span>
+                          {editMode ? editCell(product, "unfi_west_item", "text") : <span className="cell-hit" onClick={mkSelClick(idx, "unfi_west_item")}>{product.unfi_west_item ?? "—"}</span>}
                         </td>
                         <td className={`${tdStyle} text-muted-foreground`} data-sel={copyMode ? "1" : undefined} data-selected={selectedCells.has(`${idx}-cost`) ? "true" : undefined} style={mkSelStyle(idx, "cost")}>
-                          <span className="cell-hit" onClick={mkSelClick(idx, "cost")}>{fmt$(product.cost)}</span>
+                          {editMode ? editCell(product, "cost", "money") : <span className="cell-hit" onClick={mkSelClick(idx, "cost")}>{fmt$(product.cost)}</span>}
                         </td>
-                        <td className={`${tdStyle} text-muted-foreground`}>{fmt$(product.kehe_cost)}</td>
-                        <td className={`${tdStyle} text-muted-foreground`}>{fmt$(product.unfi_cost)}</td>
+                        <td className={`${tdStyle} text-muted-foreground`}>{editMode ? editCell(product, "kehe_cost", "money") : fmt$(product.kehe_cost)}</td>
+                        <td className={`${tdStyle} text-muted-foreground`}>{editMode ? editCell(product, "unfi_cost", "money") : fmt$(product.unfi_cost)}</td>
                         <td className={`${tdStyle} text-muted-foreground`} data-sel={copyMode ? "1" : undefined} data-selected={selectedCells.has(`${idx}-case_cost`) ? "true" : undefined} style={mkSelStyle(idx, "case_cost")}>
-                          <span className="cell-hit" onClick={mkSelClick(idx, "case_cost")}>{fmt$(product.case_cost)}</span>
+                          {editMode ? editCell(product, "case_cost", "money") : <span className="cell-hit" onClick={mkSelClick(idx, "case_cost")}>{fmt$(product.case_cost)}</span>}
                         </td>
                         <td className={`${tdStyle} text-muted-foreground`} data-sel={copyMode ? "1" : undefined} data-selected={selectedCells.has(`${idx}-srp`) ? "true" : undefined} style={mkSelStyle(idx, "srp", { borderRight: "1px solid var(--border)" })}>
-                          <span className="cell-hit" onClick={mkSelClick(idx, "srp")}>{fmt$(product.srp)}</span>
+                          {editMode ? editCell(product, "srp", "money") : <span className="cell-hit" onClick={mkSelClick(idx, "srp")}>{fmt$(product.srp)}</span>}
                         </td>
-                        <td className={`${tdStyle} text-muted-foreground`}>{product.unit_pack ?? "—"}</td>
-                        <td className={`${tdStyle} text-muted-foreground`}>{product.inner_pack ?? "—"}</td>
-                        <td className={`${tdStyle} text-muted-foreground`}>{product.master_case_pack ?? "—"}</td>
-                        <td className={`${tdStyle} text-muted-foreground`}>{fmtN(product.ti)}</td>
-                        <td className={`${tdStyle} text-muted-foreground`} style={{ borderRight: "1px solid var(--border)" }}>{fmtN(product.hi)}</td>
-                        <td className={`${tdStyle} text-center`}><Check v={product.cert_non_gmo} /></td>
-                        <td className={`${tdStyle} text-center`}><Check v={product.cert_organic} /></td>
-                        <td className={`${tdStyle} text-center`}><Check v={product.cert_gluten_free} /></td>
-                        <td className={`${tdStyle} text-center`}><Check v={product.cert_kosher} /></td>
-                        <td className={`${tdStyle} text-center`} style={{ borderRight: "1px solid var(--border)" }}><Check v={product.cert_vegan} /></td>
+                        <td className={`${tdStyle} text-muted-foreground`}>{editMode ? editCell(product, "unit_pack", "text") : product.unit_pack ?? "—"}</td>
+                        <td className={`${tdStyle} text-muted-foreground`}>{editMode ? editCell(product, "inner_pack", "text") : product.inner_pack ?? "—"}</td>
+                        <td className={`${tdStyle} text-muted-foreground`}>{editMode ? editCell(product, "master_case_pack", "text") : product.master_case_pack ?? "—"}</td>
+                        <td className={`${tdStyle} text-muted-foreground`}>{editMode ? editCell(product, "ti", "number") : fmtN(product.ti)}</td>
+                        <td className={`${tdStyle} text-muted-foreground`} style={{ borderRight: "1px solid var(--border)" }}>{editMode ? editCell(product, "hi", "number") : fmtN(product.hi)}</td>
+                        <td className={`${tdStyle} text-center`}>{editMode ? editCell(product, "cert_non_gmo", "bool") : <Check v={product.cert_non_gmo} />}</td>
+                        <td className={`${tdStyle} text-center`}>{editMode ? editCell(product, "cert_organic", "bool") : <Check v={product.cert_organic} />}</td>
+                        <td className={`${tdStyle} text-center`}>{editMode ? editCell(product, "cert_gluten_free", "bool") : <Check v={product.cert_gluten_free} />}</td>
+                        <td className={`${tdStyle} text-center`}>{editMode ? editCell(product, "cert_kosher", "bool") : <Check v={product.cert_kosher} />}</td>
+                        <td className={`${tdStyle} text-center`} style={{ borderRight: "1px solid var(--border)" }}>{editMode ? editCell(product, "cert_vegan", "bool") : <Check v={product.cert_vegan} />}</td>
                         <td className={tdStyle}>
                           {authCount > 0
                             ? <span className="inline-flex items-center rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-800">{authCount}</span>
@@ -1087,7 +1284,7 @@ export default function ProductsLibraryPage() {
                         </td>
                         {isRepOrAdminLocal && (
                           <td className={`${tdStyle} text-right`}>
-                            <button onClick={copyMode ? undefined : () => startEdit(product)} className="text-xs text-muted-foreground hover:text-foreground transition-colors">Edit</button>
+                            {!editMode && <button onClick={copyMode ? undefined : () => startEdit(product)} className="text-xs text-muted-foreground hover:text-foreground transition-colors">Edit</button>}
                           </td>
                         )}
                       </tr>,
