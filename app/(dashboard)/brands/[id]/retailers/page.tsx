@@ -1880,8 +1880,8 @@ function BrandRetailersInner() {
                   </div>
                 </div>
 
-                {/* Meta grid */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-sm">
+                {/* Rep Owner + Account Status side by side, notes below */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-sm items-start">
                   <div className="rounded-lg p-3" style={{ border: "1px solid var(--border)", background: "var(--muted)" }}>
                     <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Rep Owner</div>
                     <div className="font-medium" style={{ color: "var(--foreground)" }}>
@@ -1889,13 +1889,543 @@ function BrandRetailersInner() {
                     </div>
                   </div>
 
-                  <div className="rounded-lg p-3" style={{ border: "1px solid var(--border)", background: "var(--muted)" }}>
+                  <div className="min-w-0">
+                    {/* Account status — editable for rep/admin, read-only label for clients */}
+                    {!isRepOrAdmin && pipelineRows.length > 0 && (
+                      <div className={`grid gap-2 ${pipelineRows.length === 1 ? "grid-cols-1" : "grid-cols-1 sm:grid-cols-2"}`}>
+                        {pipelineRows.map((pRow) => {
+                          const pRowKey = pRow.id ?? `default-${r.id}-${pRow.universal_category ?? "none"}`;
+                          return (
+                            <div
+                              key={pRowKey}
+                              className="rounded-lg p-2.5 space-y-1"
+                              style={{ border: "1px solid var(--border)", background: "var(--muted)" }}
+                            >
+                              {isMultiCategory && (
+                                <div className="text-xs font-semibold truncate" style={{ color: "var(--foreground)" }}>
+                                  {pRow.universal_category ?? "Primary"}
+                                </div>
+                              )}
+                              <div className="text-xs" style={{ color: "var(--muted-foreground)" }}>
+                                {accountStatusLabel(pRow.account_status) || "—"}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                    {isRepOrAdmin && (
+                      <div className={`grid gap-2 ${pipelineRows.length === 1 ? "grid-cols-1" : "grid-cols-1 sm:grid-cols-2"}`}>
+                        {pipelineRows.map((pRow) => {
+                          const pRowKey = pRow.id ?? `default-${r.id}-${pRow.universal_category ?? "none"}`;
+                          const moreOpen = rowMoreOpen[pRowKey] ?? false;
+                          return (
+                            <div
+                              key={pRowKey}
+                              className="rounded-lg p-2.5 space-y-2"
+                              style={{ border: "1px solid var(--border)", background: "var(--muted)" }}
+                            >
+                              {isMultiCategory ? (
+                                <div className="text-xs font-semibold truncate" style={{ color: "var(--foreground)" }}>
+                                  {pRow.universal_category ?? "Primary"}
+                                </div>
+                              ) : (
+                                <div className="text-xs" style={{ color: "var(--muted-foreground)" }}>Account Status</div>
+                              )}
+                              <select
+                                className="border rounded px-2 py-1 w-full text-xs"
+                                style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
+                                value={pRow.account_status}
+                                onChange={(e) => updateLocalRow(r.id, pRow.id, { account_status: e.target.value as AccountStatus })}
+                              >
+                                <option value="">— No Status —</option>
+                                <option value="active_maintain_and_grow">Active - Maintain &amp; Grow</option>
+                                <option value="awaiting_submission_opportunity">Awaiting Submission Opportunity</option>
+                                <option value="in_process">In Process</option>
+                                <option value="working_to_secure_anchor_account">Distributor Required</option>
+                                <option disabled>────────────</option>
+                                <option value="retailer_declined">Retailer Said No</option>
+                                <option value="not_a_target_account">Not Our Target</option>
+                              </select>
+
+                              {moreOpen && (
+                                <div className="space-y-1.5 pt-0.5">
+                                  <div>
+                                    <div className="text-xs mb-0.5" style={{ color: "var(--muted-foreground)" }}>Submitted Date</div>
+                                    <input
+                                      type="date"
+                                      className="border rounded px-2 py-1 w-full text-xs"
+                                      style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
+                                      value={pRow.submitted_date ?? ""}
+                                      onChange={(e) => updateLocalRow(r.id, pRow.id, { submitted_date: e.target.value || null })}
+                                    />
+                                  </div>
+                                  <div>
+                                    <div className="text-xs mb-0.5" style={{ color: "var(--muted-foreground)" }}>Submitted Notes</div>
+                                    <input
+                                      className="border rounded px-2 py-1 w-full text-xs"
+                                      style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
+                                      value={pRow.submitted_notes ?? ""}
+                                      onChange={(e) => updateLocalRow(r.id, pRow.id, { submitted_notes: e.target.value || null })}
+                                      placeholder="Optional"
+                                    />
+                                  </div>
+                                </div>
+                              )}
+
+                              <div className="flex items-center justify-between gap-1 pt-0.5">
+                                <button
+                                  className="text-xs"
+                                  style={{ color: "var(--muted-foreground)" }}
+                                  onClick={() => setRowMoreOpen((prev) => ({ ...prev, [pRowKey]: !moreOpen }))}
+                                >
+                                  {moreOpen ? "▴ Less" : "▾ More"}
+                                </button>
+                                <button
+                                  className="px-2.5 py-1 rounded text-xs font-medium"
+                                  style={{ background: "var(--foreground)", color: "var(--background)" }}
+                                  onClick={() => saveRow(r.id, pRow)}
+                                >
+                                  Save
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Authorized Items notes (left, shown first) + Category Review Timing (right) */}
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 items-start">
+                  {/* Category Review Timing */}
+                  <div
+                    className="rounded-lg p-3 space-y-3 min-w-0 lg:col-span-2"
+                    style={{ border: "1px solid var(--border)" }}
+                  >
+                    <div className="text-sm font-medium" style={{ color: "var(--foreground)" }}>
+                      Category Review Timing
+                    </div>
+
+                    {reviewRows.length === 0 ? (
+                      <div className="text-sm" style={{ color: "var(--muted-foreground)" }}>
+                        No scheduled category reviews.
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {reviewRows.map((review, idx) => {
+                          const rk = rowKey(review.retailer_name, review.universal_category, review.retailer_category_review_name);
+                          const pending = pendingDateEdits[rk];
+                          const effectiveReviewDate =
+                            pending && "review_date" in pending
+                              ? (pending.review_date ?? "")
+                              : (dateOverrides[rk]?.review_date ?? review.review_date ?? "");
+                          const effectiveResetDate =
+                            pending && "reset_date" in pending
+                              ? (pending.reset_date ?? "")
+                              : (dateOverrides[rk]?.reset_date ?? review.reset_date ?? "");
+                          return (
+                          <div
+                            key={`${review.retailer_name}-${review.universal_category}-${review.retailer_category_review_name ?? "none"}-${idx}`}
+                            className="rounded-lg p-3"
+                            style={{ border: "1px solid var(--border)", background: "var(--muted)" }}
+                          >
+                            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
+                              <div>
+                                <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>
+                                  Retailer Review Name
+                                </div>
+                                <div className="font-medium" style={{ color: "var(--foreground)" }}>
+                                  {review.retailer_category_review_name || "—"}
+                                </div>
+                              </div>
+                              <div>
+                                <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>
+                                  Universal Category
+                                </div>
+                                <div className="font-medium" style={{ color: "var(--foreground)" }}>
+                                  {review.universal_category}
+                                </div>
+                              </div>
+                              <div>
+                                <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>
+                                  Review Date
+                                </div>
+                                {isRepOrAdmin ? (
+                                  <input
+                                    type="date"
+                                    className="border rounded-lg px-3 py-2 w-full text-sm"
+                                    style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
+                                    value={effectiveReviewDate}
+                                    onChange={(e) => updateDateEdit(rk, "review_date", e.target.value || null)}
+                                  />
+                                ) : (
+                                  <div className="font-medium" style={{ color: "var(--foreground)" }}>
+                                    {prettyDate(effectiveReviewDate || null)}
+                                  </div>
+                                )}
+                              </div>
+                              <div className="flex items-start gap-2">
+                                <div className="flex-1">
+                                  <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>
+                                    Reset Date
+                                  </div>
+                                  {isRepOrAdmin ? (
+                                    <input
+                                      type="date"
+                                      className="border rounded-lg px-3 py-2 w-full text-sm"
+                                      style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
+                                      value={effectiveResetDate}
+                                      onChange={(e) => updateDateEdit(rk, "reset_date", e.target.value || null)}
+                                    />
+                                  ) : (
+                                    <div className="font-medium" style={{ color: "var(--foreground)" }}>
+                                      {prettyDate(effectiveResetDate || null)}
+                                    </div>
+                                  )}
+                                </div>
+                                {isRepOrAdmin && (
+                                  <button
+                                    className="mt-5 text-xs shrink-0 opacity-40 hover:opacity-100 transition-opacity"
+                                    title="Dismiss from this brand's view"
+                                    onClick={() => dismissReview(review)}
+                                  >
+                                    ✕
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Dismissed category reviews — collapsible, reps/admins only */}
+                    {isRepOrAdmin && dismissedCardRows.length > 0 && (
+                      <div>
+                        <button
+                          className="text-xs"
+                          style={{ color: "var(--muted-foreground)" }}
+                          onClick={() =>
+                            setCardDismissedOpen((prev) => ({ ...prev, [r.id]: !prev[r.id] }))
+                          }
+                        >
+                          {cardDismissedOpen[r.id] ? "▾" : "▸"} Dismissed ({dismissedCardRows.length})
+                        </button>
+                        {cardDismissedOpen[r.id] && (
+                          <div className="mt-2 space-y-2">
+                            {dismissedCardRows.map((review, idx) => (
+                              <div
+                                key={`dismissed-${review.retailer_name}-${review.universal_category}-${idx}`}
+                                className="rounded-lg px-3 py-2 text-sm flex items-center justify-between gap-3"
+                                style={{ border: "1px solid var(--border)", background: "var(--muted)", opacity: 0.6 }}
+                              >
+                                <div className="min-w-0">
+                                  <span className="font-medium" style={{ color: "var(--foreground)" }}>
+                                    {review.retailer_category_review_name || review.universal_category}
+                                  </span>
+                                  {review.review_date && (
+                                    <span className="ml-2 text-xs" style={{ color: "var(--muted-foreground)" }}>
+                                      {prettyDate(review.review_date)}
+                                    </span>
+                                  )}
+                                </div>
+                                <button
+                                  className="text-xs underline shrink-0"
+                                  style={{ color: "var(--muted-foreground)" }}
+                                  onClick={() => restoreReview(review)}
+                                >
+                                  Restore
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Saved manual review rows */}
+                    {(savedManualReviews[r.id] ?? []).map((mr) => {
+                      const isEditing = manualEditingId === mr.id;
+                      const draft = isEditing ? manualEditDraft! : null;
+                      return (
+                        <div
+                          key={mr.id}
+                          className="rounded-lg p-3"
+                          style={{ border: "1px solid var(--border)", background: "var(--muted)" }}
+                        >
+                          {isEditing && draft ? (
+                            <div className="space-y-2">
+                              <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
+                                <div>
+                                  <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Category *</div>
+                                  <input
+                                    className="border rounded-lg px-2 py-1.5 w-full text-sm"
+                                    style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
+                                    value={draft.category}
+                                    placeholder="Category"
+                                    onChange={(e) => setManualEditDraft({ ...draft, category: e.target.value })}
+                                  />
+                                </div>
+                                <div>
+                                  <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Review Date</div>
+                                  <input
+                                    type="date"
+                                    className="border rounded-lg px-2 py-1.5 w-full text-sm"
+                                    style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
+                                    value={draft.category_review_date ?? ""}
+                                    onChange={(e) => setManualEditDraft({ ...draft, category_review_date: e.target.value || null })}
+                                  />
+                                </div>
+                                <div>
+                                  <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Reset Date</div>
+                                  <input
+                                    type="date"
+                                    className="border rounded-lg px-2 py-1.5 w-full text-sm"
+                                    style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
+                                    value={draft.reset_date ?? ""}
+                                    onChange={(e) => setManualEditDraft({ ...draft, reset_date: e.target.value || null })}
+                                  />
+                                </div>
+                                <div>
+                                  <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Notes</div>
+                                  <input
+                                    className="border rounded-lg px-2 py-1.5 w-full text-sm"
+                                    style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
+                                    placeholder="Optional"
+                                    value={draft.notes ?? ""}
+                                    onChange={(e) => setManualEditDraft({ ...draft, notes: e.target.value || null })}
+                                  />
+                                </div>
+                              </div>
+                              <div className="flex gap-2 justify-end">
+                                <button
+                                  className="text-xs px-3 py-1.5 rounded-lg"
+                                  style={{ border: "1px solid var(--border)", color: "var(--muted-foreground)" }}
+                                  onClick={() => { setManualEditingId(null); setManualEditDraft(null); }}
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  className="text-xs px-3 py-1.5 rounded-lg font-medium"
+                                  style={{ background: "var(--foreground)", color: "var(--background)" }}
+                                  onClick={() => saveManualEdit(r.id)}
+                                >
+                                  Save edit
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
+                              <div>
+                                <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Category</div>
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="font-medium" style={{ color: "var(--foreground)" }}>{mr.category}</span>
+                                  <span
+                                    className="text-xs px-1.5 py-0.5 rounded font-medium"
+                                    style={{ background: "rgba(100,116,139,0.15)", color: "var(--muted-foreground)", fontSize: "0.65rem" }}
+                                  >
+                                    Manual
+                                  </span>
+                                </div>
+                              </div>
+                              <div>
+                                <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Review Date</div>
+                                <div className="font-medium" style={{ color: "var(--foreground)" }}>{prettyDate(mr.category_review_date)}</div>
+                              </div>
+                              <div>
+                                <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Reset Date</div>
+                                <div className="font-medium" style={{ color: "var(--foreground)" }}>{prettyDate(mr.reset_date)}</div>
+                              </div>
+                              <div>
+                                <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Notes</div>
+                                <div className="font-medium" style={{ color: "var(--foreground)" }}>{mr.notes || "—"}</div>
+                              </div>
+                              {isRepOrAdmin && (
+                                <div className="col-span-2 md:col-span-4 flex justify-end">
+                                  <div className="relative">
+                                    <button
+                                      className="text-xs px-2 py-0.5 rounded"
+                                      style={{ border: "1px solid var(--border)", color: "var(--muted-foreground)" }}
+                                      onClick={() => setManualMenuOpen(manualMenuOpen === mr.id ? null : mr.id)}
+                                    >
+                                      ⋯
+                                    </button>
+                                    {manualMenuOpen === mr.id && (
+                                      <div
+                                        className="absolute right-0 top-full mt-1 rounded-lg shadow-lg z-10 py-1 min-w-[100px]"
+                                        style={{ background: "var(--card)", border: "1px solid var(--border)" }}
+                                      >
+                                        <button
+                                          className="block w-full text-left px-3 py-1.5 text-xs hover:opacity-70"
+                                          style={{ color: "var(--foreground)" }}
+                                          onClick={() => {
+                                            setManualEditingId(mr.id);
+                                            setManualEditDraft({ ...mr });
+                                            setManualMenuOpen(null);
+                                          }}
+                                        >
+                                          Edit
+                                        </button>
+                                        <button
+                                          className="block w-full text-left px-3 py-1.5 text-xs hover:opacity-70"
+                                          style={{ color: "#ef4444" }}
+                                          onClick={() => {
+                                            setManualMenuOpen(null);
+                                            if (window.confirm("Delete this manual review entry? This can't be undone.")) {
+                                              deleteManualReview(r.id, mr.id);
+                                            }
+                                          }}
+                                        >
+                                          Delete
+                                        </button>
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+
+                    {/* Draft (unsaved) manual review rows */}
+                    {isRepOrAdmin && (pendingManualReviews[r.id] ?? []).map((draft) => (
+                      <div
+                        key={draft.localId}
+                        className="rounded-lg p-3"
+                        style={{ border: "1px dashed var(--border)", background: "rgba(100,116,139,0.06)" }}
+                      >
+                        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
+                          <div>
+                            <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Category *</div>
+                            <input
+                              className="border rounded-lg px-2 py-1.5 w-full text-sm"
+                              style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
+                              placeholder="Category"
+                              value={draft.category}
+                              onChange={(e) =>
+                                setPendingManualReviews((prev) => ({
+                                  ...prev,
+                                  [r.id]: (prev[r.id] ?? []).map((d) =>
+                                    d.localId === draft.localId ? { ...d, category: e.target.value } : d
+                                  ),
+                                }))
+                              }
+                            />
+                          </div>
+                          <div>
+                            <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Review Date</div>
+                            <input
+                              type="date"
+                              className="border rounded-lg px-2 py-1.5 w-full text-sm"
+                              style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
+                              value={draft.category_review_date}
+                              onChange={(e) =>
+                                setPendingManualReviews((prev) => ({
+                                  ...prev,
+                                  [r.id]: (prev[r.id] ?? []).map((d) =>
+                                    d.localId === draft.localId ? { ...d, category_review_date: e.target.value } : d
+                                  ),
+                                }))
+                              }
+                            />
+                          </div>
+                          <div>
+                            <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Reset Date</div>
+                            <input
+                              type="date"
+                              className="border rounded-lg px-2 py-1.5 w-full text-sm"
+                              style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
+                              value={draft.reset_date}
+                              onChange={(e) =>
+                                setPendingManualReviews((prev) => ({
+                                  ...prev,
+                                  [r.id]: (prev[r.id] ?? []).map((d) =>
+                                    d.localId === draft.localId ? { ...d, reset_date: e.target.value } : d
+                                  ),
+                                }))
+                              }
+                            />
+                          </div>
+                          <div>
+                            <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Notes</div>
+                            <input
+                              className="border rounded-lg px-2 py-1.5 w-full text-sm"
+                              style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
+                              placeholder="Optional"
+                              value={draft.notes}
+                              onChange={(e) =>
+                                setPendingManualReviews((prev) => ({
+                                  ...prev,
+                                  [r.id]: (prev[r.id] ?? []).map((d) =>
+                                    d.localId === draft.localId ? { ...d, notes: e.target.value } : d
+                                  ),
+                                }))
+                              }
+                            />
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-between mt-2">
+                          <button
+                            className="text-xs px-3 py-1 rounded"
+                            style={{
+                              background: draft.category.trim() ? "var(--foreground)" : "var(--muted)",
+                              color: draft.category.trim() ? "var(--background)" : "var(--muted-foreground)",
+                              cursor: draft.category.trim() ? "pointer" : "not-allowed",
+                            }}
+                            disabled={!draft.category.trim()}
+                            onClick={() => saveDraft(r.id, draft)}
+                          >
+                            Save
+                          </button>
+                          <button
+                            className="text-xs"
+                            style={{ color: "var(--muted-foreground)" }}
+                            onClick={() =>
+                              setPendingManualReviews((prev) => ({
+                                ...prev,
+                                [r.id]: (prev[r.id] ?? []).filter((d) => d.localId !== draft.localId),
+                              }))
+                            }
+                          >
+                            ✕ Remove
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+
+                    {/* + Add review button */}
+                    {isRepOrAdmin && (
+                      <button
+                        className="text-xs px-3 py-1.5 rounded-lg"
+                        style={{ border: "1px dashed var(--border)", color: "var(--muted-foreground)" }}
+                        onClick={() =>
+                          setPendingManualReviews((prev) => ({
+                            ...prev,
+                            [r.id]: [
+                              ...(prev[r.id] ?? []),
+                              { localId: `${Date.now()}-${Math.random()}`, category: "", category_review_date: "", reset_date: "", notes: "" },
+                            ],
+                          }))
+                        }
+                      >
+                        + Add review
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Authorized Items (notes) — order-first puts it before the timing */}
+                  <div className="rounded-lg p-3 text-sm order-first" style={{ border: "1px solid var(--border)", background: "var(--muted)" }}>
                     <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Authorized Items (notes)</div>
                     {isRepOrAdmin ? (
                       <textarea
                         className="w-full text-sm bg-transparent resize-none focus:outline-none"
                         style={{ color: "var(--foreground)", minHeight: "2.5rem" }}
-                        rows={2}
+                        rows={4}
                         value={row.authorized_items_note ?? ""}
                         placeholder="e.g., 4 SKUs: Original, Salted Caramel, Maple, Vanilla — cheat sheet, see APL file for official list"
                         onChange={(e) => updateLocal(r.id, { authorized_items_note: e.target.value || null })}
@@ -1906,530 +2436,6 @@ function BrandRetailersInner() {
                       </div>
                     )}
                   </div>
-                </div>
-
-                {/* Account status — editable for rep/admin, read-only label for clients */}
-                {!isRepOrAdmin && pipelineRows.length > 0 && (
-                  <div className={`grid gap-2 ${pipelineRows.length === 1 ? "grid-cols-1" : pipelineRows.length === 2 ? "grid-cols-2" : "grid-cols-2 md:grid-cols-3"}`}>
-                    {pipelineRows.map((pRow) => {
-                      const pRowKey = pRow.id ?? `default-${r.id}-${pRow.universal_category ?? "none"}`;
-                      return (
-                        <div
-                          key={pRowKey}
-                          className="rounded-lg p-2.5 space-y-1"
-                          style={{ border: "1px solid var(--border)", background: "var(--muted)" }}
-                        >
-                          {isMultiCategory && (
-                            <div className="text-xs font-semibold truncate" style={{ color: "var(--foreground)" }}>
-                              {pRow.universal_category ?? "Primary"}
-                            </div>
-                          )}
-                          <div className="text-xs" style={{ color: "var(--muted-foreground)" }}>
-                            {accountStatusLabel(pRow.account_status) || "—"}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-                {isRepOrAdmin && (
-                  <div className={`grid gap-2 ${pipelineRows.length === 1 ? "grid-cols-1" : pipelineRows.length === 2 ? "grid-cols-2" : "grid-cols-2 md:grid-cols-3"}`}>
-                    {pipelineRows.map((pRow) => {
-                      const pRowKey = pRow.id ?? `default-${r.id}-${pRow.universal_category ?? "none"}`;
-                      const moreOpen = rowMoreOpen[pRowKey] ?? false;
-                      return (
-                        <div
-                          key={pRowKey}
-                          className="rounded-lg p-2.5 space-y-2"
-                          style={{ border: "1px solid var(--border)", background: "var(--muted)" }}
-                        >
-                          {isMultiCategory ? (
-                            <div className="text-xs font-semibold truncate" style={{ color: "var(--foreground)" }}>
-                              {pRow.universal_category ?? "Primary"}
-                            </div>
-                          ) : (
-                            <div className="text-xs" style={{ color: "var(--muted-foreground)" }}>Account Status</div>
-                          )}
-                          <select
-                            className="border rounded px-2 py-1 w-full text-xs"
-                            style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                            value={pRow.account_status}
-                            onChange={(e) => updateLocalRow(r.id, pRow.id, { account_status: e.target.value as AccountStatus })}
-                          >
-                            <option value="">— No Status —</option>
-                            <option value="active_maintain_and_grow">Active - Maintain &amp; Grow</option>
-                            <option value="awaiting_submission_opportunity">Awaiting Submission Opportunity</option>
-                            <option value="in_process">In Process</option>
-                            <option value="working_to_secure_anchor_account">Distributor Required</option>
-                            <option disabled>────────────</option>
-                            <option value="retailer_declined">Retailer Said No</option>
-                            <option value="not_a_target_account">Not Our Target</option>
-                          </select>
-
-                          {moreOpen && (
-                            <div className="space-y-1.5 pt-0.5">
-                              <div>
-                                <div className="text-xs mb-0.5" style={{ color: "var(--muted-foreground)" }}>Submitted Date</div>
-                                <input
-                                  type="date"
-                                  className="border rounded px-2 py-1 w-full text-xs"
-                                  style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                                  value={pRow.submitted_date ?? ""}
-                                  onChange={(e) => updateLocalRow(r.id, pRow.id, { submitted_date: e.target.value || null })}
-                                />
-                              </div>
-                              <div>
-                                <div className="text-xs mb-0.5" style={{ color: "var(--muted-foreground)" }}>Submitted Notes</div>
-                                <input
-                                  className="border rounded px-2 py-1 w-full text-xs"
-                                  style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                                  value={pRow.submitted_notes ?? ""}
-                                  onChange={(e) => updateLocalRow(r.id, pRow.id, { submitted_notes: e.target.value || null })}
-                                  placeholder="Optional"
-                                />
-                              </div>
-                            </div>
-                          )}
-
-                          <div className="flex items-center justify-between gap-1 pt-0.5">
-                            <button
-                              className="text-xs"
-                              style={{ color: "var(--muted-foreground)" }}
-                              onClick={() => setRowMoreOpen((prev) => ({ ...prev, [pRowKey]: !moreOpen }))}
-                            >
-                              {moreOpen ? "▴ Less" : "▾ More"}
-                            </button>
-                            <button
-                              className="px-2.5 py-1 rounded text-xs font-medium"
-                              style={{ background: "var(--foreground)", color: "var(--background)" }}
-                              onClick={() => saveRow(r.id, pRow)}
-                            >
-                              Save
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {/* Category Review Timing */}
-                <div
-                  className="rounded-lg p-3 space-y-3"
-                  style={{ border: "1px solid var(--border)" }}
-                >
-                  <div className="text-sm font-medium" style={{ color: "var(--foreground)" }}>
-                    Category Review Timing
-                  </div>
-
-                  {reviewRows.length === 0 ? (
-                    <div className="text-sm" style={{ color: "var(--muted-foreground)" }}>
-                      No scheduled category reviews.
-                    </div>
-                  ) : (
-                    <div className="space-y-2">
-                      {reviewRows.map((review, idx) => {
-                        const rk = rowKey(review.retailer_name, review.universal_category, review.retailer_category_review_name);
-                        const pending = pendingDateEdits[rk];
-                        const effectiveReviewDate =
-                          pending && "review_date" in pending
-                            ? (pending.review_date ?? "")
-                            : (dateOverrides[rk]?.review_date ?? review.review_date ?? "");
-                        const effectiveResetDate =
-                          pending && "reset_date" in pending
-                            ? (pending.reset_date ?? "")
-                            : (dateOverrides[rk]?.reset_date ?? review.reset_date ?? "");
-                        return (
-                        <div
-                          key={`${review.retailer_name}-${review.universal_category}-${review.retailer_category_review_name ?? "none"}-${idx}`}
-                          className="rounded-lg p-3"
-                          style={{ border: "1px solid var(--border)", background: "var(--muted)" }}
-                        >
-                          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
-                            <div>
-                              <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>
-                                Retailer Review Name
-                              </div>
-                              <div className="font-medium" style={{ color: "var(--foreground)" }}>
-                                {review.retailer_category_review_name || "—"}
-                              </div>
-                            </div>
-                            <div>
-                              <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>
-                                Universal Category
-                              </div>
-                              <div className="font-medium" style={{ color: "var(--foreground)" }}>
-                                {review.universal_category}
-                              </div>
-                            </div>
-                            <div>
-                              <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>
-                                Review Date
-                              </div>
-                              {isRepOrAdmin ? (
-                                <input
-                                  type="date"
-                                  className="border rounded-lg px-3 py-2 w-full text-sm"
-                                  style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                                  value={effectiveReviewDate}
-                                  onChange={(e) => updateDateEdit(rk, "review_date", e.target.value || null)}
-                                />
-                              ) : (
-                                <div className="font-medium" style={{ color: "var(--foreground)" }}>
-                                  {prettyDate(effectiveReviewDate || null)}
-                                </div>
-                              )}
-                            </div>
-                            <div className="flex items-start gap-2">
-                              <div className="flex-1">
-                                <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>
-                                  Reset Date
-                                </div>
-                                {isRepOrAdmin ? (
-                                  <input
-                                    type="date"
-                                    className="border rounded-lg px-3 py-2 w-full text-sm"
-                                    style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                                    value={effectiveResetDate}
-                                    onChange={(e) => updateDateEdit(rk, "reset_date", e.target.value || null)}
-                                  />
-                                ) : (
-                                  <div className="font-medium" style={{ color: "var(--foreground)" }}>
-                                    {prettyDate(effectiveResetDate || null)}
-                                  </div>
-                                )}
-                              </div>
-                              {isRepOrAdmin && (
-                                <button
-                                  className="mt-5 text-xs shrink-0 opacity-40 hover:opacity-100 transition-opacity"
-                                  title="Dismiss from this brand's view"
-                                  onClick={() => dismissReview(review)}
-                                >
-                                  ✕
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  {/* Dismissed category reviews — collapsible, reps/admins only */}
-                  {isRepOrAdmin && dismissedCardRows.length > 0 && (
-                    <div>
-                      <button
-                        className="text-xs"
-                        style={{ color: "var(--muted-foreground)" }}
-                        onClick={() =>
-                          setCardDismissedOpen((prev) => ({ ...prev, [r.id]: !prev[r.id] }))
-                        }
-                      >
-                        {cardDismissedOpen[r.id] ? "▾" : "▸"} Dismissed ({dismissedCardRows.length})
-                      </button>
-                      {cardDismissedOpen[r.id] && (
-                        <div className="mt-2 space-y-2">
-                          {dismissedCardRows.map((review, idx) => (
-                            <div
-                              key={`dismissed-${review.retailer_name}-${review.universal_category}-${idx}`}
-                              className="rounded-lg px-3 py-2 text-sm flex items-center justify-between gap-3"
-                              style={{ border: "1px solid var(--border)", background: "var(--muted)", opacity: 0.6 }}
-                            >
-                              <div className="min-w-0">
-                                <span className="font-medium" style={{ color: "var(--foreground)" }}>
-                                  {review.retailer_category_review_name || review.universal_category}
-                                </span>
-                                {review.review_date && (
-                                  <span className="ml-2 text-xs" style={{ color: "var(--muted-foreground)" }}>
-                                    {prettyDate(review.review_date)}
-                                  </span>
-                                )}
-                              </div>
-                              <button
-                                className="text-xs underline shrink-0"
-                                style={{ color: "var(--muted-foreground)" }}
-                                onClick={() => restoreReview(review)}
-                              >
-                                Restore
-                              </button>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Saved manual review rows */}
-                  {(savedManualReviews[r.id] ?? []).map((mr) => {
-                    const isEditing = manualEditingId === mr.id;
-                    const draft = isEditing ? manualEditDraft! : null;
-                    return (
-                      <div
-                        key={mr.id}
-                        className="rounded-lg p-3"
-                        style={{ border: "1px solid var(--border)", background: "var(--muted)" }}
-                      >
-                        {isEditing && draft ? (
-                          <div className="space-y-2">
-                            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
-                              <div>
-                                <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Category *</div>
-                                <input
-                                  className="border rounded-lg px-2 py-1.5 w-full text-sm"
-                                  style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                                  value={draft.category}
-                                  placeholder="Category"
-                                  onChange={(e) => setManualEditDraft({ ...draft, category: e.target.value })}
-                                />
-                              </div>
-                              <div>
-                                <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Review Date</div>
-                                <input
-                                  type="date"
-                                  className="border rounded-lg px-2 py-1.5 w-full text-sm"
-                                  style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                                  value={draft.category_review_date ?? ""}
-                                  onChange={(e) => setManualEditDraft({ ...draft, category_review_date: e.target.value || null })}
-                                />
-                              </div>
-                              <div>
-                                <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Reset Date</div>
-                                <input
-                                  type="date"
-                                  className="border rounded-lg px-2 py-1.5 w-full text-sm"
-                                  style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                                  value={draft.reset_date ?? ""}
-                                  onChange={(e) => setManualEditDraft({ ...draft, reset_date: e.target.value || null })}
-                                />
-                              </div>
-                              <div>
-                                <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Notes</div>
-                                <input
-                                  className="border rounded-lg px-2 py-1.5 w-full text-sm"
-                                  style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                                  placeholder="Optional"
-                                  value={draft.notes ?? ""}
-                                  onChange={(e) => setManualEditDraft({ ...draft, notes: e.target.value || null })}
-                                />
-                              </div>
-                            </div>
-                            <div className="flex gap-2 justify-end">
-                              <button
-                                className="text-xs px-3 py-1.5 rounded-lg"
-                                style={{ border: "1px solid var(--border)", color: "var(--muted-foreground)" }}
-                                onClick={() => { setManualEditingId(null); setManualEditDraft(null); }}
-                              >
-                                Cancel
-                              </button>
-                              <button
-                                className="text-xs px-3 py-1.5 rounded-lg font-medium"
-                                style={{ background: "var(--foreground)", color: "var(--background)" }}
-                                onClick={() => saveManualEdit(r.id)}
-                              >
-                                Save edit
-                              </button>
-                            </div>
-                          </div>
-                        ) : (
-                          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
-                            <div>
-                              <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Category</div>
-                              <div className="flex items-center gap-1.5 flex-wrap">
-                                <span className="font-medium" style={{ color: "var(--foreground)" }}>{mr.category}</span>
-                                <span
-                                  className="text-xs px-1.5 py-0.5 rounded font-medium"
-                                  style={{ background: "rgba(100,116,139,0.15)", color: "var(--muted-foreground)", fontSize: "0.65rem" }}
-                                >
-                                  Manual
-                                </span>
-                              </div>
-                            </div>
-                            <div>
-                              <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Review Date</div>
-                              <div className="font-medium" style={{ color: "var(--foreground)" }}>{prettyDate(mr.category_review_date)}</div>
-                            </div>
-                            <div>
-                              <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Reset Date</div>
-                              <div className="font-medium" style={{ color: "var(--foreground)" }}>{prettyDate(mr.reset_date)}</div>
-                            </div>
-                            <div>
-                              <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Notes</div>
-                              <div className="font-medium" style={{ color: "var(--foreground)" }}>{mr.notes || "—"}</div>
-                            </div>
-                            {isRepOrAdmin && (
-                              <div className="col-span-2 md:col-span-4 flex justify-end">
-                                <div className="relative">
-                                  <button
-                                    className="text-xs px-2 py-0.5 rounded"
-                                    style={{ border: "1px solid var(--border)", color: "var(--muted-foreground)" }}
-                                    onClick={() => setManualMenuOpen(manualMenuOpen === mr.id ? null : mr.id)}
-                                  >
-                                    ⋯
-                                  </button>
-                                  {manualMenuOpen === mr.id && (
-                                    <div
-                                      className="absolute right-0 top-full mt-1 rounded-lg shadow-lg z-10 py-1 min-w-[100px]"
-                                      style={{ background: "var(--card)", border: "1px solid var(--border)" }}
-                                    >
-                                      <button
-                                        className="block w-full text-left px-3 py-1.5 text-xs hover:opacity-70"
-                                        style={{ color: "var(--foreground)" }}
-                                        onClick={() => {
-                                          setManualEditingId(mr.id);
-                                          setManualEditDraft({ ...mr });
-                                          setManualMenuOpen(null);
-                                        }}
-                                      >
-                                        Edit
-                                      </button>
-                                      <button
-                                        className="block w-full text-left px-3 py-1.5 text-xs hover:opacity-70"
-                                        style={{ color: "#ef4444" }}
-                                        onClick={() => {
-                                          setManualMenuOpen(null);
-                                          if (window.confirm("Delete this manual review entry? This can't be undone.")) {
-                                            deleteManualReview(r.id, mr.id);
-                                          }
-                                        }}
-                                      >
-                                        Delete
-                                      </button>
-                                    </div>
-                                  )}
-                                </div>
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-
-                  {/* Draft (unsaved) manual review rows */}
-                  {isRepOrAdmin && (pendingManualReviews[r.id] ?? []).map((draft) => (
-                    <div
-                      key={draft.localId}
-                      className="rounded-lg p-3"
-                      style={{ border: "1px dashed var(--border)", background: "rgba(100,116,139,0.06)" }}
-                    >
-                      <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
-                        <div>
-                          <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Category *</div>
-                          <input
-                            className="border rounded-lg px-2 py-1.5 w-full text-sm"
-                            style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                            placeholder="Category"
-                            value={draft.category}
-                            onChange={(e) =>
-                              setPendingManualReviews((prev) => ({
-                                ...prev,
-                                [r.id]: (prev[r.id] ?? []).map((d) =>
-                                  d.localId === draft.localId ? { ...d, category: e.target.value } : d
-                                ),
-                              }))
-                            }
-                          />
-                        </div>
-                        <div>
-                          <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Review Date</div>
-                          <input
-                            type="date"
-                            className="border rounded-lg px-2 py-1.5 w-full text-sm"
-                            style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                            value={draft.category_review_date}
-                            onChange={(e) =>
-                              setPendingManualReviews((prev) => ({
-                                ...prev,
-                                [r.id]: (prev[r.id] ?? []).map((d) =>
-                                  d.localId === draft.localId ? { ...d, category_review_date: e.target.value } : d
-                                ),
-                              }))
-                            }
-                          />
-                        </div>
-                        <div>
-                          <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Reset Date</div>
-                          <input
-                            type="date"
-                            className="border rounded-lg px-2 py-1.5 w-full text-sm"
-                            style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                            value={draft.reset_date}
-                            onChange={(e) =>
-                              setPendingManualReviews((prev) => ({
-                                ...prev,
-                                [r.id]: (prev[r.id] ?? []).map((d) =>
-                                  d.localId === draft.localId ? { ...d, reset_date: e.target.value } : d
-                                ),
-                              }))
-                            }
-                          />
-                        </div>
-                        <div>
-                          <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Notes</div>
-                          <input
-                            className="border rounded-lg px-2 py-1.5 w-full text-sm"
-                            style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                            placeholder="Optional"
-                            value={draft.notes}
-                            onChange={(e) =>
-                              setPendingManualReviews((prev) => ({
-                                ...prev,
-                                [r.id]: (prev[r.id] ?? []).map((d) =>
-                                  d.localId === draft.localId ? { ...d, notes: e.target.value } : d
-                                ),
-                              }))
-                            }
-                          />
-                        </div>
-                      </div>
-                      <div className="flex items-center justify-between mt-2">
-                        <button
-                          className="text-xs px-3 py-1 rounded"
-                          style={{
-                            background: draft.category.trim() ? "var(--foreground)" : "var(--muted)",
-                            color: draft.category.trim() ? "var(--background)" : "var(--muted-foreground)",
-                            cursor: draft.category.trim() ? "pointer" : "not-allowed",
-                          }}
-                          disabled={!draft.category.trim()}
-                          onClick={() => saveDraft(r.id, draft)}
-                        >
-                          Save
-                        </button>
-                        <button
-                          className="text-xs"
-                          style={{ color: "var(--muted-foreground)" }}
-                          onClick={() =>
-                            setPendingManualReviews((prev) => ({
-                              ...prev,
-                              [r.id]: (prev[r.id] ?? []).filter((d) => d.localId !== draft.localId),
-                            }))
-                          }
-                        >
-                          ✕ Remove
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-
-                  {/* + Add review button */}
-                  {isRepOrAdmin && (
-                    <button
-                      className="text-xs px-3 py-1.5 rounded-lg"
-                      style={{ border: "1px dashed var(--border)", color: "var(--muted-foreground)" }}
-                      onClick={() =>
-                        setPendingManualReviews((prev) => ({
-                          ...prev,
-                          [r.id]: [
-                            ...(prev[r.id] ?? []),
-                            { localId: `${Date.now()}-${Math.random()}`, category: "", category_review_date: "", reset_date: "", notes: "" },
-                          ],
-                        }))
-                      }
-                    >
-                      + Add review
-                    </button>
-                  )}
                 </div>
 
                 {/* ── Inline Messages ──────────────────────────────── */}
