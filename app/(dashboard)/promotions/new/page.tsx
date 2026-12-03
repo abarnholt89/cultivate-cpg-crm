@@ -51,7 +51,7 @@ export default function NewPromotionPage() {
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
   const [promoMonthExplicit, setPromoMonthExplicit] = useState("");
-  const [promoYearExplicit, setPromoYearExplicit] = useState("");
+  const [promoYearExplicit, setPromoYearExplicit] = useState("2027");
 
   const [discountPercent, setDiscountPercent] = useState("");
   const [discountAmount, setDiscountAmount] = useState("");
