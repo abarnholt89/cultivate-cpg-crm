@@ -150,6 +150,7 @@ const SCOPE_OPTIONS = [
 ];
 // Two years back through two years ahead of the current year (2024–2028 in 2026).
 const CURRENT_YEAR = new Date().getFullYear();
+const DEFAULT_PROMO_YEAR = "2027";
 const YEAR_OPTIONS = [
   { value: "", label: "— Year —" },
   ...[-2, -1, 0, 1, 2].map((d) => ({ value: String(CURRENT_YEAR + d), label: String(CURRENT_YEAR + d) })),
@@ -180,7 +181,7 @@ const EMPTY_BULK_FORM: BulkForm = {
   notes: "",
   cultivate_rep: "",
   promo_month: "",
-  promo_year: String(CURRENT_YEAR), // new promos default to the current year
+  promo_year: DEFAULT_PROMO_YEAR, // new promos default to 2027 (planning year)
 };
 
 const PROMO_TYPE_OPTIONS = ["EDLP","EDLC","Ad","Display","Demo","TPR","Digital","Other"] as const;
