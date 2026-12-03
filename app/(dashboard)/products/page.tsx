@@ -3,7 +3,9 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import * as XLSX from "xlsx";
 import { supabase } from "@/lib/supabaseClient";
+import { fetchInactiveBrandIds } from "@/lib/activeBrands";
 
 type Role = "admin" | "rep" | "client" | null;
 
@@ -144,6 +146,7 @@ export default function ProductsLibraryPage() {
   // Tab state
   const [activeTab, setActiveTab] = useState<"products" | "apl" | "dc">("products");
   const [copyMode, setCopyMode] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [selectedCells, setSelectedCells] = useState<Set<string>>(new Set());
   const [copyConfirm, setCopyConfirm] = useState(false);
   const [includeHeaders, setIncludeHeaders] = useState(true);
@@ -623,6 +626,47 @@ export default function ProductsLibraryPage() {
     }`;
   }
 
+  // Export every loaded SKU whose brand is active (not archived and not
+  // brand_status='Inactive'). Ignores the search box. Sorted by brand, then description.
+  async function exportActiveProducts() {
+    setExporting(true);
+    try {
+      const inactive = await fetchInactiveBrandIds(supabase);
+      const rows = products
+        .filter((p) => brandsById[p.brand_id] && !inactive.has(p.brand_id))
+        .map((p) => ({ p, brandName: brandsById[p.brand_id].name }))
+        .sort((a, b) => a.brandName.localeCompare(b.brandName) || (a.p.description ?? "").localeCompare(b.p.description ?? ""));
+      const yn = (v: boolean | null) => (v == null ? "" : v ? "Yes" : "No");
+      const data = [
+        ["Brand", "Description", "UPC", "Size", "UOM", "KeHE", "UNFI East", "UNFI West",
+         "Unit Cost", "KeHE Cost", "UNFI Cost", "Case Cost", "SRP",
+         "Unit Pack", "Inner Pack", "Master Case", "TI", "HI",
+         "Non-GMO", "Organic", "GF", "Kosher", "Vegan", "Authorized Retailers"],
+        ...rows.map(({ p, brandName }) => [
+          brandName, p.description ?? "", p.retail_upc ?? "", p.size ?? "", p.uom ?? "",
+          p.kehe_item ?? "", p.unfi_east_item ?? "", p.unfi_west_item ?? "",
+          p.cost ?? "", p.kehe_cost ?? "", p.unfi_cost ?? "", p.case_cost ?? "", p.srp ?? "",
+          p.unit_pack ?? "", p.inner_pack ?? "", p.master_case_pack ?? "", p.ti ?? "", p.hi ?? "",
+          yn(p.cert_non_gmo), yn(p.cert_organic), yn(p.cert_gluten_free), yn(p.cert_kosher), yn(p.cert_vegan),
+          p.retail_upc ? (authorizedCounts[p.retail_upc] ?? 0) : 0,
+        ]),
+      ];
+      const ws = XLSX.utils.aoa_to_sheet(data);
+      // Keep UPCs as text so Excel doesn't turn them into 8.5E+11.
+      for (let r = 1; r < data.length; r++) {
+        const cell = ws[XLSX.utils.encode_cell({ r, c: 2 })];
+        if (cell) { cell.t = "s"; cell.z = "@"; }
+      }
+      ws["!cols"] = [{ wch: 28 }, { wch: 40 }, { wch: 15 }];
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, "Products");
+      const today = new Date().toLocaleDateString("en-CA");
+      XLSX.writeFile(wb, `products-active-brands-${today}.xlsx`);
+    } finally {
+      setExporting(false);
+    }
+  }
+
   // Copy Mode helpers
   const COPY_COLS = ["brand", "description", "retail_upc", "size", "uom", "kehe_item", "unfi_east_item", "unfi_west_item", "cost", "case_cost", "srp"];
   const COL_LABELS: Record<string, string> = {
@@ -766,6 +810,17 @@ export default function ProductsLibraryPage() {
               : { border: "1px solid var(--border)", background: "var(--card)", color: "var(--muted-foreground)" }}
           >
             {copyMode ? "Exit Copy Mode" : "Copy Mode"}
+          </button>
+        )}
+        {activeTab === "products" && (
+          <button
+            onClick={exportActiveProducts}
+            disabled={exporting || loading || products.length === 0}
+            title="Export all SKUs from active brands to Excel"
+            className="px-3 py-2 rounded-lg text-sm font-medium border transition-colors whitespace-nowrap disabled:opacity-50"
+            style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--muted-foreground)" }}
+          >
+            {exporting ? "Exporting…" : "Export"}
           </button>
         )}
         {activeTab === "products" && copyMode && selectedCells.size > 0 && (
