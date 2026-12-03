@@ -5,7 +5,7 @@ const APP_URL =
   process.env.NEXT_PUBLIC_SITE_URL ||
   process.env.NEXT_PUBLIC_APP_URL ||
   "https://cultivate-cpg-crm.vercel.app";
-const LOGO_URL = `${APP_URL}/cultivate-icon.jpeg`;
+const LOGO_URL = `${APP_URL}/cultivate-square-logo.png`;
 
 // Resolve the rep email for a retailer + brand, honoring opt-outs.
 // Returns null on any miss so the caller can decide whether to skip the send.

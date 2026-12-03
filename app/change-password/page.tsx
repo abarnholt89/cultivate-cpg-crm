@@ -68,7 +68,7 @@ export default function ChangePasswordPage() {
       >
         <div className="flex items-center gap-3">
           <img
-            src="/cultivate-icon.jpeg"
+            src="/cultivate-square-logo.png"
             alt="Cultivate"
             width={32}
             height={32}
@@ -98,7 +98,7 @@ export default function ChangePasswordPage() {
         <div className="w-full max-w-sm space-y-6">
           {/* Mobile logo */}
           <div className="flex items-center gap-2 lg:hidden">
-            <img src="/cultivate-icon.jpeg" alt="Cultivate" width={28} height={28} className="rounded object-contain" />
+            <img src="/cultivate-square-logo.png" alt="Cultivate" width={28} height={28} className="rounded object-contain" />
             <span className="font-bold text-base" style={{ color: "#123b52" }}>The Hub</span>
           </div>
 
