@@ -185,6 +185,11 @@ export default function BrandDashboardPage() {
   const brandId = Array.isArray(idParam) ? idParam[0] : idParam;
 
   const happeningRef = useRef<HTMLDivElement>(null);
+  // Overview cards: compact so all four fit; one can be expanded to full width.
+  const [expandedCard, setExpandedCard] = useState<string | null>(null);
+  const toggleOverviewCard = (key: string) => setExpandedCard((cur) => (cur === key ? null : key));
+  const overviewCardClass = (key: string) =>
+    `border rounded-xl p-4 flex flex-col min-h-0 ${expandedCard === key ? "h-[75vh]" : "h-[clamp(16rem,calc(50vh-6rem),30rem)]"}`;
 
   const [role, setRole] = useState<Role>(null);
   const [brand, setBrand] = useState<Brand | null>(null);
@@ -693,8 +698,7 @@ export default function BrandDashboardPage() {
         const pb = sortPriority(b);
         if (pa !== pb) return pa - pb;
         return getLatest(b).localeCompare(getLatest(a));
-      })
-      .slice(0, 8);
+      });
   }, [pipelineRows, messagesByRetailer]);
 
   const displayWorkflow = useMemo(() => {
@@ -709,8 +713,7 @@ export default function BrandDashboardPage() {
 
   const topAuthorized = useMemo(() => {
     return [...authorizedRows]
-      .sort((a, b) => (b.authorized_item_count || 0) - (a.authorized_item_count || 0))
-      .slice(0, 8);
+      .sort((a, b) => (b.authorized_item_count || 0) - (a.authorized_item_count || 0));
   }, [authorizedRows]);
 
   const upcomingPromos = useMemo(() => {
@@ -1074,303 +1077,334 @@ export default function BrandDashboardPage() {
             href={brand.monthly_sales_folder_url}
             target="_blank"
             rel="noopener noreferrer"
-            className="rounded-lg p-4 transition block hover:opacity-90"
+            className="rounded-lg px-3 py-2.5 transition flex items-center gap-2.5 hover:opacity-90"
             style={{ background: "#78f5cd", border: "1px solid #4de8b8" }}
           >
-            <div className="text-2xl" style={{ color: "#123b52" }}>↗</div>
-            <div className="text-sm font-semibold mt-1" style={{ color: "#123b52" }}>Monthly Reports</div>
-            <div className="text-xs mt-0.5" style={{ color: "#0d2e40", opacity: 0.7 }}>View Folder</div>
+            <span className="text-3xl leading-none" style={{ color: "#123b52" }}>↗</span>
+            <span className="flex flex-col min-w-0">
+              <span className="text-sm font-semibold leading-tight" style={{ color: "#123b52" }}>Monthly Reports</span>
+              <span className="text-xs leading-tight" style={{ color: "#0d2e40", opacity: 0.7 }}>View Folder</span>
+            </span>
           </a>
         )}
       </div>
 
-      {/* ── Main two-column layout ────────────────────────────────────────── */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Left: What's Happening Now */}
-        <div className="border rounded-xl p-4" ref={happeningRef}>
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <h2 className="text-lg font-semibold">What's Happening Now</h2>
-              {recentOnlyFilter && (
-                <span className="flex items-center gap-1 text-xs px-2.5 py-1 rounded-full font-medium" style={{ background: "#E1F5EE", color: "#085041" }}>
-                  Recent only
-                  <button
-                    onClick={() => setRecentOnlyFilter(false)}
-                    className="ml-1.5 underline hover:opacity-70 font-normal"
-                    aria-label="Show all"
-                  >
-                    Show all
-                  </button>
-                </span>
-              )}
+      {/* ── Overview cards: 2 × 2, equal size, each scrolls on its own ──────── */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+        {/* What's Happening Now */}
+          <div className={overviewCardClass("happening")} ref={happeningRef}>
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <h2 className="text-lg font-semibold">What's Happening Now</h2>
+                <button type="button" onClick={() => toggleOverviewCard("happening")} title={expandedCard === "happening" ? "Collapse" : "Expand down"} aria-label={expandedCard === "happening" ? "Collapse" : "Expand down"}
+                  className="w-7 h-7 rounded-md flex items-center justify-center hover:opacity-80" style={{ background: "var(--muted)", color: "var(--foreground)" }}>
+                  {expandedCard === "happening" ? <CollapseIcon /> : <ExpandIcon />}
+                </button>
+                {recentOnlyFilter && (
+                  <span className="flex items-center gap-1 text-xs px-2.5 py-1 rounded-full font-medium" style={{ background: "#E1F5EE", color: "#085041" }}>
+                    Recent only
+                    <button
+                      onClick={() => setRecentOnlyFilter(false)}
+                      className="ml-1.5 underline hover:opacity-70 font-normal"
+                      aria-label="Show all"
+                    >
+                      Show all
+                    </button>
+                  </span>
+                )}
+              </div>
+              <Link href={`/brands/${brandId}/retailers`} className="text-sm underline">
+                Open retailer list
+              </Link>
             </div>
-            <Link href={`/brands/${brandId}/retailers`} className="text-sm underline">
-              Open retailer list
-            </Link>
-          </div>
-
-          {displayWorkflow.length === 0 ? (
-            <div className="mt-4">
-              {recentOnlyFilter ? (
-                <div className="rounded-lg p-4 text-sm" style={{ background: "#F8FFFE", border: "1px solid #C6EDE0" }}>
-                  <div className="font-medium" style={{ color: "#085041" }}>No retailer activity in the last 7 days.</div>
-                  <div className="text-gray-500 mt-0.5">Check back soon or view all retailers below.</div>
-                  <button
-                    onClick={() => setRecentOnlyFilter(false)}
-                    className="mt-3 text-xs font-medium underline"
-                    style={{ color: "#0F6E56" }}
-                  >
-                    Show all retailers →
-                  </button>
+            <div className="flex-1 min-h-0 overflow-y-auto pr-1 mt-1">
+              {displayWorkflow.length === 0 ? (
+                <div className="mt-4">
+                  {recentOnlyFilter ? (
+                    <div className="rounded-lg p-4 text-sm" style={{ background: "#F8FFFE", border: "1px solid #C6EDE0" }}>
+                      <div className="font-medium" style={{ color: "#085041" }}>No retailer activity in the last 7 days.</div>
+                      <div className="text-gray-500 mt-0.5">Check back soon or view all retailers below.</div>
+                      <button
+                        onClick={() => setRecentOnlyFilter(false)}
+                        className="mt-3 text-xs font-medium underline"
+                        style={{ color: "#0F6E56" }}
+                      >
+                        Show all retailers →
+                      </button>
+                    </div>
+                  ) : (
+                    <p className="text-sm text-gray-600">No recent workflow notes yet.</p>
+                  )}
                 </div>
               ) : (
-                <p className="text-sm text-gray-600">No recent workflow notes yet.</p>
-              )}
-            </div>
-          ) : (
-            <div className="space-y-3 mt-4">
-              {displayWorkflow.map((row, index) => {
-                const retailer = retailersById[row.retailer_id];
-                const headline = retailer?.banner?.trim() ? retailer.banner : retailer?.name ?? "Retailer";
-                const msgInfo = messagesByRetailer[row.retailer_id];
-                const latestAt = msgInfo?.latest_at || row.submitted_date;
-                const latestSender = msgInfo?.latest_sender;
-                const msgCount = msgInfo?.count ?? 0;
-                const latestId = msgInfo?.latest_id ?? null;
-                const isRepOrAdmin = role === "admin" || role === "rep";
+                <div className="space-y-3 mt-4">
+                  {displayWorkflow.map((row, index) => {
+                    const retailer = retailersById[row.retailer_id];
+                    const headline = retailer?.banner?.trim() ? retailer.banner : retailer?.name ?? "Retailer";
+                    const msgInfo = messagesByRetailer[row.retailer_id];
+                    const latestAt = msgInfo?.latest_at || row.submitted_date;
+                    const latestSender = msgInfo?.latest_sender;
+                    const msgCount = msgInfo?.count ?? 0;
+                    const latestId = msgInfo?.latest_id ?? null;
+                    const isRepOrAdmin = role === "admin" || role === "rep";
 
-                const sevenDaysAgo = nDaysAgoISO(7);
-                const twentyOneDaysAgo = nDaysAgoISO(21);
-                const isRecent = !!latestAt && latestAt >= sevenDaysAgo;
-                const isStale = !latestAt || latestAt < twentyOneDaysAgo;
+                    const sevenDaysAgo = nDaysAgoISO(7);
+                    const twentyOneDaysAgo = nDaysAgoISO(21);
+                    const isRecent = !!latestAt && latestAt >= sevenDaysAgo;
+                    const isStale = !latestAt || latestAt < twentyOneDaysAgo;
 
-                const likeCount = latestId ? (reactions[latestId]?.length ?? 0) : 0;
-                const iLiked = !!(latestId && userId && reactions[latestId]?.includes(userId));
-                const isReplyOpen = replyOpen[row.retailer_id] ?? false;
+                    const likeCount = latestId ? (reactions[latestId]?.length ?? 0) : 0;
+                    const iLiked = !!(latestId && userId && reactions[latestId]?.includes(userId));
+                    const isReplyOpen = replyOpen[row.retailer_id] ?? false;
 
-                return (
-                  <div
-                    key={row.id ?? `${row.retailer_id ?? "no-retailer"}-${index}`}
-                    className="rounded-lg p-3"
-                    style={{
-                      border: "1px solid #e5e7eb",
-                      borderLeft: isRecent ? "3px solid #0F6E56" : "1px solid #e5e7eb",
-                      opacity: isStale ? 0.65 : 1,
-                    }}
-                  >
-                    <div className="font-medium text-sm">{headline}</div>
-                    <div className="text-xs text-gray-500 mt-0.5">{statusLabel(row.account_status)}</div>
-                    <div className="text-xs font-medium mt-1" style={{ color: isRecent ? "#0F6E56" : "#9ca3af" }}>
-                      {latestSender && latestAt
-                        ? `Updated by ${latestSender} · ${relativeTime(latestAt)}`
-                        : row.submitted_date
-                        ? `Updated ${prettyDate(row.submitted_date)}`
-                        : "No recent activity"}
-                    </div>
-                    {row.notes ? (
-                      <div className="text-sm text-gray-700 mt-2">{row.notes}</div>
-                    ) : null}
-                    {msgInfo?.latest_body ? (
-                      <div className="text-xs text-gray-500 mt-2 whitespace-pre-wrap">{msgInfo.latest_body}</div>
-                    ) : null}
-
-                    {/* Action row: message count · 👍 · Reply · Open */}
-                    <div className="flex items-center gap-3 mt-2 flex-wrap">
-                      <span className="text-xs text-gray-400">
-                        {msgCount > 0
-                          ? `${msgCount} message${msgCount !== 1 ? "s" : ""}`
-                          : "No messages yet"}
-                      </span>
-
-                      {isRepOrAdmin && latestId && (
-                        <button
-                          type="button"
-                          onClick={() => toggleReaction(latestId)}
-                          className="text-xs flex items-center gap-1 px-1.5 py-0.5 rounded transition-colors"
-                          style={{
-                            background: iLiked ? "#dcfce7" : "transparent",
-                            color: iLiked ? "#15803d" : "#9ca3af",
-                            border: "1px solid",
-                            borderColor: iLiked ? "#86efac" : "#e5e7eb",
-                          }}
-                        >
-                          👍{likeCount > 0 ? ` ${likeCount}` : ""}
-                        </button>
-                      )}
-
-                      {isRepOrAdmin && (
-                        <button
-                          type="button"
-                          onClick={() => setReplyOpen((prev) => ({ ...prev, [row.retailer_id]: !isReplyOpen }))}
-                          className="text-xs text-gray-400 hover:text-gray-700 transition-colors"
-                        >
-                          {isReplyOpen ? "Cancel" : "Reply"}
-                        </button>
-                      )}
-
-                      <Link
-                        href={`/brands/${brandId}/retailers#retailer-${row.retailer_id}`}
-                        className="text-xs underline text-gray-500 ml-auto"
+                    return (
+                      <div
+                        key={row.id ?? `${row.retailer_id ?? "no-retailer"}-${index}`}
+                        className="rounded-lg p-3"
+                        style={{
+                          border: "1px solid #e5e7eb",
+                          borderLeft: isRecent ? "3px solid #0F6E56" : "1px solid #e5e7eb",
+                          opacity: isStale ? 0.65 : 1,
+                        }}
                       >
-                        Open →
-                      </Link>
-                    </div>
+                        <div className="font-medium text-sm">{headline}</div>
+                        <div className="text-xs text-gray-500 mt-0.5">{statusLabel(row.account_status)}</div>
+                        <div className="text-xs font-medium mt-1" style={{ color: isRecent ? "#0F6E56" : "#9ca3af" }}>
+                          {latestSender && latestAt
+                            ? `Updated by ${latestSender} · ${relativeTime(latestAt)}`
+                            : row.submitted_date
+                            ? `Updated ${prettyDate(row.submitted_date)}`
+                            : "No recent activity"}
+                        </div>
+                        {row.notes ? (
+                          <div className="text-sm text-gray-700 mt-2">{row.notes}</div>
+                        ) : null}
+                        {msgInfo?.latest_body ? (
+                          <div className="text-xs text-gray-500 mt-2 whitespace-pre-wrap">{msgInfo.latest_body}</div>
+                        ) : null}
 
-                    {/* Inline reply compose */}
-                    {isRepOrAdmin && isReplyOpen && (
-                      <div className="mt-2 space-y-1.5">
-                        <textarea
-                          rows={2}
-                          placeholder="Write a client-visible reply…"
-                          value={replyCompose[row.retailer_id] ?? ""}
-                          onChange={(e) => setReplyCompose((prev) => ({ ...prev, [row.retailer_id]: e.target.value }))}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) sendReply(row.retailer_id);
-                          }}
-                          className="w-full text-xs rounded-lg px-2 py-1.5 resize-none focus:outline-none focus:ring-1"
-                          style={{ border: "1px solid #d1d5db", color: "#374151" }}
-                        />
-                        <button
-                          type="button"
-                          disabled={!replyCompose[row.retailer_id]?.trim() || !!replySending[row.retailer_id]}
-                          onClick={() => sendReply(row.retailer_id)}
-                          className="text-xs px-3 py-1 rounded-lg font-medium disabled:opacity-50"
-                          style={{ background: "#0F6E56", color: "#fff" }}
-                        >
-                          {replySending[row.retailer_id] ? "Sending…" : "Send reply"}
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
-        {/* Right: Review Activity + Authorized Accounts stacked */}
-        <div className="flex flex-col gap-4">
-          <div className="border rounded-xl p-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-semibold">Upcoming Reviews</h2>
-              <Link href={`/brands/${brandId}/category-review`} className="text-sm underline">View all</Link>
-            </div>
-
-            {upcomingList.length === 0 ? (
-              <p className="text-sm text-gray-600 mt-4">No upcoming reviews in the next 90 days.</p>
-            ) : (
-              <div className="space-y-3 mt-4">
-                {upcomingList.map((item) => (
-                  <div key={item.key} className="block border rounded-lg p-3">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <div className="font-medium">{item.retailer_headline}</div>
-                        {item.isPast && (
-                          <span className="text-xs px-1.5 py-0.5 rounded font-medium" style={{ background: "var(--muted)", color: "var(--muted-foreground)" }}>
-                            Past
+                        {/* Action row: message count · 👍 · Reply · Open */}
+                        <div className="flex items-center gap-3 mt-2 flex-wrap">
+                          <span className="text-xs text-gray-400">
+                            {msgCount > 0
+                              ? `${msgCount} message${msgCount !== 1 ? "s" : ""}`
+                              : "No messages yet"}
                           </span>
+
+                          {isRepOrAdmin && latestId && (
+                            <button
+                              type="button"
+                              onClick={() => toggleReaction(latestId)}
+                              className="text-xs flex items-center gap-1 px-1.5 py-0.5 rounded transition-colors"
+                              style={{
+                                background: iLiked ? "#dcfce7" : "transparent",
+                                color: iLiked ? "#15803d" : "#9ca3af",
+                                border: "1px solid",
+                                borderColor: iLiked ? "#86efac" : "#e5e7eb",
+                              }}
+                            >
+                              👍{likeCount > 0 ? ` ${likeCount}` : ""}
+                            </button>
+                          )}
+
+                          {isRepOrAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => setReplyOpen((prev) => ({ ...prev, [row.retailer_id]: !isReplyOpen }))}
+                              className="text-xs text-gray-400 hover:text-gray-700 transition-colors"
+                            >
+                              {isReplyOpen ? "Cancel" : "Reply"}
+                            </button>
+                          )}
+
+                          <Link
+                            href={`/brands/${brandId}/retailers#retailer-${row.retailer_id}`}
+                            className="text-xs underline text-gray-500 ml-auto"
+                          >
+                            Open →
+                          </Link>
+                        </div>
+
+                        {/* Inline reply compose */}
+                        {isRepOrAdmin && isReplyOpen && (
+                          <div className="mt-2 space-y-1.5">
+                            <textarea
+                              rows={2}
+                              placeholder="Write a client-visible reply…"
+                              value={replyCompose[row.retailer_id] ?? ""}
+                              onChange={(e) => setReplyCompose((prev) => ({ ...prev, [row.retailer_id]: e.target.value }))}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) sendReply(row.retailer_id);
+                              }}
+                              className="w-full text-xs rounded-lg px-2 py-1.5 resize-none focus:outline-none focus:ring-1"
+                              style={{ border: "1px solid #d1d5db", color: "#374151" }}
+                            />
+                            <button
+                              type="button"
+                              disabled={!replyCompose[row.retailer_id]?.trim() || !!replySending[row.retailer_id]}
+                              onClick={() => sendReply(row.retailer_id)}
+                              className="text-xs px-3 py-1 rounded-lg font-medium disabled:opacity-50"
+                              style={{ background: "#0F6E56", color: "#fff" }}
+                            >
+                              {replySending[row.retailer_id] ? "Sending…" : "Send reply"}
+                            </button>
+                          </div>
                         )}
                       </div>
-                      {(role === "admin" || role === "rep") && (
-                        <button
-                          onClick={() => dismissReview(item)}
-                          className="text-xs shrink-0"
-                          style={{ color: "var(--muted-foreground)" }}
-                          title="Dismiss this review"
-                        >
-                          Dismiss
-                        </button>
-                      )}
-                    </div>
-                    {item.universal_category && (
-                      <div className="text-xs font-medium mt-0.5" style={{ color: "#0F6E56" }}>
-                        {item.universal_category}
-                      </div>
-                    )}
-                    {item.retailer_category_review_name && item.retailer_category_review_name !== item.universal_category && (
-                      <div className="text-sm text-gray-500">{item.retailer_category_review_name}</div>
-                    )}
-                    <div className="text-sm text-gray-600 mt-1">{prettyDate(item.date)}</div>
-                    {item.retailer_id ? (
-                      <div className="mt-2">
-                        <Link href={`/brands/${brandId}/retailers#retailer-${item.retailer_id}`} className="text-sm underline">
-                          Open retailer →
-                        </Link>
-                      </div>
-                    ) : null}
-                  </div>
-                ))}
-              </div>
-            )}
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
 
-          <div className="border rounded-xl p-4">
+        {/* Upcoming Reviews */}
+          <div className={overviewCardClass("reviews")}>
             <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+              <h2 className="text-lg font-semibold">Upcoming Reviews</h2>
+                <button type="button" onClick={() => toggleOverviewCard("reviews")} title={expandedCard === "reviews" ? "Collapse" : "Expand down"} aria-label={expandedCard === "reviews" ? "Collapse" : "Expand down"}
+                  className="w-7 h-7 rounded-md flex items-center justify-center hover:opacity-80" style={{ background: "var(--muted)", color: "var(--foreground)" }}>
+                  {expandedCard === "reviews" ? <CollapseIcon /> : <ExpandIcon />}
+                </button>
+              </div>
+              <Link href={`/brands/${brandId}/category-review`} className="text-sm underline">View all</Link>
+            </div>
+            <div className="flex-1 min-h-0 overflow-y-auto pr-1 mt-1">
+              {upcomingList.length === 0 ? (
+                <p className="text-sm text-gray-600 mt-4">No upcoming reviews in the next 90 days.</p>
+              ) : (
+                <div className="space-y-3 mt-4">
+                  {upcomingList.map((item) => (
+                    <div key={item.key} className="block border rounded-lg p-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <div className="font-medium">{item.retailer_headline}</div>
+                          {item.isPast && (
+                            <span className="text-xs px-1.5 py-0.5 rounded font-medium" style={{ background: "var(--muted)", color: "var(--muted-foreground)" }}>
+                              Past
+                            </span>
+                          )}
+                        </div>
+                        {(role === "admin" || role === "rep") && (
+                          <button
+                            onClick={() => dismissReview(item)}
+                            className="text-xs shrink-0"
+                            style={{ color: "var(--muted-foreground)" }}
+                            title="Dismiss this review"
+                          >
+                            Dismiss
+                          </button>
+                        )}
+                      </div>
+                      {item.universal_category && (
+                        <div className="text-xs font-medium mt-0.5" style={{ color: "#0F6E56" }}>
+                          {item.universal_category}
+                        </div>
+                      )}
+                      {item.retailer_category_review_name && item.retailer_category_review_name !== item.universal_category && (
+                        <div className="text-sm text-gray-500">{item.retailer_category_review_name}</div>
+                      )}
+                      <div className="text-sm text-gray-600 mt-1">{prettyDate(item.date)}</div>
+                      {item.retailer_id ? (
+                        <div className="mt-2">
+                          <Link href={`/brands/${brandId}/retailers#retailer-${item.retailer_id}`} className="text-sm underline">
+                            Open retailer →
+                          </Link>
+                        </div>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+        {/* Submitted Accounts */}
+          <div className={overviewCardClass("submitted")}>
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+              <h2 className="text-lg font-semibold">Submitted Accounts</h2>
+                <button type="button" onClick={() => toggleOverviewCard("submitted")} title={expandedCard === "submitted" ? "Collapse" : "Expand down"} aria-label={expandedCard === "submitted" ? "Collapse" : "Expand down"}
+                  className="w-7 h-7 rounded-md flex items-center justify-center hover:opacity-80" style={{ background: "var(--muted)", color: "var(--foreground)" }}>
+                  {expandedCard === "submitted" ? <CollapseIcon /> : <ExpandIcon />}
+                </button>
+              </div>
+              {recentSubmissions.length > 5 && (
+                <Link href={`/brands/${brandId}/retailers?filter=submitted_any`} className="text-sm underline">
+                  View all ({recentSubmissions.length})
+                </Link>
+              )}
+            </div>
+            <div className="flex-1 min-h-0 overflow-y-auto pr-1 mt-1">
+              {recentSubmissions.length === 0 ? (
+                <p className="text-sm text-gray-600 mt-4">No submissions yet.</p>
+              ) : (
+                          <div className="space-y-3 mt-4">
+                            {recentSubmissions.map((row, index) => {
+                              const headline = row.retailers?.banner?.trim() ? row.retailers.banner : row.retailers?.name ?? "Retailer";
+                              return (
+                                <Link
+                                  key={`${row.retailer_id}-${index}`}
+                                  href={`/brands/${brandId}/retailers#retailer-${row.retailer_id}`}
+                                  className="flex flex-col gap-0.5 rounded-lg p-3 hover:bg-gray-50 transition"
+                                  style={{ border: "1px solid #e5e7eb", borderLeft: "3px solid #3b82f6" }}
+                                >
+                                  <div className="font-medium text-sm">{headline}</div>
+                                  <div className="text-xs" style={{ color: "#6b7280" }}>
+                                    Submitted {prettyDate(row.submitted_at)}
+                                  </div>
+                                  {row.notes && (
+                                    <div className="text-xs mt-0.5" style={{ color: "#9ca3af" }}>
+                                      {row.notes}
+                                    </div>
+                                  )}
+                                </Link>
+                              );
+                            })}
+                          </div>
+              )}
+            </div>
+          </div>
+
+        {/* Authorized Accounts */}
+          <div className={overviewCardClass("authorized")}>
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
               <h2 className="text-lg font-semibold">Authorized Accounts</h2>
+                <button type="button" onClick={() => toggleOverviewCard("authorized")} title={expandedCard === "authorized" ? "Collapse" : "Expand down"} aria-label={expandedCard === "authorized" ? "Collapse" : "Expand down"}
+                  className="w-7 h-7 rounded-md flex items-center justify-center hover:opacity-80" style={{ background: "var(--muted)", color: "var(--foreground)" }}>
+                  {expandedCard === "authorized" ? <CollapseIcon /> : <ExpandIcon />}
+                </button>
+              </div>
               <Link href={`/brands/${brandId}/retailers?filter=authorized`} className="text-sm underline">View all</Link>
             </div>
-
-            {topAuthorized.length === 0 ? (
-              <p className="text-sm text-gray-600 mt-4">No authorized accounts loaded yet.</p>
-            ) : (
-              <div className="space-y-3 mt-4">
-                {topAuthorized.map((row, index) => {
-                  const headline = row.retailer_name ?? "Unknown";
-                  return (
-                    <Link
-                      key={`${row.retailer_id ?? "no-retailer"}-${index}`}
-                      href={`/brands/${brandId}/retailers?filter=authorized`}
-                      className="block border rounded-lg p-3 hover:bg-gray-50"
-                    >
-                      <div className="font-medium">{headline}</div>
-                      <div className="text-sm text-gray-600 mt-1">
-                        {row.authorized_item_count} items · {row.authorized_upc_count} UPCs
-                      </div>
-                    </Link>
-                  );
-                })}
-              </div>
-            )}
+            <div className="flex-1 min-h-0 overflow-y-auto pr-1 mt-1">
+              {topAuthorized.length === 0 ? (
+                <p className="text-sm text-gray-600 mt-4">No authorized accounts loaded yet.</p>
+              ) : (
+                <div className="space-y-3 mt-4">
+                  {topAuthorized.map((row, index) => {
+                    const headline = row.retailer_name ?? "Unknown";
+                    return (
+                      <Link
+                        key={`${row.retailer_id ?? "no-retailer"}-${index}`}
+                        href={`/brands/${brandId}/retailers?filter=authorized`}
+                        className="block border rounded-lg p-3 hover:bg-gray-50"
+                      >
+                        <div className="font-medium">{headline}</div>
+                        <div className="text-sm text-gray-600 mt-1">
+                          {row.authorized_item_count} items · {row.authorized_upc_count} UPCs
+                        </div>
+                      </Link>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
-        </div>
       </div>
 
-      {/* ── Recent Submissions ───────────────────────────────────────────── */}
-      {recentSubmissions.length > 0 && (
-        <div className="border rounded-xl p-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-lg font-semibold">Submitted Accounts</h2>
-            {recentSubmissions.length > 5 && (
-              <Link href={`/brands/${brandId}/retailers?filter=submitted_any`} className="text-sm underline">
-                View all ({recentSubmissions.length})
-              </Link>
-            )}
-          </div>
-          <div className="space-y-3 mt-4">
-            {recentSubmissions.slice(0, 5).map((row, index) => {
-              const headline = row.retailers?.banner?.trim() ? row.retailers.banner : row.retailers?.name ?? "Retailer";
-              return (
-                <Link
-                  key={`${row.retailer_id}-${index}`}
-                  href={`/brands/${brandId}/retailers#retailer-${row.retailer_id}`}
-                  className="flex flex-col gap-0.5 rounded-lg p-3 hover:bg-gray-50 transition"
-                  style={{ border: "1px solid #e5e7eb", borderLeft: "3px solid #3b82f6" }}
-                >
-                  <div className="font-medium text-sm">{headline}</div>
-                  <div className="text-xs" style={{ color: "#6b7280" }}>
-                    Submitted {prettyDate(row.submitted_at)}
-                  </div>
-                  {row.notes && (
-                    <div className="text-xs mt-0.5" style={{ color: "#9ca3af" }}>
-                      {row.notes}
-                    </div>
-                  )}
-                </Link>
-              );
-            })}
-          </div>
-        </div>
-      )}
 
       {/* ── Upcoming Promotions ───────────────────────────────────────────── */}
       {upcomingPromos.length > 0 && (
@@ -1422,19 +1456,19 @@ function SummaryCard({
     return (
       <button
         onClick={onHighlightClick}
-        className="rounded-lg p-4 w-full text-left transition"
+        className="rounded-lg px-3 py-2.5 w-full text-left transition flex items-center gap-2.5"
         style={{ background: "#E1F5EE", border: "1px solid #5DCAA5" }}
       >
-        <div className="flex items-center gap-2">
-          <span className="text-2xl font-bold" style={{ color: "#085041" }}>{value}</span>
+        <span className="text-3xl font-bold leading-none" style={{ color: "#085041" }}>{value}</span>
+        <span className="flex flex-col items-start gap-0.5 min-w-0">
+          <span className="text-sm leading-tight" style={{ color: "#0F6E56" }}>{label}</span>
           <span
             className="text-[10px] font-semibold px-2 py-0.5 rounded-full"
             style={{ background: "#9FE1CB", color: "#085041" }}
           >
             NEW
           </span>
-        </div>
-        <div className="text-sm mt-1" style={{ color: "#0F6E56" }}>{label}</div>
+        </span>
       </button>
     );
   }
@@ -1443,19 +1477,35 @@ function SummaryCard({
     return (
       <Link
         href={href}
-        className="rounded-lg p-4 transition block"
+        className="rounded-lg px-3 py-2.5 transition flex items-center gap-2.5"
         style={{ background: accentColor, border: `1px solid ${accentColor}` }}
       >
-        <div className="text-2xl font-bold" style={{ color: accentFg }}>{value}</div>
-        <div className="text-sm mt-1" style={{ color: accentFg, opacity: 0.8 }}>{label}</div>
+        <span className="text-3xl font-bold leading-none" style={{ color: accentFg }}>{value}</span>
+        <span className="text-sm leading-tight" style={{ color: accentFg, opacity: 0.85 }}>{label}</span>
       </Link>
     );
   }
 
   return (
-    <Link href={href} className="border rounded-lg p-4 hover:bg-gray-50 transition block">
-      <div className="text-2xl font-bold">{value}</div>
-      <div className="text-sm text-gray-600 mt-1">{label}</div>
+    <Link href={href} className="border rounded-lg px-3 py-2.5 hover:bg-gray-50 transition flex items-center gap-2.5">
+      <span className="text-3xl font-bold leading-none">{value}</span>
+      <span className="text-sm leading-tight text-gray-600">{label}</span>
     </Link>
+  );
+}
+
+function ExpandIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M7 7l5 5 5-5M7 13l5 5 5-5" />
+    </svg>
+  );
+}
+
+function CollapseIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M17 11l-5-5-5 5M17 17l-5-5-5 5" />
+    </svg>
   );
 }
