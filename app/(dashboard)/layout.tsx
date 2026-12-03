@@ -204,7 +204,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       <div className="flex-shrink-0 border-b" style={{ background: "#123b52", borderColor: "rgba(255,255,255,0.08)" }}>
         <div className="flex items-center gap-4 px-6 py-4">
           <img
-            src="/cultivate-icon.jpeg"
+            src="/cultivate-square-logo.png"
             alt="The Hub"
             width={26}
             height={26}
