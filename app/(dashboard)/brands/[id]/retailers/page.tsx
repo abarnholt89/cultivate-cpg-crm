@@ -5,6 +5,8 @@ import { useParams, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { supabase } from "@/lib/supabaseClient";
 import { logActivity } from "@/lib/logActivity";
+import { Combobox } from "@/components/ui/combobox";
+import { loadCategoryOptions } from "@/components/brands/CategoryPicker";
 
 type Brand = { id: string; name: string; message_notifications_enabled: boolean };
 
@@ -106,6 +108,13 @@ type ManualReviewRow = {
   reset_date: string | null;
   notes: string | null;
 };
+
+type ActivityFilter = "all" | "timing" | "messages" | "tasks" | "submissions";
+
+type SubmissionDraft = { submitted_at: string; category: string; notes: string };
+const emptySubmissionDraft = (): SubmissionDraft => ({ submitted_at: todayISO(), category: "", notes: "" });
+
+type TaskDraft = { title: string; notes: string; due_date: string; assigned_to: string };
 
 type RetailerTask = {
   id: string;
@@ -311,7 +320,6 @@ function BrandRetailersInner() {
 
   // Per-retailer card state
   const [cardTab, setCardTab] = useState<Record<string, "client" | "internal">>({});
-  const [cardExpanded, setCardExpanded] = useState<Record<string, { client: boolean; internal: boolean }>>({});
   const [cardCompose, setCardCompose] = useState<Record<string, string>>({});
   const [cardFile, setCardFile] = useState<Record<string, File | null>>({});
   const [cardSending, setCardSending] = useState<Record<string, boolean>>({});
@@ -323,12 +331,41 @@ function BrandRetailersInner() {
   // Category review dismissals
   const [dismissedReviewIds, setDismissedReviewIds] = useState<Set<string>>(new Set());
   const [cardDismissedOpen, setCardDismissedOpen] = useState<Record<string, boolean>>({});
+  // Retailer whose Category Review Timing popup is open (null = closed).
+  const [timingPopupFor, setTimingPopupFor] = useState<string | null>(null);
+  // Staged edits to saved manual reviews in the timing popup (saved with the popup's Save).
+  const [pendingManualEdits, setPendingManualEdits] = useState<Record<string, Partial<Pick<ManualReviewRow, "category" | "category_review_date" | "reset_date" | "notes">>>>({});
+  // Universal categories for the Category dropdown when adding a review.
+  const [universalCategories, setUniversalCategories] = useState<string[]>([]);
+  useEffect(() => { loadCategoryOptions().then(setUniversalCategories); }, []);
+  const categoryOptionsWith = (current: string) => {
+    const opts = universalCategories.map((c) => ({ value: c, label: c }));
+    const cur = current.trim();
+    return cur && !universalCategories.some((c) => c.toLowerCase() === cur.toLowerCase()) ? [{ value: cur, label: cur }, ...opts] : opts;
+  };
+  // Retailer whose Messages popup is open (null = closed).
+  const [messagesPopupFor, setMessagesPopupFor] = useState<string | null>(null);
+  // Retailers whose card shows all messages inline ("See more").
+  const [messagesExpanded, setMessagesExpanded] = useState<Record<string, boolean>>({});
+  // Activity feed filter per retailer card ("All Activity" dropdown).
+  const [activityFilter, setActivityFilter] = useState<Record<string, ActivityFilter>>({});
+  // Right panel per card: the activity feed, or the "Add New Details" buttons.
+  const [rightPanel, setRightPanel] = useState<Record<string, "activity" | "add">>({});
+  // Branded "Saved" popup after Save Calendar Changes (retailer id, auto-closes).
+  const [savedPopupFor, setSavedPopupFor] = useState<string | null>(null);
+  const savedPopupTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  function showSavedPopup(retailerId: string) {
+    setSavedPopupFor(retailerId);
+    if (savedPopupTimer.current) clearTimeout(savedPopupTimer.current);
+    savedPopupTimer.current = setTimeout(() => setSavedPopupFor(null), 2200);
+  }
+  // Per Account Status box: "saving" | "saved" | error message (shown next to its Save button).
+  const [rowSaveState, setRowSaveState] = useState<Record<string, string>>({});
+  // Retailer whose Tasks popup is open (null = closed).
+  const [tasksPopupFor, setTasksPopupFor] = useState<string | null>(null);
   // Manual category review entries
   const [pendingManualReviews, setPendingManualReviews] = useState<Record<string, ManualReviewDraft[]>>({});
   const [savedManualReviews, setSavedManualReviews] = useState<Record<string, ManualReviewRow[]>>({});
-  const [manualMenuOpen, setManualMenuOpen] = useState<string | null>(null);
-  const [manualEditingId, setManualEditingId] = useState<string | null>(null);
-  const [manualEditDraft, setManualEditDraft] = useState<ManualReviewRow | null>(null);
   // Per-row "More" toggle (submitted date/notes)
   const [rowMoreOpen, setRowMoreOpen] = useState<Record<string, boolean>>({});
 
@@ -339,8 +376,11 @@ function BrandRetailersInner() {
 
   // Submissions per retailer
   const [submissionsMap, setSubmissionsMap] = useState<Record<string, SubmissionRow[]>>({});
-  const [submissionFormOpen, setSubmissionFormOpen] = useState<Record<string, boolean>>({});
-  const [submissionForms, setSubmissionForms] = useState<Record<string, { submitted_at: string; category: string; notes: string }>>({});
+  // Retailer whose Submissions popup is open (null = closed), and its last save error.
+  const [submissionsPopupFor, setSubmissionsPopupFor] = useState<string | null>(null);
+  const [submissionError, setSubmissionError] = useState<Record<string, string>>({});
+  // New Submission rows in the Submissions popup, per retailer (one or more).
+  const [submissionForms, setSubmissionForms] = useState<Record<string, SubmissionDraft[]>>({});
   const [submissionSaving, setSubmissionSaving] = useState<Record<string, boolean>>({});
   // brand categories (for submission category dropdown)
   const [brandCategories, setBrandCategories] = useState<string[]>([]);
@@ -362,8 +402,8 @@ function BrandRetailersInner() {
   // from profiles via rep_owner_user_id — the source of truth — so the page no
   // longer relies on the denormalized retailers.team_owner text column.
   const [repNameById, setRepNameById] = useState<Record<string, string>>({});
-  const [taskFormOpen, setTaskFormOpen] = useState<Record<string, boolean>>({});
-  const [taskForms, setTaskForms] = useState<Record<string, { title: string; notes: string; due_date: string; assigned_to: string }>>({});
+  // New Task rows in the Tasks popup, per retailer (one or more).
+  const [taskForms, setTaskForms] = useState<Record<string, TaskDraft[]>>({});
   const [taskSaving, setTaskSaving] = useState<Record<string, boolean>>({});
   const [retailerTasksMap, setRetailerTasksMap] = useState<Record<string, RetailerTask[]>>({});
 
@@ -861,13 +901,16 @@ function BrandRetailersInner() {
 
   // Save a single brand_retailer_timing row (account_status, submitted_date, etc.)
   async function saveRow(retailerId: string, pRow: PipelineRow) {
-    setStatus("Saving…");
+    const saveKey = pRow.id ?? `default-${retailerId}-${pRow.universal_category ?? "none"}`;
+    const fail = (msg: string) => { setRowSaveState((prev) => ({ ...prev, [saveKey]: msg })); setStatus(msg); };
+    setRowSaveState((prev) => ({ ...prev, [saveKey]: "saving" }));
+    setStatus("");
 
     // Also save authorized_items_note from the primary row whenever any row is saved
     const primaryRow = (pipelineMap[retailerId] ?? [defaultPipelineRow(retailerId)])[0];
 
     if (pRow.id) {
-      const { error } = await supabase
+      const { data: updated, error } = await supabase
         .from("brand_retailer_timing")
         .update({
           account_status: pRow.account_status,
@@ -878,8 +921,11 @@ function BrandRetailersInner() {
           authorized_items_note: pRow.id === primaryRow.id ? primaryRow.authorized_items_note : undefined,
           last_activity_at: new Date().toISOString(),
         })
-        .eq("id", pRow.id);
-      if (error) { setStatus(error.message); return; }
+        .eq("id", pRow.id)
+        .select("id");
+      if (error) { fail(error.message); return; }
+      // An update blocked by database permissions returns no error, just no rows.
+      if (!updated || updated.length === 0) { fail("Not saved: you don't have permission to change this status."); return; }
     } else {
       const { data: inserted, error } = await supabase
         .from("brand_retailer_timing")
@@ -897,7 +943,7 @@ function BrandRetailersInner() {
         }, { onConflict: "brand_id,retailer_id,universal_category" })
         .select("id")
         .single();
-      if (error) { setStatus(error.message); return; }
+      if (error) { fail(error.message); return; }
       if (inserted?.id) {
         setPipelineMap((prev) => {
           const rows = prev[retailerId] ?? [];
@@ -913,11 +959,12 @@ function BrandRetailersInner() {
       }
     }
 
-    setStatus("Saved ✅");
+    setRowSaveState((prev) => ({ ...prev, [saveKey]: "saved" }));
+    setTimeout(() => setRowSaveState((prev) => (prev[saveKey] === "saved" ? { ...prev, [saveKey]: "" } : prev)), 2500);
   }
 
   // Save authorized_items_note + date overrides + manual reviews (non-pipeline fields)
-  async function save(retailerId: string) {
+  async function save(retailerId: string): Promise<boolean> {
     setStatus("Saving…");
 
     // Save ALL pipeline rows for this retailer (account_status, submitted_date, etc.)
@@ -938,7 +985,7 @@ function BrandRetailersInner() {
             last_activity_at: new Date().toISOString(),
           })
           .eq("id", pRow.id);
-        if (error) { setStatus(error.message); return; }
+        if (error) { setStatus(error.message); return false; }
       }
     }
 
@@ -976,7 +1023,7 @@ function BrandRetailersInner() {
 
       if (overrideError) {
         setStatus(overrideError.message);
-        return;
+        return false;
       }
 
       savedKeys.push(key);
@@ -1012,7 +1059,7 @@ function BrandRetailersInner() {
 
       if (manualError) {
         setStatus(manualError.message);
-        return;
+        return false;
       }
 
       if (inserted) {
@@ -1024,99 +1071,119 @@ function BrandRetailersInner() {
     }
     setPendingManualReviews((prev) => ({ ...prev, [retailerId]: [] }));
 
-    setStatus("Saved ✅");
-  }
-
-  async function saveDraft(retailerId: string, draft: ManualReviewDraft) {
-    if (!draft.category.trim()) return;
-    const { data: inserted, error: manualError } = await supabase
-      .from("brand_retailer_category_timing")
-      .insert({
-        brand_id: brandId,
-        retailer_id: retailerId,
-        category: draft.category.trim(),
-        category_review_date: draft.category_review_date || null,
-        reset_date: draft.reset_date || null,
-        notes: draft.notes || null,
-      })
-      .select("id,brand_id,retailer_id,category,category_review_date,reset_date,notes")
-      .single();
-    if (manualError) { setStatus(manualError.message); return; }
-    if (inserted) {
+    // Save staged edits to manually added reviews
+    for (const mr of savedManualReviews[retailerId] ?? []) {
+      const edit = pendingManualEdits[mr.id];
+      if (!edit) continue;
+      const merged = { ...mr, ...edit };
+      if (!merged.category.trim()) { setStatus("A review needs a category."); return false; }
+      const { error: editError } = await supabase
+        .from("brand_retailer_category_timing")
+        .update({
+          category: merged.category.trim(),
+          category_review_date: merged.category_review_date || null,
+          reset_date: merged.reset_date || null,
+          notes: merged.notes || null,
+        })
+        .eq("id", mr.id);
+      if (editError) { setStatus(editError.message); return false; }
       setSavedManualReviews((prev) => ({
         ...prev,
-        [retailerId]: [...(prev[retailerId] ?? []), inserted as ManualReviewRow],
+        [retailerId]: (prev[retailerId] ?? []).map((x) => (x.id === mr.id ? merged : x)),
       }));
-      setPendingManualReviews((prev) => ({
-        ...prev,
-        [retailerId]: (prev[retailerId] ?? []).filter((d) => d.localId !== draft.localId),
-      }));
+      setPendingManualEdits((prev) => { const next = { ...prev }; delete next[mr.id]; return next; });
     }
+
+    setStatus("Saved ✅");
+    return true;
   }
 
+  const emptyTaskDraft = (): TaskDraft => ({ title: "", notes: "", due_date: "", assigned_to: userId ?? "" });
+  const filledTaskCount = (retailerId: string) => (taskForms[retailerId] ?? []).filter((t) => t.title.trim()).length;
+
+  function setTaskDraft(retailerId: string, idx: number, patch: Partial<TaskDraft>) {
+    setTaskForms((prev) => ({
+      ...prev,
+      [retailerId]: (prev[retailerId] ?? [emptyTaskDraft()]).map((t, i) => (i === idx ? { ...t, ...patch } : t)),
+    }));
+  }
+
+  // Saves every row with a title; rows that fail stay in the popup.
   async function saveTask(retailerId: string) {
-    const form = taskForms[retailerId];
-    if (!form?.title?.trim()) return;
+    const rows = (taskForms[retailerId] ?? []).filter((t) => t.title.trim());
+    if (rows.length === 0) return;
     setTaskSaving((prev) => ({ ...prev, [retailerId]: true }));
+    const failed: TaskDraft[] = [];
+    const added: RetailerTask[] = [];
     try {
-      await fetch("/api/tasks", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      for (const [i, form] of rows.entries()) {
+        const res = await fetch("/api/tasks", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: form.title.trim(),
+            notes: form.notes || null,
+            due_date: form.due_date || null,
+            assigned_to: form.assigned_to || userId || null,
+            created_by: userId || null,
+            brand_id: brandId,
+            retailer_id: retailerId,
+          }),
+        }).catch(() => null);
+        if (!res || !res.ok) { failed.push(form); continue; }
+        const assigneeName = repProfilesList.find((p) => p.id === (form.assigned_to || userId))?.full_name ?? null;
+        added.push({
+          id: `optimistic-${Date.now()}-${i}`,
           title: form.title.trim(),
-          notes: form.notes || null,
           due_date: form.due_date || null,
-          assigned_to: form.assigned_to || userId || null,
-          created_by: userId || null,
-          brand_id: brandId,
-          retailer_id: retailerId,
-        }),
-      });
-      setTaskFormOpen((prev) => ({ ...prev, [retailerId]: false }));
-      setTaskForms((prev) => ({ ...prev, [retailerId]: { title: "", notes: "", due_date: "", assigned_to: "" } }));
-      // Optimistically prepend to the retailer task list
-      const assigneeName = repProfilesList.find((p) => p.id === (form.assigned_to || userId))?.full_name ?? null;
-      const optimisticTask: RetailerTask = {
-        id: `optimistic-${Date.now()}`,
-        title: form.title.trim(),
-        due_date: form.due_date || null,
-        assigned_profile: { full_name: assigneeName },
-      };
-      setRetailerTasksMap((prev) => ({
-        ...prev,
-        [retailerId]: [optimisticTask, ...(prev[retailerId] ?? [])],
-      }));
+          assigned_profile: { full_name: assigneeName },
+        });
+      }
+      if (added.length) {
+        // Optimistically prepend to the retailer task list
+        setRetailerTasksMap((prev) => ({ ...prev, [retailerId]: [...added, ...(prev[retailerId] ?? [])] }));
+      }
+      if (failed.length) {
+        setTaskForms((prev) => ({ ...prev, [retailerId]: failed }));
+        setStatus(`${failed.length} task${failed.length === 1 ? "" : "s"} could not be saved. Try again.`);
+      } else {
+        setTasksPopupFor(null);
+        setTaskForms((prev) => ({ ...prev, [retailerId]: [emptyTaskDraft()] }));
+      }
     } finally {
       setTaskSaving((prev) => ({ ...prev, [retailerId]: false }));
     }
   }
 
+  // Saves every row that has a date; rows that fail stay in the popup.
   async function saveSubmission(retailerId: string) {
-    const form = submissionForms[retailerId];
-    if (!form?.submitted_at) return;
+    const rows = (submissionForms[retailerId] ?? []).filter((d) => d.submitted_at);
+    if (rows.length === 0) return;
     setSubmissionSaving((prev) => ({ ...prev, [retailerId]: true }));
     const { data: inserted, error } = await supabase
       .from("submissions")
-      .insert({
+      .insert(rows.map((form) => ({
         brand_id: brandId,
         retailer_id: retailerId,
         category: form.category || null,
         submitted_at: form.submitted_at,
         notes: form.notes || null,
         created_by: userId || null,
-      })
-      .select("id,brand_id,retailer_id,category,submitted_at,notes,created_by")
-      .single();
+      })))
+      .select("id,brand_id,retailer_id,category,submitted_at,notes,created_by");
     setSubmissionSaving((prev) => ({ ...prev, [retailerId]: false }));
-    if (error) { setStatus(error.message); return; }
-    if (inserted) {
+    // One insert for all rows: if it fails, nothing is saved and the rows stay.
+    if (error) { setSubmissionError((prev) => ({ ...prev, [retailerId]: `${error.message} Nothing was saved.` })); return; }
+    setSubmissionError((prev) => ({ ...prev, [retailerId]: "" }));
+    if (inserted?.length) {
       setSubmissionsMap((prev) => ({
         ...prev,
-        [retailerId]: [inserted as SubmissionRow, ...(prev[retailerId] ?? [])],
+        [retailerId]: [...(inserted as SubmissionRow[]), ...(prev[retailerId] ?? [])]
+          .sort((x, y) => (y.submitted_at ?? "").localeCompare(x.submitted_at ?? "")),
       }));
     }
-    setSubmissionFormOpen((prev) => ({ ...prev, [retailerId]: false }));
-    setSubmissionForms((prev) => ({ ...prev, [retailerId]: { submitted_at: todayISO(), category: "", notes: "" } }));
+    setSubmissionsPopupFor(null);
+    setSubmissionForms((prev) => ({ ...prev, [retailerId]: [emptySubmissionDraft()] }));
   }
 
   async function deleteSubmission(retailerId: string, submissionId: string) {
@@ -1322,28 +1389,6 @@ function BrandRetailersInner() {
       ...prev,
       [retailerId]: (prev[retailerId] ?? []).filter((r) => r.id !== rowId),
     }));
-  }
-
-  async function saveManualEdit(retailerId: string) {
-    if (!manualEditDraft || !manualEditDraft.category.trim()) return;
-    const { error } = await supabase
-      .from("brand_retailer_category_timing")
-      .update({
-        category: manualEditDraft.category.trim(),
-        category_review_date: manualEditDraft.category_review_date || null,
-        reset_date: manualEditDraft.reset_date || null,
-        notes: manualEditDraft.notes || null,
-      })
-      .eq("id", manualEditDraft.id);
-    if (error) { setStatus(error.message); return; }
-    setSavedManualReviews((prev) => ({
-      ...prev,
-      [retailerId]: (prev[retailerId] ?? []).map((r) =>
-        r.id === manualEditDraft.id ? { ...r, ...manualEditDraft } : r
-      ),
-    }));
-    setManualEditingId(null);
-    setManualEditDraft(null);
   }
 
   async function getClientEmails(): Promise<string[]> {
@@ -1802,1229 +1847,1412 @@ function BrandRetailersInner() {
             const clientMsgs = inlineMessages[r.id]?.client ?? [];
             const internalMsgs = inlineMessages[r.id]?.internal ?? [];
             const currentMsgs = activeTab === "client" ? clientMsgs : internalMsgs;
-            const isExpanded = cardExpanded[r.id]?.[activeTab] ?? false;
-            const visibleMsgs = isExpanded ? currentMsgs : currentMsgs.slice(0, 1);
 
             return (
               <div
                 key={r.id}
                 id={`retailer-${r.id}`}
-                className="rounded-xl p-5 space-y-4"
+                className="rounded-2xl p-5 lg:p-6 space-y-5"
                 style={{
                   border: "1px solid var(--border)",
                   background: "var(--card)",
-                  borderLeft: `4px solid ${statusLeftBorderColor(row.account_status)}`,
-                  boxShadow: "0 1px 2px rgba(0,0,0,0.04)",
+                  borderLeft: `6px solid ${statusLeftBorderColor(row.account_status)}`,
+                  boxShadow: "0 1px 3px rgba(0,0,0,0.06)",
                 }}
               >
-                {/* Header */}
-                <div className="flex items-start justify-between gap-4">
-                  <div className="space-y-1 min-w-0">
-                    <div className="flex items-center gap-3 flex-wrap">
-                      <span className="font-bold text-xl" style={{ color: "var(--foreground)" }}>
-                        {headline}
-                      </span>
-                    </div>
-                    {r.banner ? (
-                      <div className="text-sm" style={{ color: "var(--muted-foreground)" }}>{r.name}</div>
-                    ) : null}
-                    <div className="text-sm flex flex-wrap gap-x-3 gap-y-1" style={{ color: "var(--muted-foreground)" }}>
-                      {r.channel ? <span>{r.channel}</span> : null}
-                      {r.hq_region ? <span>{r.hq_region}</span> : null}
-                      {typeof r.store_count === "number" ? <span>{r.store_count} stores</span> : null}
-                      <span>{reviewTypeLabel(row.schedule_mode)}</span>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-col items-end gap-2 shrink-0">
-                    {/* Pending email replies waiting for the rep's approval.
-                        Deep-links into the single-retailer detail page where
-                        the textarea + Approve & Publish button lives. */}
-                    {pendingReviewsByRetailer[r.id] > 0 ? (
-                      <Link
-                        href={`/brands/${brandId}/retailers/${r.id}`}
-                        className="inline-block"
-                        title="Open this retailer to review pending email replies"
-                      >
-                        <span
-                          className="text-xs px-2 py-1 rounded font-medium"
-                          style={{ background: "#fed7aa", color: "#9a3412" }}
-                        >
-                          {pendingReviewsByRetailer[r.id]} pending review{pendingReviewsByRetailer[r.id] === 1 ? "" : "s"}
-                        </span>
-                      </Link>
-                    ) : null}
-                    {authorized ? (
-                      <button
-                        onClick={() => openSkuModal(r.id, r.banner?.trim() ? r.banner : r.name)}
-                        className="cursor-pointer"
-                        title="View authorized SKUs"
-                      >
-                        <Badge
-                          label={`${authorized.authorized_item_count} SKUs authorized`}
-                          tone="good"
-                        />
-                      </button>
-                    ) : null}
-                    <a
-                      className="text-xs underline cursor-pointer"
-                      style={{ color: "var(--muted-foreground)" }}
-                      href={`#messages-${r.id}`}
-                      onClick={(e) => {
-                        e.preventDefault();
-                        document.getElementById(`messages-${r.id}`)?.scrollIntoView({ behavior: "smooth" });
-                      }}
-                    >
-                      Open →
-                    </a>
-                  </div>
-                </div>
-
-                {/* Rep Owner, Account Status and Authorized Items notes in one row */}
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 text-sm items-stretch">
-                  <div className="rounded-lg p-3" style={{ border: "1px solid var(--border)", background: "var(--muted)" }}>
-                    <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Rep Owner</div>
-                    <div className="font-medium" style={{ color: "var(--foreground)" }}>
-                      {repNameById[r.rep_owner_user_id ?? ""] || r.team_owner || "Unassigned"}
-                    </div>
-                  </div>
-
-                  <div className="min-w-0">
-                    {/* Account status — editable for rep/admin, read-only label for clients */}
-                    {!isRepOrAdmin && pipelineRows.length > 0 && (
-                      <div className={"grid gap-2 grid-cols-1"}>
-                        {pipelineRows.map((pRow) => {
-                          const pRowKey = pRow.id ?? `default-${r.id}-${pRow.universal_category ?? "none"}`;
-                          return (
-                            <div
-                              key={pRowKey}
-                              className="rounded-lg p-2.5 space-y-1"
-                              style={{ border: "1px solid var(--border)", background: "var(--muted)" }}
-                            >
-                              {isMultiCategory && (
-                                <div className="text-xs font-semibold truncate" style={{ color: "var(--foreground)" }}>
-                                  {pRow.universal_category ?? "Primary"}
-                                </div>
-                              )}
-                              <div className="text-xs" style={{ color: "var(--muted-foreground)" }}>
-                                {accountStatusLabel(pRow.account_status) || "—"}
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                    {isRepOrAdmin && (
-                      <div className={"grid gap-2 grid-cols-1"}>
-                        {pipelineRows.map((pRow) => {
-                          const pRowKey = pRow.id ?? `default-${r.id}-${pRow.universal_category ?? "none"}`;
-                          const moreOpen = rowMoreOpen[pRowKey] ?? false;
-                          return (
-                            <div
-                              key={pRowKey}
-                              className="rounded-lg p-2.5 space-y-2"
-                              style={{ border: "1px solid var(--border)", background: "var(--muted)" }}
-                            >
-                              {isMultiCategory ? (
-                                <div className="text-xs font-semibold truncate" style={{ color: "var(--foreground)" }}>
-                                  {pRow.universal_category ?? "Primary"}
-                                </div>
-                              ) : (
-                                <div className="text-xs" style={{ color: "var(--muted-foreground)" }}>Account Status</div>
-                              )}
-                              <select
-                                className="border rounded px-2 py-1 w-full text-xs"
-                                style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                                value={pRow.account_status}
-                                onChange={(e) => updateLocalRow(r.id, pRow.id, { account_status: e.target.value as AccountStatus })}
-                              >
-                                <option value="">— No Status —</option>
-                                <option value="active_maintain_and_grow">Active - Maintain &amp; Grow</option>
-                                <option value="awaiting_submission_opportunity">Awaiting Submission Opportunity</option>
-                                <option value="in_process">In Process</option>
-                                <option value="working_to_secure_anchor_account">Distributor Required</option>
-                                <option disabled>────────────</option>
-                                <option value="retailer_declined">Retailer Said No</option>
-                                <option value="not_a_target_account">Not Our Target</option>
-                              </select>
-
-                              {moreOpen && (
-                                <div className="space-y-1.5 pt-0.5">
-                                  <div>
-                                    <div className="text-xs mb-0.5" style={{ color: "var(--muted-foreground)" }}>Submitted Date</div>
-                                    <input
-                                      type="date"
-                                      className="border rounded px-2 py-1 w-full text-xs"
-                                      style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                                      value={pRow.submitted_date ?? ""}
-                                      onChange={(e) => updateLocalRow(r.id, pRow.id, { submitted_date: e.target.value || null })}
-                                    />
-                                  </div>
-                                  <div>
-                                    <div className="text-xs mb-0.5" style={{ color: "var(--muted-foreground)" }}>Submitted Notes</div>
-                                    <input
-                                      className="border rounded px-2 py-1 w-full text-xs"
-                                      style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                                      value={pRow.submitted_notes ?? ""}
-                                      onChange={(e) => updateLocalRow(r.id, pRow.id, { submitted_notes: e.target.value || null })}
-                                      placeholder="Optional"
-                                    />
-                                  </div>
-                                </div>
-                              )}
-
-                              <div className="flex items-center justify-between gap-1 pt-0.5">
-                                <button
-                                  className="text-xs"
-                                  style={{ color: "var(--muted-foreground)" }}
-                                  onClick={() => setRowMoreOpen((prev) => ({ ...prev, [pRowKey]: !moreOpen }))}
-                                >
-                                  {moreOpen ? "▴ Less" : "▾ More"}
-                                </button>
-                                <button
-                                  className="px-2.5 py-1 rounded text-xs font-medium"
-                                  style={{ background: "var(--foreground)", color: "var(--background)" }}
-                                  onClick={() => saveRow(r.id, pRow)}
-                                >
-                                  Save
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="rounded-lg p-3 text-sm min-w-0 lg:col-span-2 h-full" style={{ border: "1px solid var(--border)", background: "var(--muted)" }}>
-                    <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Authorized Items (notes)</div>
-                    {isRepOrAdmin ? (
-                      <textarea
-                        className="w-full text-sm bg-transparent resize-none focus:outline-none"
-                        style={{ color: "var(--foreground)", minHeight: "2.5rem" }}
-                        rows={3}
-                        value={row.authorized_items_note ?? ""}
-                        placeholder="e.g., 4 SKUs: Original, Salted Caramel, Maple, Vanilla — cheat sheet, see APL file for official list"
-                        onChange={(e) => updateLocal(r.id, { authorized_items_note: e.target.value || null })}
-                      />
-                    ) : (
-                      <div className="text-sm font-medium" style={{ color: row.authorized_items_note ? "var(--foreground)" : "var(--muted-foreground)" }}>
-                        {row.authorized_items_note || "No notes yet"}
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* Category Review Timing */}
-                <div
-                  className="rounded-lg p-3 space-y-3"
-                  style={{ border: "1px solid var(--border)" }}
-                >
-                  <div className="text-sm font-medium" style={{ color: "var(--foreground)" }}>
-                    Category Review Timing
-                  </div>
-
-                  {reviewRows.length === 0 ? (
-                    <div className="text-sm" style={{ color: "var(--muted-foreground)" }}>
-                      No scheduled category reviews.
-                    </div>
-                  ) : (
-                    <div className="space-y-2">
-                      {reviewRows.map((review, idx) => {
-                        const rk = rowKey(review.retailer_name, review.universal_category, review.retailer_category_review_name);
-                        const pending = pendingDateEdits[rk];
-                        const effectiveReviewDate =
-                          pending && "review_date" in pending
-                            ? (pending.review_date ?? "")
-                            : (dateOverrides[rk]?.review_date ?? review.review_date ?? "");
-                        const effectiveResetDate =
-                          pending && "reset_date" in pending
-                            ? (pending.reset_date ?? "")
-                            : (dateOverrides[rk]?.reset_date ?? review.reset_date ?? "");
-                        return (
-                        <div
-                          key={`${review.retailer_name}-${review.universal_category}-${review.retailer_category_review_name ?? "none"}-${idx}`}
-                          className="rounded-lg p-3"
-                          style={{ border: "1px solid var(--border)", background: "var(--muted)" }}
-                        >
-                          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
-                            <div>
-                              <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>
-                                Retailer Review Name
-                              </div>
-                              <div className="font-medium" style={{ color: "var(--foreground)" }}>
-                                {review.retailer_category_review_name || "—"}
-                              </div>
-                            </div>
-                            <div>
-                              <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>
-                                Universal Category
-                              </div>
-                              <div className="font-medium" style={{ color: "var(--foreground)" }}>
-                                {review.universal_category}
-                              </div>
-                            </div>
-                            <div>
-                              <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>
-                                Review Date
-                              </div>
-                              {isRepOrAdmin ? (
-                                <input
-                                  type="date"
-                                  className="border rounded-lg px-3 py-2 w-full text-sm"
-                                  style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                                  value={effectiveReviewDate}
-                                  onChange={(e) => updateDateEdit(rk, "review_date", e.target.value || null)}
-                                />
-                              ) : (
-                                <div className="font-medium" style={{ color: "var(--foreground)" }}>
-                                  {prettyDate(effectiveReviewDate || null)}
-                                </div>
-                              )}
-                            </div>
-                            <div className="flex items-start gap-2">
-                              <div className="flex-1">
-                                <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>
-                                  Reset Date
-                                </div>
-                                {isRepOrAdmin ? (
-                                  <input
-                                    type="date"
-                                    className="border rounded-lg px-3 py-2 w-full text-sm"
-                                    style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                                    value={effectiveResetDate}
-                                    onChange={(e) => updateDateEdit(rk, "reset_date", e.target.value || null)}
-                                  />
-                                ) : (
-                                  <div className="font-medium" style={{ color: "var(--foreground)" }}>
-                                    {prettyDate(effectiveResetDate || null)}
-                                  </div>
-                                )}
-                              </div>
-                              {isRepOrAdmin && (
-                                <button
-                                  className="mt-5 text-xs shrink-0 opacity-40 hover:opacity-100 transition-opacity"
-                                  title="Dismiss from this brand's view"
-                                  onClick={() => dismissReview(review)}
-                                >
-                                  ✕
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  {/* Dismissed category reviews — collapsible, reps/admins only */}
-                  {isRepOrAdmin && dismissedCardRows.length > 0 && (
+                <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-5 lg:gap-6">
+                  {/* ── Left: account details ─────────────────────────── */}
+                  <div className="min-w-0 flex flex-col gap-3.5">
                     <div>
-                      <button
-                        className="text-xs"
-                        style={{ color: "var(--muted-foreground)" }}
-                        onClick={() =>
-                          setCardDismissedOpen((prev) => ({ ...prev, [r.id]: !prev[r.id] }))
-                        }
-                      >
-                        {cardDismissedOpen[r.id] ? "▾" : "▸"} Dismissed ({dismissedCardRows.length})
-                      </button>
-                      {cardDismissedOpen[r.id] && (
-                        <div className="mt-2 space-y-2">
-                          {dismissedCardRows.map((review, idx) => (
-                            <div
-                              key={`dismissed-${review.retailer_name}-${review.universal_category}-${idx}`}
-                              className="rounded-lg px-3 py-2 text-sm flex items-center justify-between gap-3"
-                              style={{ border: "1px solid var(--border)", background: "var(--muted)", opacity: 0.6 }}
+                      <div className="flex items-start justify-between gap-3">
+                        <h2 className="text-2xl font-bold leading-tight tracking-tight" style={{ color: "var(--foreground)" }}>{headline}</h2>
+                        <div className="flex flex-col items-end gap-1.5 shrink-0 pt-1.5">
+                          {pendingReviewsByRetailer[r.id] > 0 ? (
+                            <Link
+                              href={`/brands/${brandId}/retailers/${r.id}`}
+                              className="inline-block"
+                              title="Open this retailer to review pending email replies"
                             >
-                              <div className="min-w-0">
-                                <span className="font-medium" style={{ color: "var(--foreground)" }}>
-                                  {review.retailer_category_review_name || review.universal_category}
-                                </span>
-                                {review.review_date && (
-                                  <span className="ml-2 text-xs" style={{ color: "var(--muted-foreground)" }}>
-                                    {prettyDate(review.review_date)}
-                                  </span>
-                                )}
-                              </div>
-                              <button
-                                className="text-xs underline shrink-0"
-                                style={{ color: "var(--muted-foreground)" }}
-                                onClick={() => restoreReview(review)}
+                              <span
+                                className="text-xs px-2 py-1 rounded font-medium"
+                                style={{ background: "#fed7aa", color: "#9a3412" }}
                               >
-                                Restore
-                              </button>
-                            </div>
-                          ))}
+                                {pendingReviewsByRetailer[r.id]} pending review{pendingReviewsByRetailer[r.id] === 1 ? "" : "s"}
+                              </span>
+                            </Link>
+                          ) : null}
+                          {authorized ? (
+                            <button
+                              onClick={() => openSkuModal(r.id, r.banner?.trim() ? r.banner : r.name)}
+                              className="cursor-pointer"
+                              title="View authorized SKUs"
+                            >
+                              <Badge
+                                label={`${authorized.authorized_item_count} SKUs authorized`}
+                                tone="good"
+                              />
+                            </button>
+                          ) : null}
                         </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Saved manual review rows */}
-                  {(savedManualReviews[r.id] ?? []).map((mr) => {
-                    const isEditing = manualEditingId === mr.id;
-                    const draft = isEditing ? manualEditDraft! : null;
-                    return (
-                      <div
-                        key={mr.id}
-                        className="rounded-lg p-3"
-                        style={{ border: "1px solid var(--border)", background: "var(--muted)" }}
-                      >
-                        {isEditing && draft ? (
-                          <div className="space-y-2">
-                            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
-                              <div>
-                                <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Category *</div>
-                                <input
-                                  className="border rounded-lg px-2 py-1.5 w-full text-sm"
-                                  style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                                  value={draft.category}
-                                  placeholder="Category"
-                                  onChange={(e) => setManualEditDraft({ ...draft, category: e.target.value })}
-                                />
-                              </div>
-                              <div>
-                                <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Review Date</div>
-                                <input
-                                  type="date"
-                                  className="border rounded-lg px-2 py-1.5 w-full text-sm"
-                                  style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                                  value={draft.category_review_date ?? ""}
-                                  onChange={(e) => setManualEditDraft({ ...draft, category_review_date: e.target.value || null })}
-                                />
-                              </div>
-                              <div>
-                                <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Reset Date</div>
-                                <input
-                                  type="date"
-                                  className="border rounded-lg px-2 py-1.5 w-full text-sm"
-                                  style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                                  value={draft.reset_date ?? ""}
-                                  onChange={(e) => setManualEditDraft({ ...draft, reset_date: e.target.value || null })}
-                                />
-                              </div>
-                              <div>
-                                <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Notes</div>
-                                <input
-                                  className="border rounded-lg px-2 py-1.5 w-full text-sm"
-                                  style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                                  placeholder="Optional"
-                                  value={draft.notes ?? ""}
-                                  onChange={(e) => setManualEditDraft({ ...draft, notes: e.target.value || null })}
-                                />
-                              </div>
-                            </div>
-                            <div className="flex gap-2 justify-end">
-                              <button
-                                className="text-xs px-3 py-1.5 rounded-lg"
-                                style={{ border: "1px solid var(--border)", color: "var(--muted-foreground)" }}
-                                onClick={() => { setManualEditingId(null); setManualEditDraft(null); }}
-                              >
-                                Cancel
-                              </button>
-                              <button
-                                className="text-xs px-3 py-1.5 rounded-lg font-medium"
-                                style={{ background: "var(--foreground)", color: "var(--background)" }}
-                                onClick={() => saveManualEdit(r.id)}
-                              >
-                                Save edit
-                              </button>
-                            </div>
+                      </div>
+                      <div className="flex items-center gap-2 flex-wrap mt-1">
+                        <span className="text-sm" style={{ color: "var(--muted-foreground)" }}>{r.name}</span>
+                        {isRepOrAdmin && (() => {
+                          const workedAt = dateWorkedByRetailer[r.id] ?? null;
+                          const badge = workedBadgeStyle(workedAt);
+                          const daysWorked = workedAt ? daysAgo(workedAt) : null;
+                          const lastWorkedLabel = daysWorked === null ? "Never worked" : daysWorked === 0 ? "Last worked: today" : `Last worked: ${daysWorked}d ago`;
+                          return (
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[11px] font-medium rounded-md px-2 py-1 whitespace-nowrap" style={{ background: badge.bg, color: badge.fg }}>
+                            {lastWorkedLabel}
+                          </span>
+                          <button
+                            onClick={() => markWorkedRetailer(r.id)}
+                            disabled={!!dateWorkedSaving[r.id]}
+                            className="text-[11px] px-2.5 py-1 rounded-md font-medium whitespace-nowrap disabled:opacity-60"
+                            style={{ background: "#123b52", color: "#78f5cd" }}
+                          >
+                            {dateWorkedSaving[r.id] ? "Saving…" : "Mark Worked Today"}
+                          </button>
+                          <button
+                            onClick={() => snoozeRetailer(r.id)}
+                            disabled={!!snoozeSaving[r.id]}
+                            className="text-[11px] px-2.5 py-1 rounded-md font-medium whitespace-nowrap disabled:opacity-60"
+                            style={{ background: "#1e293b", color: "#94a3b8" }}
+                          >
+                            {snoozeSaving[r.id] ? "…" : "💤 Snooze"}
+                          </button>
                           </div>
-                        ) : (
-                          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
-                            <div>
-                              <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Category</div>
-                              <div className="flex items-center gap-1.5 flex-wrap">
-                                <span className="font-medium" style={{ color: "var(--foreground)" }}>{mr.category}</span>
-                                <span
-                                  className="text-xs px-1.5 py-0.5 rounded font-medium"
-                                  style={{ background: "rgba(100,116,139,0.15)", color: "var(--muted-foreground)", fontSize: "0.65rem" }}
+                          );
+                        })()}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-3">
+                      <div className="w-8 h-8 rounded-full flex items-center justify-center shrink-0" style={{ background: "var(--sidebar)" }}>
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="white" aria-hidden="true">
+                          <circle cx="12" cy="8" r="4" />
+                          <path d="M4 20c0-4 3.6-6 8-6s8 2 8 6" />
+                        </svg>
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold leading-tight" style={{ color: "var(--foreground)" }}>
+                          {repNameById[r.rep_owner_user_id ?? ""] || r.team_owner || "Unassigned"}
+                        </div>
+                        <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: "var(--muted-foreground)" }}>Rep Owner</div>
+                      </div>
+                    </div>
+
+                    <div className="text-xs" style={{ color: "var(--muted-foreground)" }}>
+                      {[
+                        reviewTypeLabel(row.schedule_mode),
+                        r.channel,
+                        [r.hq_region, typeof r.store_count === "number" ? `${r.store_count} stores` : null].filter(Boolean).join(" · "),
+                      ].filter(Boolean).join("  |  ")}
+                    </div>
+
+                    {/* Account Status and Authorized Items notes side by side */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-stretch">
+                      <div className="rounded-xl p-3 space-y-2 min-w-0 h-full" style={{ border: "1px solid var(--border)" }}>
+                        <div className="text-sm font-semibold" style={{ color: "var(--foreground)" }}>Account Status</div>
+                        {!isRepOrAdmin && pipelineRows.length > 0 && (
+                          <div className={"grid gap-2 grid-cols-1"}>
+                            {pipelineRows.map((pRow) => {
+                              const pRowKey = pRow.id ?? `default-${r.id}-${pRow.universal_category ?? "none"}`;
+                              return (
+                                <div
+                                  key={pRowKey}
+                                  className="rounded-lg p-2.5 space-y-1"
+                                  style={{ border: "1px solid var(--border)", background: "var(--muted)" }}
                                 >
-                                  Manual
-                                </span>
-                              </div>
-                            </div>
-                            <div>
-                              <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Review Date</div>
-                              <div className="font-medium" style={{ color: "var(--foreground)" }}>{prettyDate(mr.category_review_date)}</div>
-                            </div>
-                            <div>
-                              <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Reset Date</div>
-                              <div className="font-medium" style={{ color: "var(--foreground)" }}>{prettyDate(mr.reset_date)}</div>
-                            </div>
-                            <div>
-                              <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Notes</div>
-                              <div className="font-medium" style={{ color: "var(--foreground)" }}>{mr.notes || "—"}</div>
-                            </div>
-                            {isRepOrAdmin && (
-                              <div className="col-span-2 md:col-span-4 flex justify-end">
-                                <div className="relative">
-                                  <button
-                                    className="text-xs px-2 py-0.5 rounded"
-                                    style={{ border: "1px solid var(--border)", color: "var(--muted-foreground)" }}
-                                    onClick={() => setManualMenuOpen(manualMenuOpen === mr.id ? null : mr.id)}
-                                  >
-                                    ⋯
-                                  </button>
-                                  {manualMenuOpen === mr.id && (
-                                    <div
-                                      className="absolute right-0 top-full mt-1 rounded-lg shadow-lg z-10 py-1 min-w-[100px]"
-                                      style={{ background: "var(--card)", border: "1px solid var(--border)" }}
-                                    >
-                                      <button
-                                        className="block w-full text-left px-3 py-1.5 text-xs hover:opacity-70"
-                                        style={{ color: "var(--foreground)" }}
-                                        onClick={() => {
-                                          setManualEditingId(mr.id);
-                                          setManualEditDraft({ ...mr });
-                                          setManualMenuOpen(null);
-                                        }}
-                                      >
-                                        Edit
-                                      </button>
-                                      <button
-                                        className="block w-full text-left px-3 py-1.5 text-xs hover:opacity-70"
-                                        style={{ color: "#ef4444" }}
-                                        onClick={() => {
-                                          setManualMenuOpen(null);
-                                          if (window.confirm("Delete this manual review entry? This can't be undone.")) {
-                                            deleteManualReview(r.id, mr.id);
-                                          }
-                                        }}
-                                      >
-                                        Delete
-                                      </button>
+                                  {isMultiCategory && (
+                                    <div className="text-xs font-semibold truncate" style={{ color: "var(--foreground)" }}>
+                                      {pRow.universal_category ?? "Primary"}
                                     </div>
                                   )}
+                                  <div className="text-xs" style={{ color: "var(--muted-foreground)" }}>
+                                    {accountStatusLabel(pRow.account_status) || "—"}
+                                  </div>
                                 </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                        {isRepOrAdmin && (
+                          <div className={"grid gap-2 grid-cols-1"}>
+                            {pipelineRows.map((pRow) => {
+                              const pRowKey = pRow.id ?? `default-${r.id}-${pRow.universal_category ?? "none"}`;
+                              const moreOpen = rowMoreOpen[pRowKey] ?? false;
+                              return (
+                                <div
+                                  key={pRowKey}
+                                  className="rounded-lg p-2.5 space-y-2"
+                                  style={{ border: "1px solid var(--border)", background: "var(--muted)" }}
+                                >
+                                  {isMultiCategory ? (
+                                    <div className="text-xs font-semibold truncate" style={{ color: "var(--foreground)" }}>
+                                      {pRow.universal_category ?? "Primary"}
+                                    </div>
+                                  ) : (
+                                    null
+                                  )}
+                                  <select
+                                    className="border rounded px-2 py-1 w-full text-xs"
+                                    style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
+                                    value={pRow.account_status}
+                                    onChange={(e) => updateLocalRow(r.id, pRow.id, { account_status: e.target.value as AccountStatus })}
+                                  >
+                                    <option value="">— No Status —</option>
+                                    <option value="active_maintain_and_grow">Active - Maintain &amp; Grow</option>
+                                    <option value="awaiting_submission_opportunity">Awaiting Submission Opportunity</option>
+                                    <option value="in_process">In Process</option>
+                                    <option value="working_to_secure_anchor_account">Distributor Required</option>
+                                    <option disabled>────────────</option>
+                                    <option value="retailer_declined">Retailer Said No</option>
+                                    <option value="not_a_target_account">Not Our Target</option>
+                                  </select>
+
+                                  {moreOpen && (
+                                    <div className="space-y-1.5 pt-0.5">
+                                      <div>
+                                        <div className="text-xs mb-0.5" style={{ color: "var(--muted-foreground)" }}>Submitted Date</div>
+                                        <input
+                                          type="date"
+                                          className="border rounded px-2 py-1 w-full text-xs"
+                                          style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
+                                          value={pRow.submitted_date ?? ""}
+                                          onChange={(e) => updateLocalRow(r.id, pRow.id, { submitted_date: e.target.value || null })}
+                                        />
+                                      </div>
+                                      <div>
+                                        <div className="text-xs mb-0.5" style={{ color: "var(--muted-foreground)" }}>Submitted Notes</div>
+                                        <input
+                                          className="border rounded px-2 py-1 w-full text-xs"
+                                          style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
+                                          value={pRow.submitted_notes ?? ""}
+                                          onChange={(e) => updateLocalRow(r.id, pRow.id, { submitted_notes: e.target.value || null })}
+                                          placeholder="Optional"
+                                        />
+                                      </div>
+                                    </div>
+                                  )}
+
+                                  <div className="flex items-center justify-between gap-1 pt-0.5">
+                                    <button
+                                      className="text-xs"
+                                      style={{ color: "var(--muted-foreground)" }}
+                                      onClick={() => setRowMoreOpen((prev) => ({ ...prev, [pRowKey]: !moreOpen }))}
+                                    >
+                                      {moreOpen ? "▴ Less" : "▾ More"}
+                                    </button>
+                                    <div className="flex items-center gap-2">
+                                      {rowSaveState[pRowKey] === "saving" && <span className="text-xs" style={{ color: "var(--muted-foreground)" }}>Saving…</span>}
+                                      {rowSaveState[pRowKey] === "saved" && (
+                                        <span className="inline-flex items-center gap-1 text-xs" style={{ color: "var(--muted-foreground)" }}>
+                                          Saved
+                                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--sidebar)" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                            <path d="M5 12.5 10 17.5 19 7" />
+                                          </svg>
+                                        </span>
+                                      )}
+                                      {rowSaveState[pRowKey] && rowSaveState[pRowKey] !== "saved" && rowSaveState[pRowKey] !== "saving" && (
+                                        <span className="text-xs text-red-600" title={rowSaveState[pRowKey]}>Not saved</span>
+                                      )}
+                                      <button
+                                        className="px-2.5 py-1 rounded text-xs font-medium disabled:opacity-50"
+                                        style={{ background: "var(--foreground)", color: "var(--background)" }}
+                                        disabled={rowSaveState[pRowKey] === "saving"}
+                                        onClick={() => saveRow(r.id, pRow)}
+                                      >
+                                        Save
+                                      </button>
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                      <div className="rounded-xl p-3 space-y-1.5 min-w-0 h-full" style={{ border: "1px solid var(--border)", background: "var(--muted)" }}>
+                        <div className="text-sm font-semibold" style={{ color: "var(--foreground)" }}>Authorized Items (notes)</div>
+                        {isRepOrAdmin ? (
+                          <textarea
+                            className="w-full text-sm bg-transparent resize-none focus:outline-none"
+                            style={{ color: "var(--foreground)", minHeight: "2.5rem" }}
+                            rows={2}
+                            value={row.authorized_items_note ?? ""}
+                            placeholder="e.g., 4 SKUs: Original, Salted Caramel, Maple, Vanilla — cheat sheet, see APL file for official list"
+                            onChange={(e) => updateLocal(r.id, { authorized_items_note: e.target.value || null })}
+                          />
+                        ) : (
+                          <div className="text-sm font-medium" style={{ color: row.authorized_items_note ? "var(--foreground)" : "var(--muted-foreground)" }}>
+                            {row.authorized_items_note || "No notes yet"}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {hasLegacyNotes ? (
+                      <div>
+                        <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Legacy Notes</div>
+                        <textarea
+                          className="border rounded-lg px-3 py-2 w-full text-sm"
+                          style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
+                          rows={3}
+                          value={row.notes ?? ""}
+                          onChange={(e) => updateLocalRow(r.id, row.id, { notes: e.target.value || null })}
+                        />
+                      </div>
+                    ) : null}
+                    {/* Save (rep/admin) */}
+                    {isRepOrAdmin && (
+                      <div className="pt-1">
+                        <button
+                            className="px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap"
+                            style={{ background: "var(--sidebar)", color: "var(--sidebar-foreground)" }}
+                            onClick={async () => { if (await save(r.id)) { setStatus(""); showSavedPopup(r.id); } }}
+                          >
+                            Save Calendar Changes
+                          </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* ── Right: activity ───────────────────────────────── */}
+                  <div className="min-w-0 flex flex-col gap-4">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <div className="inline-flex gap-1 rounded-full p-0.5">
+                        {([
+                          { key: "activity", label: "All Activity" },
+                          { key: "add", label: "Add New Details" },
+                        ] as const).map((t) => {
+                          const active = (rightPanel[r.id] ?? "activity") === t.key;
+                          return (
+                            <button
+                              key={t.key}
+                              type="button"
+                              className="px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-colors"
+                              style={active ? { background: "var(--sidebar)", color: "var(--sidebar-foreground)" } : { background: "#e2e8f0", color: "#334155" }}
+                              onClick={() => setRightPanel((prev) => ({ ...prev, [r.id]: t.key }))}
+                            >
+                              {t.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {(rightPanel[r.id] ?? "activity") === "activity" && (
+                        <label className="ml-auto inline-flex items-center gap-1.5 text-xs" style={{ color: "var(--muted-foreground)" }}>
+                          Show
+                          <select
+                            aria-label="Filter activity"
+                            className="rounded-md px-2 py-1 text-xs font-medium cursor-pointer focus:outline-none"
+                            style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--foreground)" }}
+                            value={activityFilter[r.id] ?? "all"}
+                            onChange={(e) => setActivityFilter((prev) => ({ ...prev, [r.id]: e.target.value as ActivityFilter }))}
+                          >
+                            <option value="all">All</option>
+                            <option value="timing">Category Timing</option>
+                            <option value="messages">Messages</option>
+                            {isRepOrAdmin && <option value="tasks">Tasks</option>}
+                            {isRepOrAdmin && <option value="submissions">Submissions</option>}
+                          </select>
+                        </label>
+                      )}
+                    </div>
+
+                    {(rightPanel[r.id] ?? "activity") === "add" ? (
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <button
+                            type="button"
+                            className="flex items-center gap-3 rounded-xl px-4 py-4 text-sm font-semibold text-left w-full hover:opacity-95"
+                            style={{ background: "var(--sidebar)", color: "var(--sidebar-foreground)" }}
+                            onClick={() => setMessagesPopupFor(r.id)}
+                          >
+                            <span className="w-10 h-10 rounded-lg flex items-center justify-center shrink-0" style={{ background: "rgba(255,255,255,0.15)" }}>
+                              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                <rect x="3" y="5" width="18" height="14" rx="2" />
+                                <path d="m3 7 9 6 9-6" />
+                              </svg>
+                            </span>
+                            <span className="flex flex-col leading-tight"><span>Messages</span><span className="text-xs font-normal opacity-75 mt-0.5">Write a client-visible or internal message</span></span>
+                          </button>
+                          {isRepOrAdmin && (
+                            <button
+                              type="button"
+                              className="flex items-center gap-3 rounded-xl px-4 py-4 text-sm font-semibold text-left w-full hover:opacity-95"
+                              style={{ background: "var(--sidebar)", color: "var(--sidebar-foreground)" }}
+                              onClick={() => {
+                                if (!taskForms[r.id]?.length) setTaskForms((prev) => ({ ...prev, [r.id]: [emptyTaskDraft()] }));
+                                setTasksPopupFor(r.id);
+                              }}
+                            >
+                              <span className="w-10 h-10 rounded-lg flex items-center justify-center shrink-0" style={{ background: "rgba(255,255,255,0.15)" }}>
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                  <path d="M5 12.5 10 17.5 19 7" />
+                                </svg>
+                              </span>
+                              <span className="flex flex-col leading-tight"><span>Tasks</span><span className="text-xs font-normal opacity-75 mt-0.5">Add one or more tasks</span></span>
+                            </button>
+                          )}
+                          {isRepOrAdmin && (
+                            <button
+                              type="button"
+                              className="flex items-center gap-3 rounded-xl px-4 py-4 text-sm font-semibold text-left w-full hover:opacity-95"
+                              style={{ background: "var(--sidebar)", color: "var(--sidebar-foreground)" }}
+                              onClick={() => setTimingPopupFor(r.id)}
+                            >
+                              <span className="w-10 h-10 rounded-lg flex items-center justify-center shrink-0" style={{ background: "rgba(255,255,255,0.15)" }}>
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                  <rect x="3" y="5" width="18" height="16" rx="2" />
+                                  <path d="M16 3v4M8 3v4M3 10h18" />
+                                </svg>
+                              </span>
+                              <span className="flex flex-col leading-tight"><span>Category Timing</span><span className="text-xs font-normal opacity-75 mt-0.5">Edit review &amp; reset dates</span></span>
+                            </button>
+                          )}
+                          {isRepOrAdmin && (
+                            <button
+                              type="button"
+                              className="flex items-center gap-3 rounded-xl px-4 py-4 text-sm font-semibold text-left w-full hover:opacity-95"
+                              style={{ background: "var(--sidebar)", color: "var(--sidebar-foreground)" }}
+                              onClick={() => {
+                                setSubmissionForms((prev) => ({ ...prev, [r.id]: prev[r.id]?.length ? prev[r.id] : [emptySubmissionDraft()] }));
+                                setSubmissionError((prev) => ({ ...prev, [r.id]: "" }));
+                                setSubmissionsPopupFor(r.id);
+                              }}
+                            >
+                              <span className="w-10 h-10 rounded-lg flex items-center justify-center shrink-0" style={{ background: "rgba(255,255,255,0.15)" }}>
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                  <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
+                                  <path d="M14 3v5h5M9 13h6M9 17h6" />
+                                </svg>
+                              </span>
+                              <span className="flex flex-col leading-tight"><span>Submissions{(submissionsMap[r.id] ?? []).length > 0 ? ` (${(submissionsMap[r.id] ?? []).length})` : ""}</span><span className="text-xs font-normal opacity-75 mt-0.5">Log submissions</span></span>
+                            </button>
+                          )}
+                        </div>
+                    ) : (
+                      (() => {
+                        const filter = activityFilter[r.id] ?? "all";
+                        const show = (t: ActivityFilter) => filter === "all" || filter === t;
+                        // Date-only strings ("2026-12-09") are shown as that calendar day, not shifted by timezone.
+                        const fmtDay = (v: string | null | undefined) => {
+                          if (!v) return "—";
+                          const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
+                          const d = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(v);
+                          return Number.isNaN(d.getTime()) ? v : d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+                        };
+                        const rowCls = "flex items-center gap-3 rounded-lg px-3 py-2";
+                        const rowStyle = { border: "1px solid var(--border)", background: "var(--card)" } as const;
+                        const iconBox = (bg: string, fg: string, svg: React.ReactNode) => (
+                          <div className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0" style={{ background: bg, color: fg }}>{svg}</div>
+                        );
+                        const calIcon = (
+                          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <rect x="3" y="5" width="18" height="16" rx="2" /><path d="M16 3v4M8 3v4M3 10h18" />
+                          </svg>
+                        );
+                        const mailIcon = (
+                          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3 7 9 6 9-6" />
+                          </svg>
+                        );
+                        const checkIcon = (
+                          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M5 12.5 10 17.5 19 7" />
+                          </svg>
+                        );
+                        const docIcon = (
+                          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5M9 13h6M9 17h6" />
+                          </svg>
+                        );
+
+                        const timingLines = [
+                          ...reviewRows.map((review, idx) => {
+                            const rk = rowKey(review.retailer_name, review.universal_category, review.retailer_category_review_name);
+                            return {
+                              key: `cal-${rk}-${idx}`,
+                              name: review.retailer_category_review_name || review.universal_category,
+                              sub: review.retailer_category_review_name ? review.universal_category : null,
+                              review: dateOverrides[rk]?.review_date ?? review.review_date ?? null,
+                              reset: dateOverrides[rk]?.reset_date ?? review.reset_date ?? null,
+                            };
+                          }),
+                          ...(savedManualReviews[r.id] ?? []).map((mr) => ({
+                            key: `manual-${mr.id}`,
+                            name: mr.category,
+                            sub: null as string | null,
+                            review: mr.category_review_date,
+                            reset: mr.reset_date,
+                          })),
+                        ];
+                        const msgPool = [...(isRepOrAdmin ? [...clientMsgs, ...internalMsgs] : clientMsgs)]
+                          .sort((a, b) => (b.created_at ?? "").localeCompare(a.created_at ?? ""));
+                        const msgsOpen = messagesExpanded[r.id] ?? false;
+                        const tasks = isRepOrAdmin ? (retailerTasksMap[r.id] ?? []) : [];
+                        const subs = isRepOrAdmin ? (submissionsMap[r.id] ?? []) : [];
+
+                        const items: React.ReactNode[] = [];
+                        if (show("timing")) {
+                          for (const l of timingLines) {
+                            items.push(
+                              <div key={l.key} className={rowCls} style={rowStyle}>
+                                {iconBox("#e8f0fe", "#2563eb", calIcon)}
+                                <div className="min-w-0 flex-1">
+                                  <div className="text-sm font-semibold truncate" style={{ color: "var(--foreground)" }}>{l.name}</div>
+                                  {l.sub && <div className="text-xs" style={{ color: "var(--muted-foreground)" }}>{l.sub}</div>}
+                                </div>
+                                <div className="text-xs text-right whitespace-nowrap" style={{ color: "var(--muted-foreground)" }}>
+                                  Review: <span className="font-semibold" style={{ color: "var(--foreground)" }}>{fmtDay(l.review)}</span>
+                                  {" · "}Reset: <span className="font-semibold" style={{ color: "var(--foreground)" }}>{fmtDay(l.reset)}</span>
+                                </div>
+                              </div>
+                            );
+                          }
+                        }
+                        if (show("messages") && msgPool.length > 0) {
+                          const shown = msgsOpen ? msgPool : msgPool.slice(0, 1);
+                          items.push(
+                            <div key="messages" className={`${rowCls} items-start`} style={rowStyle}>
+                              {iconBox("var(--muted)", "var(--foreground)", mailIcon)}
+                              <div className="min-w-0 flex-1 space-y-1">
+                                {isRepOrAdmin && (
+                                  <div className="text-xs flex gap-4" style={{ color: "var(--muted-foreground)" }}>
+                                    <span>Client-visible {clientMsgs.length}</span>
+                                    <span>Internal {internalMsgs.length}</span>
+                                  </div>
+                                )}
+                                <div className={`space-y-2 ${msgsOpen ? "max-h-80 overflow-y-auto pr-1" : ""}`}>
+                                  {shown.map((m) => (
+                                    <div key={m.id} className="flex items-start justify-between gap-4">
+                                      <div className="min-w-0">
+                                        <div className="text-sm font-semibold" style={{ color: "var(--foreground)" }}>
+                                          {m.sender_name ?? "Cultivate"}
+                                          {isRepOrAdmin && m.visibility === "internal" && (
+                                            <span className="ml-1.5 text-xs font-normal" style={{ color: "var(--muted-foreground)" }}>(internal)</span>
+                                          )}
+                                        </div>
+                                        <div className={`text-xs whitespace-pre-wrap ${msgsOpen ? "" : "line-clamp-2"}`} style={{ color: "var(--foreground)" }}>{m.body}</div>
+                                      </div>
+                                      <div className="text-xs whitespace-nowrap shrink-0" style={{ color: "var(--muted-foreground)" }}>{fmtDay(m.created_at)}</div>
+                                    </div>
+                                  ))}
+                                </div>
+                                {msgPool.length > 1 && (
+                                  <button
+                                    type="button"
+                                    className="text-xs underline"
+                                    style={{ color: "var(--muted-foreground)" }}
+                                    onClick={() => setMessagesExpanded((prev) => ({ ...prev, [r.id]: !msgsOpen }))}
+                                  >
+                                    {msgsOpen ? "See less" : `See more (${msgPool.length - 1} older)`}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        }
+                        if (show("tasks")) {
+                          for (const t of tasks) {
+                            const overdue = !!t.due_date && t.due_date < todayISO();
+                            items.push(
+                              <div key={`task-${t.id}`} className={rowCls} style={rowStyle}>
+                                {iconBox("#e7f6ec", "#15803d", checkIcon)}
+                                <div className="min-w-0 flex-1">
+                                  <div className="text-sm font-semibold truncate" style={{ color: "var(--foreground)" }}>{t.title}</div>
+                                  {t.assigned_profile?.full_name && (
+                                    <div className="text-xs" style={{ color: "var(--muted-foreground)" }}>{t.assigned_profile.full_name}</div>
+                                  )}
+                                </div>
+                                {t.due_date && (
+                                  <div className={`text-xs whitespace-nowrap ${overdue ? "text-red-600 font-semibold" : ""}`} style={overdue ? undefined : { color: "var(--muted-foreground)" }}>
+                                    {fmtDay(t.due_date)}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          }
+                        }
+                        if (show("submissions")) {
+                          for (const sub of subs) {
+                            items.push(
+                              <div key={`sub-${sub.id}`} className={rowCls} style={rowStyle}>
+                                {iconBox("#f1e8fd", "#7c3aed", docIcon)}
+                                <div className="min-w-0 flex-1">
+                                  <div className="text-sm font-semibold truncate" style={{ color: "var(--foreground)" }}>{sub.category || "Submission"}</div>
+                                  {sub.notes && <div className="text-xs truncate" style={{ color: "var(--muted-foreground)" }}>{sub.notes}</div>}
+                                </div>
+                                <div className="text-xs whitespace-nowrap" style={{ color: "var(--muted-foreground)" }}>
+                                  Submitted: <span className="font-semibold" style={{ color: "var(--foreground)" }}>{fmtDay(sub.submitted_at)}</span>
+                                </div>
+                              </div>
+                            );
+                          }
+                        }
+                        return (
+                          <div className="space-y-2 max-h-[50vh] overflow-y-auto pr-1">
+                            {items.length > 0 ? items : (
+                              <div className="rounded-xl px-4 py-6 text-sm text-center" style={{ border: "1px dashed var(--border)", color: "var(--muted-foreground)" }}>
+                                No activity yet.
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()
+                    )}
+                  </div>
+                </div>
+
+                {/* Popups (opened from the buttons above) */}
+                {isRepOrAdmin && timingPopupFor === r.id && (() => {
+                  // Cancel drops this retailer's unsaved date edits and draft reviews.
+                  const closeTiming = () => {
+                    const keys = new Set(reviewRows.map((rv) => rowKey(rv.retailer_name, rv.universal_category, rv.retailer_category_review_name)));
+                    setPendingDateEdits((prev) => Object.fromEntries(Object.entries(prev).filter(([k]) => !keys.has(k))));
+                    setPendingManualReviews((prev) => ({ ...prev, [r.id]: [] }));
+                    const manualIds = new Set((savedManualReviews[r.id] ?? []).map((mr) => mr.id));
+                    setPendingManualEdits((prev) => Object.fromEntries(Object.entries(prev).filter(([k]) => !manualIds.has(k))));
+                    setTimingPopupFor(null);
+                  };
+                  return (
+                    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" onClick={closeTiming}>
+                      <div
+                        className="relative w-full max-w-4xl mx-4 rounded-xl shadow-xl p-6 space-y-3 max-h-[90vh] overflow-y-auto"
+                        style={{ background: "var(--card)", border: "1px solid var(--border)" }}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div className="flex items-center justify-between">
+                          <h2 className="text-lg font-semibold" style={{ color: "var(--foreground)" }}>Category Review Timing — {headline}</h2>
+                          <button type="button" onClick={closeTiming} style={{ color: "var(--muted-foreground)" }}>✕</button>
+                        </div>
+                        <p className="text-xs" style={{ color: "var(--muted-foreground)" }}>
+                          Type straight into the cells, then Save. Review names from the shared calendar can&apos;t be renamed here.
+                        </p>
+                        {(() => {
+                          const cellInput = "w-full h-9 px-2 text-sm bg-transparent outline-none focus:ring-2 focus:ring-inset focus:ring-teal-500";
+                          const td = { border: "1px solid var(--border)" } as const;
+                          const comboCls = "h-9 w-full rounded-none border-0 bg-transparent px-2 text-sm shadow-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-teal-500";
+                          const setDraft = (localId: string, patch: Partial<ManualReviewDraft>) =>
+                            setPendingManualReviews((prev) => ({
+                              ...prev,
+                              [r.id]: (prev[r.id] ?? []).map((d) => (d.localId === localId ? { ...d, ...patch } : d)),
+                            }));
+                          const setManual = (id: string, patch: Partial<Pick<ManualReviewRow, "category" | "category_review_date" | "reset_date" | "notes">>) =>
+                            setPendingManualEdits((prev) => ({ ...prev, [id]: { ...(prev[id] ?? {}), ...patch } }));
+                          const addRow = () =>
+                            setPendingManualReviews((prev) => ({
+                              ...prev,
+                              [r.id]: [...(prev[r.id] ?? []), { localId: `${Date.now()}-${Math.random()}`, category: "", category_review_date: "", reset_date: "", notes: "" }],
+                            }));
+                          return (
+                            <div className="overflow-x-auto" style={{ border: "1px solid var(--border)" }}>
+                              <table className="w-full border-collapse text-sm" style={{ minWidth: 760 }}>
+                                <thead>
+                                  <tr style={{ background: "var(--muted)" }}>
+                                    {[
+                                      { label: "Retailer Review Name", width: "22%" },
+                                      { label: "Universal Category", width: "22%" },
+                                      { label: "Review Date", width: "16%" },
+                                      { label: "Reset Date", width: "16%" },
+                                      { label: "Notes", width: "20%" },
+                                    ].map((h) => (
+                                      <th key={h.label} className="px-2 h-8 text-left text-xs font-semibold" style={{ ...td, width: h.width, color: "var(--foreground)" }}>{h.label}</th>
+                                    ))}
+                                    <th className="w-8" style={td} />
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {/* Reviews from the shared calendar: dates editable for this brand */}
+                                  {reviewRows.map((review, idx) => {
+                                    const rk = rowKey(review.retailer_name, review.universal_category, review.retailer_category_review_name);
+                                    const pending = pendingDateEdits[rk];
+                                    const rd = pending && "review_date" in pending ? (pending.review_date ?? "") : (dateOverrides[rk]?.review_date ?? review.review_date ?? "");
+                                    const sd = pending && "reset_date" in pending ? (pending.reset_date ?? "") : (dateOverrides[rk]?.reset_date ?? review.reset_date ?? "");
+                                    return (
+                                      <tr key={`cal-${rk}-${idx}`}>
+                                        <td className="px-2 h-9" style={{ ...td, color: "var(--foreground)", background: "var(--muted)" }}>{review.retailer_category_review_name || "—"}</td>
+                                        <td className="px-2 h-9" style={{ ...td, color: "var(--foreground)", background: "var(--muted)" }}>{review.universal_category}</td>
+                                        <td className="p-0" style={td}>
+                                          <input type="date" className={cellInput} style={{ color: "var(--foreground)" }} value={rd}
+                                            onChange={(e) => updateDateEdit(rk, "review_date", e.target.value || null)} />
+                                        </td>
+                                        <td className="p-0" style={td}>
+                                          <input type="date" className={cellInput} style={{ color: "var(--foreground)" }} value={sd}
+                                            onChange={(e) => updateDateEdit(rk, "reset_date", e.target.value || null)} />
+                                        </td>
+                                        <td className="px-2 h-9 text-xs" style={{ ...td, color: "var(--muted-foreground)", background: "var(--muted)" }}>Shared calendar</td>
+                                        <td className="text-center" style={td}>
+                                          <button type="button" title="Dismiss from this brand's view" className="hover:text-red-600" style={{ color: "var(--muted-foreground)" }}
+                                            onClick={() => dismissReview(review)}>×</button>
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+
+                                  {/* Manually added reviews: every cell editable */}
+                                  {(savedManualReviews[r.id] ?? []).map((mr) => {
+                                    const v = { ...mr, ...(pendingManualEdits[mr.id] ?? {}) };
+                                    return (
+                                      <tr key={`manual-${mr.id}`}>
+                                        <td className="px-2 h-9 text-xs" style={{ ...td, color: "var(--muted-foreground)", background: "var(--muted)" }}>Added for this brand</td>
+                                        <td className="p-0" style={td}>
+                                          <Combobox options={categoryOptionsWith(v.category)} value={v.category} onSelect={(val) => setManual(mr.id, { category: val })}
+                                            placeholder="Search categories…" emptyText="No matching category." inputClassName={comboCls} />
+                                        </td>
+                                        <td className="p-0" style={td}>
+                                          <input type="date" className={cellInput} style={{ color: "var(--foreground)" }} value={v.category_review_date ?? ""}
+                                            onChange={(e) => setManual(mr.id, { category_review_date: e.target.value || null })} />
+                                        </td>
+                                        <td className="p-0" style={td}>
+                                          <input type="date" className={cellInput} style={{ color: "var(--foreground)" }} value={v.reset_date ?? ""}
+                                            onChange={(e) => setManual(mr.id, { reset_date: e.target.value || null })} />
+                                        </td>
+                                        <td className="p-0" style={td}>
+                                          <input className={cellInput} style={{ color: "var(--foreground)" }} placeholder="Optional" value={v.notes ?? ""}
+                                            onChange={(e) => setManual(mr.id, { notes: e.target.value || null })} />
+                                        </td>
+                                        <td className="text-center" style={td}>
+                                          <button type="button" title="Delete this review" className="hover:text-red-600" style={{ color: "var(--muted-foreground)" }}
+                                            onClick={() => { if (window.confirm("Delete this review? This can't be undone.")) deleteManualReview(r.id, mr.id); }}>×</button>
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+
+                                  {/* New rows (saved with Save) */}
+                                  {(pendingManualReviews[r.id] ?? []).map((draft) => (
+                                    <tr key={draft.localId} style={{ background: "rgba(13,148,136,0.05)" }}>
+                                      <td className="px-2 h-9 text-xs" style={{ ...td, color: "var(--muted-foreground)" }}>New</td>
+                                      <td className="p-0" style={td}>
+                                        <Combobox options={categoryOptionsWith(draft.category)} value={draft.category} onSelect={(val) => setDraft(draft.localId, { category: val })}
+                                          placeholder="Search categories…" emptyText="No matching category." inputClassName={comboCls} />
+                                      </td>
+                                      <td className="p-0" style={td}>
+                                        <input type="date" className={cellInput} style={{ color: "var(--foreground)" }} value={draft.category_review_date}
+                                          onChange={(e) => setDraft(draft.localId, { category_review_date: e.target.value })} />
+                                      </td>
+                                      <td className="p-0" style={td}>
+                                        <input type="date" className={cellInput} style={{ color: "var(--foreground)" }} value={draft.reset_date}
+                                          onChange={(e) => setDraft(draft.localId, { reset_date: e.target.value })} />
+                                      </td>
+                                      <td className="p-0" style={td}>
+                                        <input className={cellInput} style={{ color: "var(--foreground)" }} placeholder="Optional" value={draft.notes}
+                                          onChange={(e) => setDraft(draft.localId, { notes: e.target.value })} />
+                                      </td>
+                                      <td className="text-center" style={td}>
+                                        <button type="button" title="Remove row" className="hover:text-red-600" style={{ color: "var(--muted-foreground)" }}
+                                          onClick={() => setPendingManualReviews((prev) => ({ ...prev, [r.id]: (prev[r.id] ?? []).filter((d) => d.localId !== draft.localId) }))}>×</button>
+                                      </td>
+                                    </tr>
+                                  ))}
+
+                                  <tr>
+                                    <td colSpan={6} className="p-0" style={td}>
+                                      <button type="button" title="Add a review" onClick={addRow}
+                                        className="m-1.5 w-6 h-6 rounded flex items-center justify-center text-base font-semibold leading-none"
+                                        style={{ background: "var(--sidebar)", color: "var(--sidebar-foreground)" }}>
+                                        +
+                                      </button>
+                                    </td>
+                                  </tr>
+                                </tbody>
+                              </table>
+                            </div>
+                          );
+                        })()}
+
+                        {/* Dismissed category reviews — collapsible, reps/admins only */}
+                        {isRepOrAdmin && dismissedCardRows.length > 0 && (
+                          <div>
+                            <button
+                              className="text-xs"
+                              style={{ color: "var(--muted-foreground)" }}
+                              onClick={() =>
+                                setCardDismissedOpen((prev) => ({ ...prev, [r.id]: !prev[r.id] }))
+                              }
+                            >
+                              {cardDismissedOpen[r.id] ? "▾" : "▸"} Dismissed ({dismissedCardRows.length})
+                            </button>
+                            {cardDismissedOpen[r.id] && (
+                              <div className="mt-2 space-y-2">
+                                {dismissedCardRows.map((review, idx) => (
+                                  <div
+                                    key={`dismissed-${review.retailer_name}-${review.universal_category}-${idx}`}
+                                    className="rounded-lg px-3 py-2 text-sm flex items-center justify-between gap-3"
+                                    style={{ border: "1px solid var(--border)", background: "var(--muted)", opacity: 0.6 }}
+                                  >
+                                    <div className="min-w-0">
+                                      <span className="font-medium" style={{ color: "var(--foreground)" }}>
+                                        {review.retailer_category_review_name || review.universal_category}
+                                      </span>
+                                      {review.review_date && (
+                                        <span className="ml-2 text-xs" style={{ color: "var(--muted-foreground)" }}>
+                                          {prettyDate(review.review_date)}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <button
+                                      className="text-xs underline shrink-0"
+                                      style={{ color: "var(--muted-foreground)" }}
+                                      onClick={() => restoreReview(review)}
+                                    >
+                                      Restore
+                                    </button>
+                                  </div>
+                                ))}
                               </div>
                             )}
                           </div>
                         )}
-                      </div>
-                    );
-                  })}
 
-                  {/* Draft (unsaved) manual review rows */}
-                  {isRepOrAdmin && (pendingManualReviews[r.id] ?? []).map((draft) => (
-                    <div
-                      key={draft.localId}
-                      className="rounded-lg p-3"
-                      style={{ border: "1px dashed var(--border)", background: "rgba(100,116,139,0.06)" }}
-                    >
-                      <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
-                        <div>
-                          <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Category *</div>
-                          <input
-                            className="border rounded-lg px-2 py-1.5 w-full text-sm"
-                            style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                            placeholder="Category"
-                            value={draft.category}
-                            onChange={(e) =>
-                              setPendingManualReviews((prev) => ({
-                                ...prev,
-                                [r.id]: (prev[r.id] ?? []).map((d) =>
-                                  d.localId === draft.localId ? { ...d, category: e.target.value } : d
-                                ),
-                              }))
-                            }
-                          />
-                        </div>
-                        <div>
-                          <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Review Date</div>
-                          <input
-                            type="date"
-                            className="border rounded-lg px-2 py-1.5 w-full text-sm"
-                            style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                            value={draft.category_review_date}
-                            onChange={(e) =>
-                              setPendingManualReviews((prev) => ({
-                                ...prev,
-                                [r.id]: (prev[r.id] ?? []).map((d) =>
-                                  d.localId === draft.localId ? { ...d, category_review_date: e.target.value } : d
-                                ),
-                              }))
-                            }
-                          />
-                        </div>
-                        <div>
-                          <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Reset Date</div>
-                          <input
-                            type="date"
-                            className="border rounded-lg px-2 py-1.5 w-full text-sm"
-                            style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                            value={draft.reset_date}
-                            onChange={(e) =>
-                              setPendingManualReviews((prev) => ({
-                                ...prev,
-                                [r.id]: (prev[r.id] ?? []).map((d) =>
-                                  d.localId === draft.localId ? { ...d, reset_date: e.target.value } : d
-                                ),
-                              }))
-                            }
-                          />
-                        </div>
-                        <div>
-                          <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Notes</div>
-                          <input
-                            className="border rounded-lg px-2 py-1.5 w-full text-sm"
-                            style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                            placeholder="Optional"
-                            value={draft.notes}
-                            onChange={(e) =>
-                              setPendingManualReviews((prev) => ({
-                                ...prev,
-                                [r.id]: (prev[r.id] ?? []).map((d) =>
-                                  d.localId === draft.localId ? { ...d, notes: e.target.value } : d
-                                ),
-                              }))
-                            }
-                          />
-                        </div>
-                      </div>
-                      <div className="flex items-center justify-between mt-2">
-                        <button
-                          className="text-xs px-3 py-1 rounded"
-                          style={{
-                            background: draft.category.trim() ? "var(--foreground)" : "var(--muted)",
-                            color: draft.category.trim() ? "var(--background)" : "var(--muted-foreground)",
-                            cursor: draft.category.trim() ? "pointer" : "not-allowed",
-                          }}
-                          disabled={!draft.category.trim()}
-                          onClick={() => saveDraft(r.id, draft)}
-                        >
-                          Save
-                        </button>
-                        <button
-                          className="text-xs"
-                          style={{ color: "var(--muted-foreground)" }}
-                          onClick={() =>
-                            setPendingManualReviews((prev) => ({
-                              ...prev,
-                              [r.id]: (prev[r.id] ?? []).filter((d) => d.localId !== draft.localId),
-                            }))
-                          }
-                        >
-                          ✕ Remove
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-
-                  {/* + Add review button */}
-                  {isRepOrAdmin && (
-                    <button
-                      className="text-xs px-3 py-1.5 rounded-lg"
-                      style={{ border: "1px dashed var(--border)", color: "var(--muted-foreground)" }}
-                      onClick={() =>
-                        setPendingManualReviews((prev) => ({
-                          ...prev,
-                          [r.id]: [
-                            ...(prev[r.id] ?? []),
-                            { localId: `${Date.now()}-${Math.random()}`, category: "", category_review_date: "", reset_date: "", notes: "" },
-                          ],
-                        }))
-                      }
-                    >
-                      + Add review
-                    </button>
-                  )}
-                </div>
-
-                {/* ── Inline Messages ──────────────────────────────── */}
-                <div
-                  id={`messages-${r.id}`}
-                  className="rounded-lg p-3 space-y-3"
-                  style={{ border: "1px solid var(--border)" }}
-                >
-                  <div className="text-sm font-medium" style={{ color: "var(--foreground)" }}>Messages</div>
-
-                  {/* Tab bar — team only; clients see client-visible stream with no tab chrome */}
-                  {isRepOrAdmin && (
-                    <div className="flex gap-2">
-                      <button
-                        className="px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors"
-                        style={
-                          activeTab === "client"
-                            ? { background: "var(--foreground)", color: "var(--background)", borderColor: "var(--foreground)" }
-                            : { background: "transparent", color: "var(--muted-foreground)", borderColor: "var(--border)" }
-                        }
-                        onClick={() => setCardTab((prev) => ({ ...prev, [r.id]: "client" }))}
-                      >
-                        Client-visible ({clientMsgs.length})
-                      </button>
-                      <button
-                        className="px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors"
-                        style={
-                          activeTab === "internal"
-                            ? { background: "var(--foreground)", color: "var(--background)", borderColor: "var(--foreground)" }
-                            : { background: "transparent", color: "var(--muted-foreground)", borderColor: "var(--border)" }
-                        }
-                        onClick={() => setCardTab((prev) => ({ ...prev, [r.id]: "internal" }))}
-                      >
-                        Internal-only ({internalMsgs.length})
-                      </button>
-                    </div>
-                  )}
-
-                  {/* Message list */}
-                  <div className="space-y-2">
-                    {currentMsgs.length === 0 ? (
-                      <div className="text-sm" style={{ color: "var(--muted-foreground)" }}>
-                        No messages yet in this thread.
-                      </div>
-                    ) : (
-                      <>
-                        {visibleMsgs.map((m) => {
-                          const attachments = cardAttachments[r.id]?.[m.id] ?? [];
-                          const hideBody = m.body === "[Attachment]" && attachments.length > 0;
-                          const isEditing = editingMessages[m.id] !== undefined;
-                          const isDeleting = deletingMessageId === m.id;
-                          return (
-                            <div
-                              key={m.id}
-                              className="rounded-md px-3 py-2 text-sm space-y-1.5"
-                              style={{ background: "var(--muted)" }}
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="text-xs font-medium" style={{ color: "var(--foreground)" }}>
-                                  {m.sender_name ?? "Cultivate"}
-                                </span>
-                                <div className="flex items-center gap-2 shrink-0">
-                                  <span className="text-xs" style={{ color: "var(--muted-foreground)" }}>
-                                    {timeAgo(m.created_at)}
-                                  </span>
-                                  {isRepOrAdmin && !isEditing && !isDeleting && (
-                                    <>
-                                      <button
-                                        className="text-xs opacity-40 hover:opacity-100 transition-opacity"
-                                        style={{ color: "var(--muted-foreground)" }}
-                                        onClick={() => setEditingMessages((prev) => ({ ...prev, [m.id]: m.body }))}
-                                      >
-                                        Edit
-                                      </button>
-                                      <button
-                                        className="text-xs opacity-40 hover:opacity-100 transition-opacity"
-                                        style={{ color: "var(--muted-foreground)" }}
-                                        onClick={() => setDeletingMessageId(m.id)}
-                                      >
-                                        Delete
-                                      </button>
-                                    </>
-                                  )}
-                                </div>
-                              </div>
-                              {isDeleting ? (
-                                <div className="space-y-2 pt-1">
-                                  <div className="text-xs" style={{ color: "var(--muted-foreground)" }}>Delete this message?</div>
-                                  <div className="flex gap-2">
-                                    <button
-                                      className="text-xs px-2 py-1 rounded font-medium"
-                                      style={{ background: "#dc2626", color: "#fff" }}
-                                      onClick={() => deleteMessage(m.id, r.id, m.visibility)}
-                                    >
-                                      Confirm delete
-                                    </button>
-                                    <button
-                                      className="text-xs px-2 py-1 rounded"
-                                      style={{ border: "1px solid var(--border)", color: "var(--muted-foreground)" }}
-                                      onClick={() => setDeletingMessageId(null)}
-                                    >
-                                      Cancel
-                                    </button>
-                                  </div>
-                                </div>
-                              ) : isEditing ? (
-                                <div className="space-y-2 pt-1">
-                                  <textarea
-                                    className="border rounded-lg px-3 py-2 w-full text-sm"
-                                    style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                                    rows={3}
-                                    value={editingMessages[m.id]}
-                                    onChange={(e) => setEditingMessages((prev) => ({ ...prev, [m.id]: e.target.value }))}
-                                  />
-                                  <div className="flex gap-2">
-                                    <button
-                                      className="text-xs px-2 py-1 rounded font-medium"
-                                      style={{ background: "var(--foreground)", color: "var(--background)" }}
-                                      onClick={() => editMessage(m.id, r.id, m.visibility, editingMessages[m.id])}
-                                    >
-                                      Save
-                                    </button>
-                                    <button
-                                      className="text-xs px-2 py-1 rounded"
-                                      style={{ border: "1px solid var(--border)", color: "var(--muted-foreground)" }}
-                                      onClick={() => setEditingMessages((prev) => { const next = { ...prev }; delete next[m.id]; return next; })}
-                                    >
-                                      Cancel
-                                    </button>
-                                  </div>
-                                </div>
-                              ) : (
-                                <>
-                                  {!hideBody && (
-                                    <div style={{ color: "var(--foreground)" }}>{m.body}</div>
-                                  )}
-                                  {attachments.length > 0 && (
-                                    <div className="space-y-1.5 pt-0.5">
-                                      {attachments.map((a) => {
-                                        if (isImageMime(a.mime_type)) {
-                                          const url = signedImageUrls[a.id];
-                                          return url ? (
-                                            <div key={a.id}>
-                                              <img
-                                                src={url}
-                                                alt={a.file_name}
-                                                style={{
-                                                  maxWidth: 400,
-                                                  borderRadius: 6,
-                                                  display: "block",
-                                                }}
-                                                onError={(e) => {
-                                                  (e.currentTarget as HTMLImageElement).style.display = "none";
-                                                }}
-                                              />
-                                              <button
-                                                type="button"
-                                                onClick={() => openAttachment(a.storage_path)}
-                                                className="text-xs mt-1 underline"
-                                                style={{ color: "var(--muted-foreground)" }}
-                                              >
-                                                Download {a.file_name}{a.file_size ? ` (${formatFileSize(a.file_size)})` : ""}
-                                              </button>
-                                            </div>
-                                          ) : (
-                                            <div key={a.id} className="text-xs italic" style={{ color: "var(--muted-foreground)" }}>
-                                              Loading image…
-                                            </div>
-                                          );
-                                        }
-                                        return (
-                                          <button
-                                            key={a.id}
-                                            type="button"
-                                            onClick={() => openAttachment(a.storage_path)}
-                                            className="flex items-center gap-1.5 text-xs rounded-md px-2 py-1.5 hover:opacity-80 transition-opacity"
-                                            style={{
-                                              background: "var(--secondary)",
-                                              border: "1px solid var(--border)",
-                                              color: "var(--foreground)",
-                                            }}
-                                          >
-                                            📄 {a.file_name}
-                                            {a.file_size ? <span style={{ color: "var(--muted-foreground)" }}>· {formatFileSize(a.file_size)}</span> : null}
-                                          </button>
-                                        );
-                                      })}
-                                    </div>
-                                  )}
-                                  {(() => {
-                                    const myReaction = reactions[m.id]?.includes(userId ?? "");
-                                    const count = reactions[m.id]?.length ?? 0;
-                                    return (
-                                      <div className="pt-1.5">
-                                        <button
-                                          type="button"
-                                          onClick={() => toggleReaction(m.id)}
-                                          className="inline-flex items-center gap-1 text-xs rounded-full px-2 py-0.5 transition-all"
-                                          style={
-                                            myReaction
-                                              ? { background: "rgba(245,158,11,0.15)", border: "1px solid #f59e0b", color: "#92400e", fontWeight: 600 }
-                                              : count > 0
-                                                ? { background: "transparent", border: "1px solid var(--border)", color: "var(--muted-foreground)" }
-                                                : { background: "transparent", border: "1px dashed var(--border)", color: "var(--muted-foreground)", opacity: 0.5 }
-                                          }
-                                          title={myReaction ? "Remove reaction" : "React with 👍"}
-                                        >
-                                          👍{count > 0 ? ` ${count}` : ""}
-                                        </button>
-                                      </div>
-                                    );
-                                  })()}
-                                </>
-                              )}
-                            </div>
-                          );
-                        })}
-                        {currentMsgs.length > 1 && (
+                        <div className="flex justify-end gap-2 pt-2" style={{ borderTop: "1px solid var(--border)" }}>
                           <button
-                            className="text-xs pt-0.5"
-                            style={{ color: "var(--muted-foreground)" }}
-                            onClick={() =>
-                              setCardExpanded((prev) => ({
-                                ...prev,
-                                [r.id]: { ...(prev[r.id] ?? { client: false, internal: false }), [activeTab]: !isExpanded },
-                              }))
-                            }
-                          >
-                            {isExpanded ? "Show less" : `Show all messages (${currentMsgs.length})`}
-                          </button>
-                        )}
-                      </>
-                    )}
-                  </div>
-
-                  {/* Compose box */}
-                  <div
-                    className="rounded-lg p-3 space-y-2"
-                    style={
-                      activeTab === "internal"
-                        ? { background: "rgba(100,116,139,0.08)", border: "1px solid var(--border)" }
-                        : { border: "1px solid var(--border)" }
-                    }
-                  >
-                    {activeTab === "internal" && (
-                      <div className="text-xs font-medium" style={{ color: "var(--muted-foreground)" }}>
-                        Not visible to client
-                      </div>
-                    )}
-                    <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>
-                      {(role === "client" || (role as string) === "owner") ? "Message" : activeTab === "client" ? "New client-visible message" : "New internal-only note"}
-                    </div>
-                    <textarea
-                      className="border rounded-lg px-3 py-2 w-full text-sm"
-                      style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                      rows={3}
-                      placeholder={
-                        activeTab === "client"
-                          ? "Write a message the client can see…"
-                          : "Write an internal-only note…"
-                      }
-                      value={cardCompose[r.id] ?? ""}
-                      onChange={(e) => setCardCompose((prev) => ({ ...prev, [r.id]: e.target.value }))}
-                    />
-                    <div className="flex items-center justify-between gap-2">
-                      <label
-                        className="text-xs cursor-pointer flex items-center gap-1"
-                        style={{ color: "var(--muted-foreground)" }}
-                      >
-                        <input
-                          type="file"
-                          className="hidden"
-                          onChange={(e) =>
-                            setCardFile((prev) => ({ ...prev, [r.id]: e.target.files?.[0] ?? null }))
-                          }
-                        />
-                        📎 {cardFile[r.id] ? cardFile[r.id]!.name : "Attach file"}
-                      </label>
-                      {cardFile[r.id] && (
-                        <button
-                          className="text-xs"
-                          style={{ color: "var(--muted-foreground)" }}
-                          onClick={() => setCardFile((prev) => ({ ...prev, [r.id]: null }))}
-                        >
-                          ✕ Remove
-                        </button>
-                      )}
-                      <button
-                        className="ml-auto px-4 py-1.5 rounded-lg text-sm font-medium"
-                        style={{
-                          background: "var(--primary, #14b8a6)",
-                          color: "var(--primary-foreground, #fff)",
-                          opacity: cardSending[r.id] ? 0.6 : 1,
-                        }}
-                        disabled={!!cardSending[r.id]}
-                        onClick={() => sendMessage(r.id)}
-                      >
-                        {cardSending[r.id] ? "Sending…" : "Send"}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-
-                {hasLegacyNotes ? (
-                  <div>
-                    <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>Legacy Notes</div>
-                    <textarea
-                      className="border rounded-lg px-3 py-2 w-full text-sm"
-                      style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                      rows={3}
-                      value={row.notes ?? ""}
-                      onChange={(e) => updateLocalRow(r.id, row.id, { notes: e.target.value || null })}
-                    />
-                  </div>
-                ) : null}
-
-                {isRepOrAdmin ? (
-                  <button
-                    className="px-4 py-2 rounded-lg text-sm font-medium"
-                    style={{ background: "var(--foreground)", color: "var(--background)" }}
-                    onClick={() => save(r.id)}
-                  >
-                    Save Calendar Changes
-                  </button>
-                ) : null}
-
-                {isRepOrAdmin ? (
-                  <div className="border-t border-border pt-4 mt-2 space-y-3">
-                    {(retailerTasksMap[r.id] ?? []).length > 0 && (
-                      <div className="space-y-1.5">
-                        <div className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Open Tasks</div>
-                        {(retailerTasksMap[r.id] ?? []).map((t) => {
-                          const today = todayISO();
-                          const urgency = !t.due_date ? "normal" : t.due_date < today ? "overdue" : t.due_date <= (() => { const d = new Date(today + "T00:00:00"); d.setDate(d.getDate() + 7); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`; })() ? "soon" : "normal";
-                          return (
-                            <div
-                              key={t.id}
-                              className={`flex items-center justify-between gap-2 rounded px-2 py-1.5 text-sm ${urgency === "overdue" ? "bg-red-50 border border-red-200" : urgency === "soon" ? "bg-amber-50 border border-amber-200" : "bg-secondary border border-border"}`}
-                            >
-                              <span className="font-medium truncate text-foreground">{t.title}</span>
-                              <div className="flex items-center gap-2 flex-shrink-0 text-xs text-muted-foreground whitespace-nowrap">
-                                {t.assigned_profile?.full_name && <span>{t.assigned_profile.full_name}</span>}
-                                {t.due_date && (
-                                  <span className={urgency === "overdue" ? "text-red-600 font-medium" : urgency === "soon" ? "text-amber-600 font-medium" : ""}>
-                                    {prettyDate(t.due_date)}
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                    {!taskFormOpen[r.id] ? (
-                      <button
-                        onClick={() => {
-                          setTaskFormOpen((prev) => ({ ...prev, [r.id]: true }));
-                          if (!taskForms[r.id]) {
-                            setTaskForms((prev) => ({
-                              ...prev,
-                              [r.id]: { title: "", notes: "", due_date: "", assigned_to: userId ?? "" },
-                            }));
-                          }
-                        }}
-                        className="text-sm text-muted-foreground hover:text-foreground transition-colors"
-                      >
-                        + Add Task
-                      </button>
-                    ) : (
-                      <div className="space-y-3">
-                        <div className="text-sm font-medium text-foreground">New Task</div>
-                        <input
-                          type="text"
-                          placeholder="Task title"
-                          value={taskForms[r.id]?.title ?? ""}
-                          onChange={(e) => setTaskForms((prev) => ({ ...prev, [r.id]: { ...prev[r.id], title: e.target.value } }))}
-                          className="border rounded-lg px-3 py-2 w-full text-sm"
-                          style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                        />
-                        <textarea
-                          placeholder="Notes (optional)"
-                          value={taskForms[r.id]?.notes ?? ""}
-                          onChange={(e) => setTaskForms((prev) => ({ ...prev, [r.id]: { ...prev[r.id], notes: e.target.value } }))}
-                          rows={2}
-                          className="border rounded-lg px-3 py-2 w-full text-sm"
-                          style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                        />
-                        <div className="flex gap-3 flex-wrap">
-                          <div className="flex-1 min-w-0">
-                            <label className="block text-xs text-muted-foreground mb-1">Due Date</label>
-                            <input
-                              type="date"
-                              value={taskForms[r.id]?.due_date ?? ""}
-                              onChange={(e) => setTaskForms((prev) => ({ ...prev, [r.id]: { ...prev[r.id], due_date: e.target.value } }))}
-                              className="border rounded-lg px-3 py-2 w-full text-sm"
-                              style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                            />
-                          </div>
-                          <div className="flex-1 min-w-0">
-                            <label className="block text-xs text-muted-foreground mb-1">Assign To</label>
-                            <select
-                              value={taskForms[r.id]?.assigned_to ?? ""}
-                              onChange={(e) => setTaskForms((prev) => ({ ...prev, [r.id]: { ...prev[r.id], assigned_to: e.target.value } }))}
-                              className="border rounded-lg px-3 py-2 w-full text-sm"
-                              style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                            >
-                              <option value={userId ?? ""}>Me</option>
-                              {repProfilesList.filter((p) => p.id !== userId).map((p) => (
-                                <option key={p.id} value={p.id}>{p.full_name}</option>
-                              ))}
-                            </select>
-                          </div>
-                        </div>
-                        <div className="flex gap-2">
-                          <button
-                            onClick={() => saveTask(r.id)}
-                            disabled={!taskForms[r.id]?.title?.trim() || taskSaving[r.id]}
-                            className="px-3 py-1.5 rounded-lg text-sm font-medium disabled:opacity-50"
-                            style={{ background: "var(--foreground)", color: "var(--background)" }}
-                          >
-                            {taskSaving[r.id] ? "Saving…" : "Save Task"}
-                          </button>
-                          <button
-                            onClick={() => setTaskFormOpen((prev) => ({ ...prev, [r.id]: false }))}
-                            className="px-3 py-1.5 rounded-lg text-sm text-muted-foreground hover:text-foreground transition-colors"
+                            className="text-sm px-4 py-2 rounded-lg"
+                            style={{ border: "1px solid var(--border)", color: "var(--muted-foreground)" }}
+                            onClick={closeTiming}
                           >
                             Cancel
                           </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                ) : null}
-
-                {/* Submissions — rep/admin only */}
-                {isRepOrAdmin && (() => {
-                  const retailerSubmissions = submissionsMap[r.id] ?? [];
-                  const formOpen = submissionFormOpen[r.id] ?? false;
-                  const form = submissionForms[r.id] ?? { submitted_at: todayISO(), category: "", notes: "" };
-                  return (
-                    <div className="border rounded-lg p-3 space-y-2" style={{ border: "1px solid var(--border)" }}>
-                      <div className="flex items-center justify-between">
-                        <div className="text-sm font-medium" style={{ color: "var(--foreground)" }}>Submissions</div>
-                        {!formOpen && (
                           <button
-                            onClick={() => {
-                              setSubmissionFormOpen((prev) => ({ ...prev, [r.id]: true }));
-                              setSubmissionForms((prev) => ({
-                                ...prev,
-                                [r.id]: prev[r.id] ?? { submitted_at: todayISO(), category: "", notes: "" },
-                              }));
-                            }}
-                            className="text-xs font-medium"
-                            style={{ color: "var(--foreground)" }}
+                            className="text-sm px-4 py-2 rounded-lg font-medium"
+                            style={{ background: "var(--foreground)", color: "var(--background)" }}
+                            onClick={async () => { if (await save(r.id)) setTimingPopupFor(null); }}
                           >
-                            + Add Submission
+                            Save
                           </button>
-                        )}
+                        </div>
                       </div>
-
-                      {retailerSubmissions.length === 0 && !formOpen && (
-                        <div className="text-xs" style={{ color: "var(--muted-foreground)" }}>No submissions yet.</div>
-                      )}
-
-                      {retailerSubmissions.length > 0 && (
-                        <div className="space-y-1.5">
-                          {retailerSubmissions.map((s) => (
-                            <div key={s.id} className="flex items-start justify-between gap-2 rounded-lg px-2 py-1.5" style={{ background: "var(--muted)" }}>
-                              <div className="min-w-0">
-                                <div className="text-xs font-medium" style={{ color: "var(--foreground)" }}>
-                                  {prettyDate(s.submitted_at)}{s.category ? ` · ${s.category}` : ""}
-                                </div>
-                                {s.notes && (
-                                  <div className="text-xs mt-0.5 truncate" style={{ color: "var(--muted-foreground)" }}>{s.notes}</div>
-                                )}
-                              </div>
-                              <button
-                                onClick={() => deleteSubmission(r.id, s.id)}
-                                className="text-xs shrink-0"
-                                style={{ color: "var(--muted-foreground)" }}
-                              >
-                                ✕
-                              </button>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-
-                      {formOpen && (
-                        <div className="space-y-2 pt-1">
-                          <div className="grid grid-cols-2 gap-2">
-                            <div>
-                              <label className="block text-xs mb-0.5" style={{ color: "var(--muted-foreground)" }}>Date Submitted</label>
-                              <input
-                                type="date"
-                                value={form.submitted_at}
-                                onChange={(e) => setSubmissionForms((prev) => ({ ...prev, [r.id]: { ...prev[r.id] ?? { submitted_at: todayISO(), category: "", notes: "" }, submitted_at: e.target.value } }))}
-                                className="border rounded px-2 py-1 w-full text-xs"
-                                style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                              />
-                            </div>
-                            <div>
-                              <label className="block text-xs mb-0.5" style={{ color: "var(--muted-foreground)" }}>Category</label>
-                              <select
-                                value={form.category}
-                                onChange={(e) => setSubmissionForms((prev) => ({ ...prev, [r.id]: { ...prev[r.id] ?? { submitted_at: todayISO(), category: "", notes: "" }, category: e.target.value } }))}
-                                className="border rounded px-2 py-1 w-full text-xs"
-                                style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                              >
-                                <option value="">— Select Category —</option>
-                                {brandCategories.map((cat) => (
-                                  <option key={cat} value={cat}>{cat}</option>
-                                ))}
-                              </select>
-                            </div>
-                          </div>
-                          <div>
-                            <label className="block text-xs mb-0.5" style={{ color: "var(--muted-foreground)" }}>Notes</label>
-                            <textarea
-                              value={form.notes}
-                              onChange={(e) => setSubmissionForms((prev) => ({ ...prev, [r.id]: { ...prev[r.id] ?? { submitted_at: todayISO(), category: "", notes: "" }, notes: e.target.value } }))}
-                              rows={2}
-                              className="border rounded px-2 py-1 w-full text-xs resize-none"
-                              style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                              placeholder="Optional notes"
-                            />
-                          </div>
-                          <div className="flex gap-2">
-                            <button
-                              onClick={() => saveSubmission(r.id)}
-                              disabled={!form.submitted_at || submissionSaving[r.id]}
-                              className="px-3 py-1 rounded text-xs font-medium disabled:opacity-50"
-                              style={{ background: "var(--foreground)", color: "var(--background)" }}
-                            >
-                              {submissionSaving[r.id] ? "Saving…" : "Save Submission"}
-                            </button>
-                            <button
-                              onClick={() => setSubmissionFormOpen((prev) => ({ ...prev, [r.id]: false }))}
-                              className="px-3 py-1 rounded text-xs"
-                              style={{ color: "var(--muted-foreground)" }}
-                            >
-                              Cancel
-                            </button>
-                          </div>
-                        </div>
-                      )}
                     </div>
                   );
                 })()}
 
-                {/* Mark Worked Today — rep/admin only, scoped to this retailer */}
-                {isRepOrAdmin && (() => {
-                  const workedAt = dateWorkedByRetailer[r.id] ?? null;
-                  const badge = workedBadgeStyle(workedAt);
-                  const daysWorked = workedAt ? daysAgo(workedAt) : null;
-                  const lastWorkedLabel = daysWorked === null
-                    ? "Never worked"
-                    : daysWorked === 0
-                      ? "Last worked: today"
-                      : `Last worked: ${daysWorked}d ago`;
+                {messagesPopupFor === r.id && (
+                  <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" onClick={() => setMessagesPopupFor(null)}>
+                    <div
+                      className="relative w-full max-w-3xl mx-4 rounded-xl shadow-xl p-6 space-y-3 max-h-[90vh] overflow-y-auto"
+                      style={{ background: "var(--card)", border: "1px solid var(--border)" }}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <div className="flex items-center justify-between">
+                        <h2 className="text-lg font-semibold" style={{ color: "var(--foreground)" }}>Messages — {headline}</h2>
+                        <button type="button" onClick={() => setMessagesPopupFor(null)} style={{ color: "var(--muted-foreground)" }}>✕</button>
+                      </div>
+                      {/* Tab bar — team only; clients see client-visible stream with no tab chrome */}
+                      {isRepOrAdmin && (
+                        <div className="flex gap-2">
+                          <button
+                            className="px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors"
+                            style={
+                              activeTab === "client"
+                                ? { background: "var(--foreground)", color: "var(--background)", borderColor: "var(--foreground)" }
+                                : { background: "transparent", color: "var(--muted-foreground)", borderColor: "var(--border)" }
+                            }
+                            onClick={() => setCardTab((prev) => ({ ...prev, [r.id]: "client" }))}
+                          >
+                            Client-visible ({clientMsgs.length})
+                          </button>
+                          <button
+                            className="px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors"
+                            style={
+                              activeTab === "internal"
+                                ? { background: "var(--foreground)", color: "var(--background)", borderColor: "var(--foreground)" }
+                                : { background: "transparent", color: "var(--muted-foreground)", borderColor: "var(--border)" }
+                            }
+                            onClick={() => setCardTab((prev) => ({ ...prev, [r.id]: "internal" }))}
+                          >
+                            Internal-only ({internalMsgs.length})
+                          </button>
+                        </div>
+                      )}
+
+                      {/* Compose box */}
+                      <div
+                        className="rounded-lg p-3 space-y-2"
+                        style={
+                          activeTab === "internal"
+                            ? { background: "rgba(100,116,139,0.08)", border: "1px solid var(--border)" }
+                            : { border: "1px solid var(--border)" }
+                        }
+                      >
+                        {activeTab === "internal" && (
+                          <div className="text-xs font-medium" style={{ color: "var(--muted-foreground)" }}>
+                            Not visible to client
+                          </div>
+                        )}
+                        <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>
+                          {(role === "client" || (role as string) === "owner") ? "Message" : activeTab === "client" ? "New client-visible message" : "New internal-only note"}
+                        </div>
+                        <textarea
+                          className="border rounded-lg px-3 py-2 w-full text-sm"
+                          style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
+                          rows={3}
+                          placeholder={
+                            activeTab === "client"
+                              ? "Write a message the client can see…"
+                              : "Write an internal-only note…"
+                          }
+                          value={cardCompose[r.id] ?? ""}
+                          onChange={(e) => setCardCompose((prev) => ({ ...prev, [r.id]: e.target.value }))}
+                        />
+                        <div className="flex items-center justify-between gap-2">
+                          <label
+                            className="text-xs cursor-pointer flex items-center gap-1"
+                            style={{ color: "var(--muted-foreground)" }}
+                          >
+                            <input
+                              type="file"
+                              className="hidden"
+                              onChange={(e) =>
+                                setCardFile((prev) => ({ ...prev, [r.id]: e.target.files?.[0] ?? null }))
+                              }
+                            />
+                            📎 {cardFile[r.id] ? cardFile[r.id]!.name : "Attach file"}
+                          </label>
+                          {cardFile[r.id] && (
+                            <button
+                              className="text-xs"
+                              style={{ color: "var(--muted-foreground)" }}
+                              onClick={() => setCardFile((prev) => ({ ...prev, [r.id]: null }))}
+                            >
+                              ✕ Remove
+                            </button>
+                          )}
+                          <button
+                            className="ml-auto px-4 py-1.5 rounded-lg text-sm font-medium"
+                            style={{
+                              background: "var(--primary, #14b8a6)",
+                              color: "var(--primary-foreground, #fff)",
+                              opacity: cardSending[r.id] ? 0.6 : 1,
+                            }}
+                            disabled={!!cardSending[r.id]}
+                            onClick={() => sendMessage(r.id)}
+                          >
+                            {cardSending[r.id] ? "Sending…" : "Send"}
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Message history */}
+                      <div className="space-y-2">
+                        <div className="text-xs font-medium uppercase tracking-wide pt-1" style={{ color: "var(--muted-foreground)" }}>
+                          History{isRepOrAdmin ? (activeTab === "internal" ? " · Internal-only" : " · Client-visible") : ""}
+                        </div>
+                        {currentMsgs.length === 0 ? (
+                          <div className="text-sm" style={{ color: "var(--muted-foreground)" }}>
+                            No messages yet in this thread.
+                          </div>
+                        ) : (
+                          <>
+                            {currentMsgs.map((m) => {
+                              const attachments = cardAttachments[r.id]?.[m.id] ?? [];
+                              const hideBody = m.body === "[Attachment]" && attachments.length > 0;
+                              const isEditing = editingMessages[m.id] !== undefined;
+                              const isDeleting = deletingMessageId === m.id;
+                              return (
+                                <div
+                                  key={m.id}
+                                  className="rounded-md px-3 py-2 text-sm space-y-1.5"
+                                  style={{ background: "var(--muted)" }}
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-xs font-medium" style={{ color: "var(--foreground)" }}>
+                                      {m.sender_name ?? "Cultivate"}
+                                    </span>
+                                    <div className="flex items-center gap-2 shrink-0">
+                                      <span className="text-xs" style={{ color: "var(--muted-foreground)" }}>
+                                        {timeAgo(m.created_at)}
+                                      </span>
+                                      {isRepOrAdmin && !isEditing && !isDeleting && (
+                                        <>
+                                          <button
+                                            className="text-xs opacity-40 hover:opacity-100 transition-opacity"
+                                            style={{ color: "var(--muted-foreground)" }}
+                                            onClick={() => setEditingMessages((prev) => ({ ...prev, [m.id]: m.body }))}
+                                          >
+                                            Edit
+                                          </button>
+                                          <button
+                                            className="text-xs opacity-40 hover:opacity-100 transition-opacity"
+                                            style={{ color: "var(--muted-foreground)" }}
+                                            onClick={() => setDeletingMessageId(m.id)}
+                                          >
+                                            Delete
+                                          </button>
+                                        </>
+                                      )}
+                                    </div>
+                                  </div>
+                                  {isDeleting ? (
+                                    <div className="space-y-2 pt-1">
+                                      <div className="text-xs" style={{ color: "var(--muted-foreground)" }}>Delete this message?</div>
+                                      <div className="flex gap-2">
+                                        <button
+                                          className="text-xs px-2 py-1 rounded font-medium"
+                                          style={{ background: "#dc2626", color: "#fff" }}
+                                          onClick={() => deleteMessage(m.id, r.id, m.visibility)}
+                                        >
+                                          Confirm delete
+                                        </button>
+                                        <button
+                                          className="text-xs px-2 py-1 rounded"
+                                          style={{ border: "1px solid var(--border)", color: "var(--muted-foreground)" }}
+                                          onClick={() => setDeletingMessageId(null)}
+                                        >
+                                          Cancel
+                                        </button>
+                                      </div>
+                                    </div>
+                                  ) : isEditing ? (
+                                    <div className="space-y-2 pt-1">
+                                      <textarea
+                                        className="border rounded-lg px-3 py-2 w-full text-sm"
+                                        style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
+                                        rows={3}
+                                        value={editingMessages[m.id]}
+                                        onChange={(e) => setEditingMessages((prev) => ({ ...prev, [m.id]: e.target.value }))}
+                                      />
+                                      <div className="flex gap-2">
+                                        <button
+                                          className="text-xs px-2 py-1 rounded font-medium"
+                                          style={{ background: "var(--foreground)", color: "var(--background)" }}
+                                          onClick={() => editMessage(m.id, r.id, m.visibility, editingMessages[m.id])}
+                                        >
+                                          Save
+                                        </button>
+                                        <button
+                                          className="text-xs px-2 py-1 rounded"
+                                          style={{ border: "1px solid var(--border)", color: "var(--muted-foreground)" }}
+                                          onClick={() => setEditingMessages((prev) => { const next = { ...prev }; delete next[m.id]; return next; })}
+                                        >
+                                          Cancel
+                                        </button>
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <>
+                                      {!hideBody && (
+                                        <div style={{ color: "var(--foreground)" }}>{m.body}</div>
+                                      )}
+                                      {attachments.length > 0 && (
+                                        <div className="space-y-1.5 pt-0.5">
+                                          {attachments.map((a) => {
+                                            if (isImageMime(a.mime_type)) {
+                                              const url = signedImageUrls[a.id];
+                                              return url ? (
+                                                <div key={a.id}>
+                                                  <img
+                                                    src={url}
+                                                    alt={a.file_name}
+                                                    style={{
+                                                      maxWidth: 400,
+                                                      borderRadius: 6,
+                                                      display: "block",
+                                                    }}
+                                                    onError={(e) => {
+                                                      (e.currentTarget as HTMLImageElement).style.display = "none";
+                                                    }}
+                                                  />
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => openAttachment(a.storage_path)}
+                                                    className="text-xs mt-1 underline"
+                                                    style={{ color: "var(--muted-foreground)" }}
+                                                  >
+                                                    Download {a.file_name}{a.file_size ? ` (${formatFileSize(a.file_size)})` : ""}
+                                                  </button>
+                                                </div>
+                                              ) : (
+                                                <div key={a.id} className="text-xs italic" style={{ color: "var(--muted-foreground)" }}>
+                                                  Loading image…
+                                                </div>
+                                              );
+                                            }
+                                            return (
+                                              <button
+                                                key={a.id}
+                                                type="button"
+                                                onClick={() => openAttachment(a.storage_path)}
+                                                className="flex items-center gap-1.5 text-xs rounded-md px-2 py-1.5 hover:opacity-80 transition-opacity"
+                                                style={{
+                                                  background: "var(--secondary)",
+                                                  border: "1px solid var(--border)",
+                                                  color: "var(--foreground)",
+                                                }}
+                                              >
+                                                📄 {a.file_name}
+                                                {a.file_size ? <span style={{ color: "var(--muted-foreground)" }}>· {formatFileSize(a.file_size)}</span> : null}
+                                              </button>
+                                            );
+                                          })}
+                                        </div>
+                                      )}
+                                      {(() => {
+                                        const myReaction = reactions[m.id]?.includes(userId ?? "");
+                                        const count = reactions[m.id]?.length ?? 0;
+                                        return (
+                                          <div className="pt-1.5">
+                                            <button
+                                              type="button"
+                                              onClick={() => toggleReaction(m.id)}
+                                              className="inline-flex items-center gap-1 text-xs rounded-full px-2 py-0.5 transition-all"
+                                              style={
+                                                myReaction
+                                                  ? { background: "rgba(245,158,11,0.15)", border: "1px solid #f59e0b", color: "#92400e", fontWeight: 600 }
+                                                  : count > 0
+                                                    ? { background: "transparent", border: "1px solid var(--border)", color: "var(--muted-foreground)" }
+                                                    : { background: "transparent", border: "1px dashed var(--border)", color: "var(--muted-foreground)", opacity: 0.5 }
+                                              }
+                                              title={myReaction ? "Remove reaction" : "React with 👍"}
+                                            >
+                                              👍{count > 0 ? ` ${count}` : ""}
+                                            </button>
+                                          </div>
+                                        );
+                                      })()}
+                                    </>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </>
+                        )}
+                      </div>
+                      <div className="flex justify-end pt-2" style={{ borderTop: "1px solid var(--border)" }}>
+                        <button
+                          className="text-sm px-4 py-2 rounded-lg"
+                          style={{ border: "1px solid var(--border)", color: "var(--muted-foreground)" }}
+                          onClick={() => setMessagesPopupFor(null)}
+                        >
+                          Close
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {isRepOrAdmin && tasksPopupFor === r.id && (
+                  <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" onClick={() => setTasksPopupFor(null)}>
+                    <div
+                      className="relative w-full max-w-4xl mx-4 rounded-xl shadow-xl p-6 space-y-4 max-h-[90vh] overflow-y-auto"
+                      style={{ background: "var(--card)", border: "1px solid var(--border)" }}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <div className="flex items-center justify-between">
+                        <h2 className="text-lg font-semibold" style={{ color: "var(--foreground)" }}>Tasks — {headline}</h2>
+                        <button type="button" onClick={() => setTasksPopupFor(null)} style={{ color: "var(--muted-foreground)" }}>✕</button>
+                      </div>
+                        {(retailerTasksMap[r.id] ?? []).length > 0 && (
+                          <div className="space-y-1.5">
+                            <div className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Open Tasks</div>
+                            {(retailerTasksMap[r.id] ?? []).map((t) => {
+                              const today = todayISO();
+                              const urgency = !t.due_date ? "normal" : t.due_date < today ? "overdue" : t.due_date <= (() => { const d = new Date(today + "T00:00:00"); d.setDate(d.getDate() + 7); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`; })() ? "soon" : "normal";
+                              return (
+                                <div
+                                  key={t.id}
+                                  className={`flex items-center justify-between gap-2 rounded px-2 py-1.5 text-sm ${urgency === "overdue" ? "bg-red-50 border border-red-200" : urgency === "soon" ? "bg-amber-50 border border-amber-200" : "bg-secondary border border-border"}`}
+                                >
+                                  <span className="font-medium truncate text-foreground">{t.title}</span>
+                                  <div className="flex items-center gap-2 flex-shrink-0 text-xs text-muted-foreground whitespace-nowrap">
+                                    {t.assigned_profile?.full_name && <span>{t.assigned_profile.full_name}</span>}
+                                    {t.due_date && (
+                                      <span className={urgency === "overdue" ? "text-red-600 font-medium" : urgency === "soon" ? "text-amber-600 font-medium" : ""}>
+                                        {prettyDate(t.due_date)}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                        <div className="space-y-3">
+                          <div className="text-sm font-medium text-foreground">New Tasks</div>
+                          {/* Sheet-style: one header row + one row of editable cells */}
+                          <div className="overflow-x-auto" style={{ border: "1px solid var(--border)" }}>
+                            <table className="w-full border-collapse text-sm" style={{ minWidth: 560 }}>
+                              <thead>
+                                <tr style={{ background: "var(--muted)" }}>
+                                  {[
+                                    { label: "Task", width: "32%", required: true },
+                                    { label: "Notes", width: "30%" },
+                                    { label: "Due Date", width: "18%" },
+                                    { label: "Assign To", width: "20%" },
+                                  ].map((h) => (
+                                    <th key={h.label} className="px-2 h-8 text-left text-xs font-semibold" style={{ border: "1px solid var(--border)", width: h.width, color: "var(--foreground)" }}>
+                                      {h.label}{h.required && <span className="text-red-600"> *</span>}
+                                    </th>
+                                  ))}
+                                  <th className="w-8" style={{ border: "1px solid var(--border)" }} />
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {(taskForms[r.id]?.length ? taskForms[r.id] : [emptyTaskDraft()]).map((t, ti, all) => {
+                                  const cell = "w-full h-9 px-2 text-sm bg-transparent outline-none focus:ring-2 focus:ring-inset focus:ring-teal-500";
+                                  return (
+                                    <tr key={ti}>
+                                      <td className="p-0" style={{ border: "1px solid var(--border)" }}>
+                                        <input
+                                          type="text"
+                                          autoFocus={ti === all.length - 1}
+                                          placeholder="Task title"
+                                          value={t.title}
+                                          onChange={(e) => setTaskDraft(r.id, ti, { title: e.target.value })}
+                                          onKeyDown={(e) => {
+                                            // Enter on the last row adds a new row
+                                            if (e.key === "Enter" && ti === all.length - 1 && t.title.trim()) {
+                                              e.preventDefault();
+                                              setTaskForms((prev) => ({ ...prev, [r.id]: [...(prev[r.id]?.length ? prev[r.id] : [t]), emptyTaskDraft()] }));
+                                            }
+                                          }}
+                                          className={cell}
+                                          style={{ color: "var(--foreground)" }}
+                                        />
+                                      </td>
+                                      <td className="p-0" style={{ border: "1px solid var(--border)" }}>
+                                        <input
+                                          type="text"
+                                          placeholder="Optional"
+                                          value={t.notes}
+                                          onChange={(e) => setTaskDraft(r.id, ti, { notes: e.target.value })}
+                                          className={cell}
+                                          style={{ color: "var(--foreground)" }}
+                                        />
+                                      </td>
+                                      <td className="p-0" style={{ border: "1px solid var(--border)" }}>
+                                        <input
+                                          type="date"
+                                          value={t.due_date}
+                                          onChange={(e) => setTaskDraft(r.id, ti, { due_date: e.target.value })}
+                                          className={cell}
+                                          style={{ color: "var(--foreground)" }}
+                                        />
+                                      </td>
+                                      <td className="p-0" style={{ border: "1px solid var(--border)" }}>
+                                        <select
+                                          value={t.assigned_to}
+                                          onChange={(e) => setTaskDraft(r.id, ti, { assigned_to: e.target.value })}
+                                          className={cell}
+                                          style={{ color: "var(--foreground)" }}
+                                        >
+                                          <option value={userId ?? ""}>Me</option>
+                                          {repProfilesList.filter((p) => p.id !== userId).map((p) => (
+                                            <option key={p.id} value={p.id}>{p.full_name}</option>
+                                          ))}
+                                        </select>
+                                      </td>
+                                      <td className="text-center" style={{ border: "1px solid var(--border)" }}>
+                                        {all.length > 1 && (
+                                          <button
+                                            type="button"
+                                            title="Remove row"
+                                            className="hover:text-red-600"
+                                            style={{ color: "var(--muted-foreground)" }}
+                                            onClick={() => setTaskForms((prev) => ({ ...prev, [r.id]: (prev[r.id] ?? []).filter((_, i) => i !== ti) }))}
+                                          >
+                                            ×
+                                          </button>
+                                        )}
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                                <tr>
+                                  <td colSpan={5} className="p-0" style={{ border: "1px solid var(--border)" }}>
+                                    <button
+                                      type="button"
+                                      title="Add another task"
+                                      className="m-1.5 w-6 h-6 rounded flex items-center justify-center text-base font-semibold leading-none"
+                                      style={{ background: "var(--sidebar)", color: "var(--sidebar-foreground)" }}
+                                      onClick={() => setTaskForms((prev) => ({ ...prev, [r.id]: [...(prev[r.id]?.length ? prev[r.id] : [emptyTaskDraft()]), emptyTaskDraft()] }))}
+                                    >
+                                      +
+                                    </button>
+                                  </td>
+                                </tr>
+                              </tbody>
+                            </table>
+                          </div>
+                          <div className="flex justify-end gap-2">
+                            <button
+                              onClick={() => setTasksPopupFor(null)}
+                              className="px-3 py-1.5 rounded-lg text-sm text-muted-foreground hover:text-foreground transition-colors"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              onClick={() => saveTask(r.id)}
+                              disabled={filledTaskCount(r.id) === 0 || taskSaving[r.id]}
+                              className="px-3 py-1.5 rounded-lg text-sm font-medium disabled:opacity-50"
+                              style={{ background: "var(--foreground)", color: "var(--background)" }}
+                            >
+                              {taskSaving[r.id] ? "Saving…" : filledTaskCount(r.id) > 1 ? `Save ${filledTaskCount(r.id)} Tasks` : "Save Task"}
+                            </button>
+                          </div>
+                        </div>
+                    </div>
+                  </div>
+                )}
+
+                {savedPopupFor === r.id && (
+                  <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/20" onClick={() => setSavedPopupFor(null)} role="status" aria-live="polite">
+                    <div
+                      className="w-72 rounded-2xl shadow-2xl overflow-hidden text-center"
+                      style={{ background: "var(--card)", border: "1px solid var(--border)" }}
+                    >
+                      <div className="flex items-center justify-center gap-2 py-3" style={{ background: "var(--sidebar)", color: "var(--sidebar-foreground)" }}>
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img src="/cultivate-square-logo.png" alt="Cultivate CPG" width={28} height={28} className="rounded-md" />
+                        <span className="font-bold text-sm tracking-wide">The Hub</span>
+                      </div>
+                      <div className="px-6 py-6 space-y-2">
+                        <div className="mx-auto w-12 h-12 rounded-full flex items-center justify-center" style={{ background: "var(--sidebar)" }}>
+                          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M5 12.5 10 17.5 19 7" />
+                          </svg>
+                        </div>
+                        <div className="text-lg font-semibold" style={{ color: "var(--foreground)" }}>Saved</div>
+                        <div className="text-xs" style={{ color: "var(--muted-foreground)" }}>{headline} calendar changes are saved.</div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {isRepOrAdmin && submissionsPopupFor === r.id && (() => {
+                  const retailerSubmissions = submissionsMap[r.id] ?? [];
+                  const rows = submissionForms[r.id]?.length ? submissionForms[r.id] : [emptySubmissionDraft()];
+                  const setRow = (idx: number, patch: Partial<SubmissionDraft>) =>
+                    setSubmissionForms((prev) => {
+                      const cur = prev[r.id]?.length ? prev[r.id] : [emptySubmissionDraft()];
+                      return { ...prev, [r.id]: cur.map((d, i) => (i === idx ? { ...d, ...patch } : d)) };
+                    });
+                  const filled = rows.filter((d) => d.submitted_at).length;
+                  const td = { border: "1px solid var(--border)" } as const;
+                  const cell = "w-full h-9 px-2 text-sm bg-transparent outline-none focus:ring-2 focus:ring-inset focus:ring-teal-500";
                   return (
-                    <div className="border-t border-border pt-3 mt-1 flex items-center gap-3 flex-wrap">
-                      <span
-                        className="text-xs font-medium rounded px-2 py-0.5"
-                        style={{ background: badge.bg, color: badge.fg }}
+                    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" onClick={() => setSubmissionsPopupFor(null)}>
+                      <div
+                        className="relative w-full max-w-3xl mx-4 rounded-xl shadow-xl p-6 space-y-4 max-h-[90vh] overflow-y-auto"
+                        style={{ background: "var(--card)", border: "1px solid var(--border)" }}
+                        onClick={(e) => e.stopPropagation()}
                       >
-                        {lastWorkedLabel}
-                      </span>
-                      <button
-                        onClick={() => markWorkedRetailer(r.id)}
-                        disabled={!!dateWorkedSaving[r.id]}
-                        className="text-xs px-3 py-1 rounded-lg font-medium transition-opacity"
-                        style={{
-                          background: "#123b52",
-                          color: "#78f5cd",
-                          opacity: dateWorkedSaving[r.id] ? 0.6 : 1,
-                        }}
-                      >
-                        {dateWorkedSaving[r.id] ? "Saving…" : "Mark Worked Today"}
-                      </button>
-                      <button
-                        onClick={() => snoozeRetailer(r.id)}
-                        disabled={!!snoozeSaving[r.id]}
-                        className="text-xs px-3 py-1 rounded-lg font-medium transition-opacity"
-                        style={{
-                          background: "#1e293b",
-                          color: "#94a3b8",
-                          opacity: snoozeSaving[r.id] ? 0.6 : 1,
-                        }}
-                      >
-                        {snoozeSaving[r.id] ? "…" : "💤 Snooze"}
-                      </button>
+                        <div className="flex items-center justify-between">
+                          <h2 className="text-lg font-semibold" style={{ color: "var(--foreground)" }}>Submissions — {headline}</h2>
+                          <button type="button" onClick={() => setSubmissionsPopupFor(null)} style={{ color: "var(--muted-foreground)" }}>✕</button>
+                        </div>
+
+                        <div className="space-y-2">
+                          <div className="text-sm font-medium" style={{ color: "var(--foreground)" }}>New Submissions</div>
+                          <div className="overflow-x-auto" style={td}>
+                            <table className="w-full border-collapse text-sm" style={{ minWidth: 520 }}>
+                              <thead>
+                                <tr style={{ background: "var(--muted)" }}>
+                                  {[
+                                    { label: "Date Submitted", width: "22%", required: true },
+                                    { label: "Category", width: "33%" },
+                                    { label: "Notes", width: "45%" },
+                                  ].map((h) => (
+                                    <th key={h.label} className="px-2 h-8 text-left text-xs font-semibold" style={{ ...td, width: h.width, color: "var(--foreground)" }}>
+                                      {h.label}{h.required && <span className="text-red-600"> *</span>}
+                                    </th>
+                                  ))}
+                                  <th className="w-8" style={td} />
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {rows.map((d, di) => (
+                                  <tr key={di}>
+                                    <td className="p-0" style={td}>
+                                      <input type="date" className={cell} style={{ color: "var(--foreground)" }} value={d.submitted_at}
+                                        onChange={(e) => setRow(di, { submitted_at: e.target.value })} />
+                                    </td>
+                                    <td className="p-0" style={td}>
+                                      <select className={cell} style={{ color: "var(--foreground)" }} value={d.category}
+                                        onChange={(e) => setRow(di, { category: e.target.value })}>
+                                        <option value="">— Select Category —</option>
+                                        {brandCategories.map((cat) => <option key={cat} value={cat}>{cat}</option>)}
+                                      </select>
+                                    </td>
+                                    <td className="p-0" style={td}>
+                                      <input className={cell} style={{ color: "var(--foreground)" }} placeholder="Optional" value={d.notes}
+                                        onChange={(e) => setRow(di, { notes: e.target.value })} />
+                                    </td>
+                                    <td className="text-center" style={td}>
+                                      {rows.length > 1 && (
+                                        <button type="button" title="Remove row" className="hover:text-red-600" style={{ color: "var(--muted-foreground)" }}
+                                          onClick={() => setSubmissionForms((prev) => ({ ...prev, [r.id]: rows.filter((_, i) => i !== di) }))}>
+                                          ×
+                                        </button>
+                                      )}
+                                    </td>
+                                  </tr>
+                                ))}
+                                <tr>
+                                  <td colSpan={4} className="p-0" style={td}>
+                                    <button type="button" title="Add another submission"
+                                      className="m-1.5 w-6 h-6 rounded flex items-center justify-center text-base font-semibold leading-none"
+                                      style={{ background: "var(--sidebar)", color: "var(--sidebar-foreground)" }}
+                                      onClick={() => setSubmissionForms((prev) => ({ ...prev, [r.id]: [...rows, emptySubmissionDraft()] }))}>
+                                      +
+                                    </button>
+                                  </td>
+                                </tr>
+                              </tbody>
+                            </table>
+                          </div>
+                          {submissionError[r.id] && <p className="text-sm text-red-600">{submissionError[r.id]}</p>}
+                          <div className="flex justify-end gap-2">
+                            <button
+                              onClick={() => setSubmissionsPopupFor(null)}
+                              className="px-3 py-1.5 rounded-lg text-sm text-muted-foreground hover:text-foreground transition-colors"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              onClick={() => saveSubmission(r.id)}
+                              disabled={filled === 0 || submissionSaving[r.id]}
+                              className="px-3 py-1.5 rounded-lg text-sm font-medium disabled:opacity-50"
+                              style={{ background: "var(--foreground)", color: "var(--background)" }}
+                            >
+                              {submissionSaving[r.id] ? "Saving…" : filled > 1 ? `Save ${filled} Submissions` : "Save Submission"}
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="space-y-2 pt-2" style={{ borderTop: "1px solid var(--border)" }}>
+                          <div className="text-xs font-medium uppercase tracking-wide pt-1" style={{ color: "var(--muted-foreground)" }}>
+                            History ({retailerSubmissions.length})
+                          </div>
+                          {retailerSubmissions.length === 0 ? (
+                            <div className="text-sm" style={{ color: "var(--muted-foreground)" }}>No submissions yet.</div>
+                          ) : (
+                            <div className="space-y-1.5">
+                              {retailerSubmissions.map((sub) => (
+                                <div key={sub.id} className="flex items-start justify-between gap-2 rounded-lg px-3 py-2" style={{ background: "var(--muted)" }}>
+                                  <div className="min-w-0">
+                                    <div className="text-sm font-medium" style={{ color: "var(--foreground)" }}>
+                                      {prettyDate(sub.submitted_at)}{sub.category ? ` · ${sub.category}` : ""}
+                                    </div>
+                                    {sub.notes && <div className="text-xs mt-0.5 whitespace-pre-wrap" style={{ color: "var(--muted-foreground)" }}>{sub.notes}</div>}
+                                  </div>
+                                  <button
+                                    title="Delete submission"
+                                    onClick={() => { if (window.confirm("Delete this submission?")) deleteSubmission(r.id, sub.id); }}
+                                    className="text-sm shrink-0 hover:text-red-600"
+                                    style={{ color: "var(--muted-foreground)" }}
+                                  >
+                                    ×
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
                     </div>
                   );
                 })()}
