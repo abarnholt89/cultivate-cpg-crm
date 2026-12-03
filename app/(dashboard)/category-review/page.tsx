@@ -16,7 +16,23 @@ type CategoryReviewRow = {
   universal_category: string;
   review_date: string | null;
   reset_date: string | null;
+  category_review_id: string | null;
 };
+
+// One displayed line = one distinct review. `ids` are every
+// category_review_calendar row behind it (the view repeats a review per brand,
+// and the calendar itself may hold true duplicates), so an edit updates them all.
+type ReviewLine = CategoryReviewRow & { key: string; ids: string[] };
+
+type EditField = "retailer_name" | "retailer_category_review_name" | "universal_department" | "universal_category" | "review_date" | "reset_date";
+const EDIT_COLS: { field: EditField; label: string; kind: "text" | "date"; required?: boolean }[] = [
+  { field: "retailer_name", label: "Retailer", kind: "text", required: true },
+  { field: "retailer_category_review_name", label: "Review", kind: "text" },
+  { field: "universal_department", label: "Department", kind: "text" },
+  { field: "universal_category", label: "Category", kind: "text", required: true },
+  { field: "review_date", label: "Review Date", kind: "date" },
+  { field: "reset_date", label: "Reset Date", kind: "date" },
+];
 
 type BrandChoice = {
   brand_id: string;
@@ -85,6 +101,13 @@ export default function GlobalCategoryReviewPage() {
   const [selectedRow, setSelectedRow] = useState<CategoryReviewRow | null>(null);
   const [modalLoading, setModalLoading] = useState(false);
 
+  // Edit mode: staged per displayed line (key → changed fields), saved on exit.
+  const [editMode, setEditMode] = useState(false);
+  const [pendingEdits, setPendingEdits] = useState<Record<string, Partial<Record<EditField, string | null>>>>({});
+  const [exitPromptOpen, setExitPromptOpen] = useState(false);
+  const [savingEdits, setSavingEdits] = useState(false);
+  const [saveEditsError, setSaveEditsError] = useState("");
+
   useEffect(() => {
     async function load() {
       setLoading(true);
@@ -131,7 +154,7 @@ export default function GlobalCategoryReviewPage() {
         let query = supabase
           .from("brand_category_review_view")
           .select(
-            "brand_id,retailer_id,retailer_name,retailer_category_review_name,universal_department,universal_category,review_date,reset_date"
+            "brand_id,retailer_id,retailer_name,retailer_category_review_name,universal_department,universal_category,review_date,reset_date,category_review_id"
           )
           .order("review_date", { ascending: true, nullsFirst: false });
 
@@ -230,18 +253,13 @@ export default function GlobalCategoryReviewPage() {
     }
   }
 
-  const finalRows = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    const today = todayISO();
-    const next90 = addDaysISO(today, 90);
-    const last180 = addDaysISO(today, -180);
-
-    // The view has one row per brand, so the same review (retailer + review +
-    // department + category + dates) repeats for every brand in it. Show each
-    // distinct review once; clicking the retailer still lists all its brands.
+  // The view has one row per brand, so the same review (retailer + review +
+  // department + category + dates) repeats for every brand in it. Show each
+  // distinct review once; clicking the retailer still lists all its brands.
+  const uniqueLines = useMemo(() => {
     const norm = (v: string | null) => (v ?? "").trim().toLowerCase();
-    const seen = new Set<string>();
-    const unique = rows.filter((row) => {
+    const byKey = new Map<string, ReviewLine>();
+    for (const row of rows) {
       const key = [
         row.retailer_id ?? norm(row.retailer_name),
         norm(row.retailer_category_review_name),
@@ -250,12 +268,23 @@ export default function GlobalCategoryReviewPage() {
         row.review_date ?? "",
         row.reset_date ?? "",
       ].join("|");
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
+      const line = byKey.get(key);
+      if (line) {
+        if (row.category_review_id && !line.ids.includes(row.category_review_id)) line.ids.push(row.category_review_id);
+      } else {
+        byKey.set(key, { ...row, key, ids: row.category_review_id ? [row.category_review_id] : [] });
+      }
+    }
+    return [...byKey.values()];
+  }, [rows]);
 
-    let filtered = unique.filter((row) => {
+  const finalRows = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const today = todayISO();
+    const next90 = addDaysISO(today, 90);
+    const last180 = addDaysISO(today, -180);
+
+    let filtered = uniqueLines.filter((row) => {
       const matchesSearch =
         !q ||
         row.retailer_name.toLowerCase().includes(q) ||
@@ -299,14 +328,140 @@ export default function GlobalCategoryReviewPage() {
     }
 
     return filtered;
-  }, [rows, search, dateFilter, sortBy]);
+  }, [uniqueLines, search, dateFilter, sortBy]);
+
+  const pendingCount = Object.values(pendingEdits).reduce((n, p) => n + Object.keys(p).length, 0);
+
+  function stageEdit(line: ReviewLine, field: EditField, raw: string) {
+    const value = raw.trim() === "" ? null : raw.trim();
+    setPendingEdits((prev) => {
+      const patch = { ...(prev[line.key] ?? {}) };
+      if ((line[field] ?? null) === value) delete patch[field];
+      else patch[field] = value;
+      const next = { ...prev };
+      if (Object.keys(patch).length) next[line.key] = patch;
+      else delete next[line.key];
+      return next;
+    });
+  }
+
+  function leaveEditMode() {
+    setEditMode(false);
+    setPendingEdits({});
+    setExitPromptOpen(false);
+    setSaveEditsError("");
+  }
+
+  function requestExitEditMode() {
+    if (pendingCount === 0) leaveEditMode();
+    else { setSaveEditsError(""); setExitPromptOpen(true); }
+  }
+
+  // Writes to category_review_calendar (the view itself is read-only).
+  async function saveAllEdits() {
+    setSavingEdits(true);
+    setSaveEditsError("");
+    const lineByKey = new Map(uniqueLines.map((l) => [l.key, l]));
+    const failed: typeof pendingEdits = {};
+    const messages: string[] = [];
+    for (const [key, patch] of Object.entries(pendingEdits)) {
+      const line = lineByKey.get(key);
+      if (!line) continue;
+      const missing = EDIT_COLS.find((c) => c.required && c.field in patch && !patch[c.field]);
+      if (missing) { failed[key] = patch; messages.push(`${missing.label} can't be empty`); continue; }
+      if (line.ids.length === 0) { failed[key] = patch; messages.push("a row has no calendar id"); continue; }
+      const { data, error: err } = await supabase
+        .from("category_review_calendar").update(patch).in("id", line.ids).select("id");
+      if (err || !data || data.length === 0) {
+        failed[key] = patch;
+        messages.push(err ? err.message : "not allowed to edit category_review_calendar (check its RLS update policy)");
+        continue;
+      }
+      const ids = new Set(line.ids);
+      setRows((prev) => prev.map((r) => (r.category_review_id && ids.has(r.category_review_id) ? { ...r, ...patch } as CategoryReviewRow : r)));
+    }
+    setSavingEdits(false);
+    if (messages.length) {
+      setPendingEdits(failed);
+      setSaveEditsError(`${Object.keys(failed).length} review(s) not saved: ${[...new Set(messages)].join("; ")}`);
+      return;
+    }
+    leaveEditMode();
+  }
+
+  function editCell(line: ReviewLine, field: EditField, kind: "text" | "date") {
+    const staged = pendingEdits[line.key];
+    const changed = !!staged && field in staged;
+    const shown = (changed ? staged[field] : line[field]) ?? "";
+    return (
+      <input
+        key={`${line.key}|${field}|${shown}`}
+        type={kind}
+        defaultValue={kind === "date" ? shown.slice(0, 10) : shown}
+        onBlur={(e) => { if (e.target.value !== (kind === "date" ? shown.slice(0, 10) : shown)) stageEdit(line, field, e.target.value); }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+          if (e.key === "Escape") { (e.target as HTMLInputElement).value = kind === "date" ? shown.slice(0, 10) : shown; (e.target as HTMLInputElement).blur(); }
+        }}
+        className="w-full min-w-[110px] rounded border px-2 py-1 text-sm"
+        style={{ borderColor: changed ? "#facc15" : "var(--border)", background: changed ? "#fef9c3" : "var(--background)", color: "var(--foreground)" }}
+      />
+    );
+  }
 
   return (
     <div className="p-6 space-y-6">
       <div>
-        <h1 className="text-3xl font-bold">Category Review</h1>
+        <div className="flex items-center gap-3">
+          <h1 className="text-3xl font-bold">Category Review</h1>
+          {(role === "admin" || role === "rep") && (
+            <button
+              type="button"
+              onClick={() => (editMode ? requestExitEditMode() : setEditMode(true))}
+              disabled={loading}
+              className="px-3 py-1.5 rounded-lg text-sm font-medium border transition-colors whitespace-nowrap disabled:opacity-50"
+              style={editMode
+                ? { background: "var(--sidebar)", color: "var(--sidebar-foreground)", borderColor: "var(--sidebar)" }
+                : { border: "1px solid var(--border)", background: "var(--card)", color: "var(--muted-foreground)" }}
+            >
+              {editMode ? `Exit Edit Mode${pendingCount ? ` (${pendingCount})` : ""}` : "Edit"}
+            </button>
+          )}
+        </div>
         {error ? <div className="text-red-600 text-sm mt-2">{error}</div> : null}
       </div>
+
+      {editMode && (
+        <div className="rounded-lg px-3 py-2 text-xs" style={{ background: "var(--accent)", border: "1px solid var(--border)", color: "var(--accent-foreground)" }}>
+          Edit Mode is on — click a cell and type. Changed cells turn yellow; nothing is saved until you click Exit Edit Mode → Save Changes.
+          Changes update the review calendar for every brand in that review. Changing Retailer or Category changes which retailer/brands it matches.
+          {pendingCount > 0 && <span className="ml-2 font-medium">{pendingCount} unsaved change{pendingCount !== 1 ? "s" : ""}</span>}
+        </div>
+      )}
+
+      {exitPromptOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="w-full max-w-sm rounded-xl border bg-background p-5 shadow-xl space-y-3">
+            <h2 className="text-base font-semibold text-foreground">Save your changes?</h2>
+            <p className="text-sm text-muted-foreground">
+              You have {pendingCount} unsaved change{pendingCount !== 1 ? "s" : ""} across {Object.keys(pendingEdits).length} review{Object.keys(pendingEdits).length !== 1 ? "s" : ""}. Cancel discards them.
+            </p>
+            {saveEditsError && <p className="text-xs text-red-600">{saveEditsError}</p>}
+            <div className="flex justify-end gap-2 pt-1">
+              <button type="button" onClick={leaveEditMode} disabled={savingEdits}
+                className="px-3 py-1.5 rounded-lg text-sm border disabled:opacity-50"
+                style={{ borderColor: "var(--border)", color: "var(--muted-foreground)" }}>
+                Cancel
+              </button>
+              <button type="button" onClick={saveAllEdits} disabled={savingEdits || pendingCount === 0}
+                className="px-3 py-1.5 rounded-lg text-sm font-medium disabled:opacity-50"
+                style={{ background: "var(--sidebar)", color: "var(--sidebar-foreground)" }}>
+                {savingEdits ? "Saving…" : "Save Changes"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="flex flex-col md:flex-row gap-3">
         <input
@@ -355,11 +510,16 @@ export default function GlobalCategoryReviewPage() {
               </tr>
             </thead>
             <tbody>
-              {finalRows.map((row, idx) => (
+              {finalRows.map((row) => (
                 <tr
-                  key={`${row.retailer_id ?? row.retailer_name}-${row.retailer_category_review_name ?? ""}-${row.universal_category}-${row.review_date ?? "none"}-${idx}`}
+                  key={row.key}
                   className="border-b last:border-b-0"
                 >
+                  {editMode ? (
+                    EDIT_COLS.map((c) => (
+                      <td key={c.field} className="py-2 pr-3">{editCell(row, c.field, c.kind)}</td>
+                    ))
+                  ) : (<>
                   <td className="py-3 pr-4">
                     {row.retailer_id ? (
                       <span
@@ -381,6 +541,7 @@ export default function GlobalCategoryReviewPage() {
                   <td className="py-3 pr-4">{row.universal_category}</td>
                   <td className="py-3 pr-4">{prettyDate(row.review_date)}</td>
                   <td className="py-3 pr-4">{prettyDate(row.reset_date)}</td>
+                  </>)}
                 </tr>
               ))}
             </tbody>
