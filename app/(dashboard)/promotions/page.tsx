@@ -107,6 +107,7 @@ type BulkForm = {
 // the non-key fields users want to write to every SKU at once (discount,
 // status, notes, promo_text). Strings throughout — coerced on save.
 type GroupEditForm = {
+  promo_year: string;
   promo_name: string;
   promo_type: string;
   promo_status: string;
@@ -1107,6 +1108,7 @@ function PromotionsInner() {
       start_date: "", end_date: "",
       discount_percent: "", discount_amount: "",
       promo_text_raw: "", notes: "",
+      promo_year: String(pg.promo_year),
     };
     for (const f of fields) {
       const v = f === "start_date" || f === "end_date"
@@ -1202,7 +1204,11 @@ function PromotionsInner() {
     const payload: Record<string, unknown> = {};
     for (const k of dirty) {
       const raw = groupEditForm[k].trim();
-      if (k === "discount_percent" || k === "discount_amount") {
+      if (k === "promo_year") {
+        // Moving the whole promotion to another year; never blank it.
+        if (!/^\d{4}$/.test(raw)) continue;
+        payload[k] = Number(raw);
+      } else if (k === "discount_percent" || k === "discount_amount") {
         payload[k] = raw === "" ? null : Number(raw);
       } else if (k === "start_date" || k === "end_date") {
         payload[k] = raw === "" ? null : raw;
@@ -1255,7 +1261,8 @@ function PromotionsInner() {
       const merged: PromotionRow = { ...r };
       for (const k of dirty) {
         const v = payload[k];
-        if (k === "discount_percent" || k === "discount_amount") merged[k] = v as number | null;
+        if (k === "promo_year") { if (typeof v === "number") merged.promo_year = v; }
+        else if (k === "discount_percent" || k === "discount_amount") merged[k] = v as number | null;
         else if (k === "promo_type" || k === "promo_status") merged[k] = (v as string | null) ?? "";
         else (merged as Record<string, unknown>)[k] = v;
       }
@@ -2239,6 +2246,18 @@ function PromotionsInner() {
                 </select>
               </div>
               <div className="space-y-1">
+                <label className="text-xs font-medium text-muted-foreground">Promo Year</label>
+                <select className="w-full border rounded px-2 py-1.5 text-sm" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} value={editForm.promo_year} onChange={(e) => setEditForm((f) => f ? { ...f, promo_year: e.target.value } : f)}>
+                  {YEAR_OPTIONS.filter((o) => o.value).concat(YEAR_OPTIONS.some((o) => o.value === editForm.promo_year) ? [] : [{ value: editForm.promo_year, label: editForm.promo_year }]).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium text-muted-foreground">Promo Month</label>
+                <select className="w-full border rounded px-2 py-1.5 text-sm" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} value={editForm.promo_month} onChange={(e) => setEditForm((f) => f ? { ...f, promo_month: e.target.value } : f)}>
+                  {Array.from({ length: 12 }, (_, i) => <option key={i + 1} value={String(i + 1)}>{monthLabelLong(i + 1)}</option>)}
+                </select>
+              </div>
+              <div className="space-y-1">
                 <label className="text-xs font-medium text-muted-foreground">Start Date</label>
                 <input type="date" className="w-full border rounded px-2 py-1.5 text-sm" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} value={editForm.start_date} onChange={(e) => setEditForm((f) => f ? { ...f, start_date: e.target.value } : f)} />
               </div>
@@ -2321,7 +2340,12 @@ function PromotionsInner() {
                     {["planned","submitted","live","completed"].map((v) => <option key={v} value={v}>{v}</option>)}
                   </select>
                 </div>
-                <div /> {/* spacer to keep the grid aligned */}
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-muted-foreground">Promo Year</label>
+                  <select className="w-full border rounded px-2 py-1.5 text-sm" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} value={groupEditForm.promo_year} onChange={(e) => set("promo_year", e.target.value)}>
+                    {YEAR_OPTIONS.filter((o) => o.value).concat(YEAR_OPTIONS.some((o) => o.value === groupEditForm.promo_year) ? [] : [{ value: groupEditForm.promo_year, label: groupEditForm.promo_year }]).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                  </select>
+                </div>
                 <div className="space-y-1">
                   <label className="text-xs font-medium text-muted-foreground">Start Date</label>
                   <input type="date" className="w-full border rounded px-2 py-1.5 text-sm" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} value={groupEditForm.start_date} placeholder={placeholderFor("start_date")} onChange={(e) => set("start_date", e.target.value)} />
