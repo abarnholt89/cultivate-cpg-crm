@@ -147,6 +147,9 @@ export default function ProductsLibraryPage() {
   const [activeTab, setActiveTab] = useState<"products" | "apl" | "dc">("products");
   const [copyMode, setCopyMode] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [libExportOpen, setLibExportOpen] = useState(false);
+  const [libExportSel, setLibExportSel] = useState({ products: true, apl: true, dc: true });
+  const [libExportError, setLibExportError] = useState("");
   const [selectedCells, setSelectedCells] = useState<Set<string>>(new Set());
   const [copyConfirm, setCopyConfirm] = useState(false);
   const [includeHeaders, setIncludeHeaders] = useState(true);
@@ -297,6 +300,7 @@ export default function ProductsLibraryPage() {
     setAplAuthorized(authSet);
     setAplLoaded(true);
     setAplLoading(false);
+    return { retailers: dedupedRetailers, auth: authSet };
   }
 
   async function loadDc() {
@@ -368,6 +372,7 @@ export default function ProductsLibraryPage() {
     setDcRows(all);
     setDcLoaded(true);
     setDcLoading(false);
+    return all;
   }
 
   function switchTab(tab: "products" | "apl" | "dc") {
@@ -626,42 +631,100 @@ export default function ProductsLibraryPage() {
     }`;
   }
 
-  // Export every loaded SKU whose brand is active (not archived and not
-  // brand_status='Inactive'). Ignores the search box. Sorted by brand, then description.
-  async function exportActiveProducts() {
+  // ── Excel export (active brands only) ──────────────────────────────────
+  // Active = brand not archived and brand_status != 'Inactive'. Ignores the
+  // search box and brand filter. Rows sorted by brand, then description.
+  async function activeBrandProducts() {
+    const inactive = await fetchInactiveBrandIds(supabase);
+    return products
+      .filter((p) => brandsById[p.brand_id] && !inactive.has(p.brand_id))
+      .sort((a, b) =>
+        brandsById[a.brand_id].name.localeCompare(brandsById[b.brand_id].name) ||
+        (a.description ?? "").localeCompare(b.description ?? ""));
+  }
+
+  // Build a sheet; column `upcCol` is forced to text so Excel keeps full UPCs.
+  function makeSheet(data: (string | number)[][], upcCol: number, widths: number[]) {
+    const ws = XLSX.utils.aoa_to_sheet(data);
+    for (let r = 1; r < data.length; r++) {
+      const cell = ws[XLSX.utils.encode_cell({ r, c: upcCol })];
+      if (cell) { cell.t = "s"; cell.v = String(cell.v); cell.z = "@"; }
+    }
+    ws["!cols"] = widths.map((wch) => ({ wch }));
+    return ws;
+  }
+
+  function productsSheet(rows: Product[]) {
+    const yn = (v: boolean | null) => (v == null ? "" : v ? "Yes" : "No");
+    return makeSheet([
+      ["Brand", "Description", "UPC", "Size", "UOM", "KeHE", "UNFI East", "UNFI West",
+       "Unit Cost", "KeHE Cost", "UNFI Cost", "Case Cost", "SRP",
+       "Unit Pack", "Inner Pack", "Master Case", "TI", "HI",
+       "Non-GMO", "Organic", "GF", "Kosher", "Vegan", "Authorized Retailers"],
+      ...rows.map((p) => [
+        brandsById[p.brand_id].name, p.description ?? "", p.retail_upc ?? "", p.size ?? "", p.uom ?? "",
+        p.kehe_item ?? "", p.unfi_east_item ?? "", p.unfi_west_item ?? "",
+        p.cost ?? "", p.kehe_cost ?? "", p.unfi_cost ?? "", p.case_cost ?? "", p.srp ?? "",
+        p.unit_pack ?? "", p.inner_pack ?? "", p.master_case_pack ?? "", p.ti ?? "", p.hi ?? "",
+        yn(p.cert_non_gmo), yn(p.cert_organic), yn(p.cert_gluten_free), yn(p.cert_kosher), yn(p.cert_vegan),
+        p.retail_upc ? (authorizedCounts[p.retail_upc] ?? 0) : 0,
+      ]),
+    ], 2, [28, 40, 15]);
+  }
+
+  // SKU × retailer grid, "✓" where authorized (same as the APL tab, all retailers).
+  function aplSheet(rows: Product[], retailers: Retailer[], auth: Set<string>) {
+    return makeSheet([
+      ["Brand", "Description", "UPC", ...retailers.map((r) => r.banner ?? r.name)],
+      ...rows.map((p) => [
+        brandsById[p.brand_id].name, p.description ?? "", p.retail_upc ?? "",
+        ...retailers.map((r) => (p.retail_upc && auth.has(`${p.retail_upc}|${r.id}`) ? "✓" : "")),
+      ]),
+    ], 2, [28, 40, 15]);
+  }
+
+  // SKU × DC grid, "✓" where listed (same as the DC Assortment tab).
+  function dcSheet(rows: Product[], listings: DcFlatRow[]) {
+    const codes = new Map<string, { distributor: string; code: string; name: string }>();
+    for (const r of listings) {
+      const dist = (r.distributor ?? "").toUpperCase();
+      if (dist !== "KEHE" && dist !== "UNFI") continue;
+      const key = `${dist}|${r.dc_code}`;
+      if (!codes.has(key)) codes.set(key, { distributor: dist === "KEHE" ? "KeHE" : "UNFI", code: r.dc_code, name: r.dc_name ?? r.dc_code });
+    }
+    const cols = [...codes.entries()].sort(([a], [b]) => a.localeCompare(b));
+    const listed = new Set(listings.filter((r) => r.listed).map((r) => `${r.brand_product_id}|${(r.distributor ?? "").toUpperCase()}|${r.dc_code}`));
+    return makeSheet([
+      ["Brand", "Description", "UPC", ...cols.map(([, c]) => `${c.distributor} ${c.code} — ${c.name}`)],
+      ...rows.map((p) => [
+        brandsById[p.brand_id].name, p.description ?? "", p.retail_upc ?? "",
+        ...cols.map(([key]) => (listed.has(`${p.id}|${key}`) ? "✓" : "")),
+      ]),
+    ], 2, [28, 40, 15]);
+  }
+
+  const today = () => new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD, local time
+
+  // "Export" next to the Products Library heading — one workbook, one sheet per ticked section.
+  async function exportLibrary() {
+    setLibExportError("");
     setExporting(true);
     try {
-      const inactive = await fetchInactiveBrandIds(supabase);
-      const rows = products
-        .filter((p) => brandsById[p.brand_id] && !inactive.has(p.brand_id))
-        .map((p) => ({ p, brandName: brandsById[p.brand_id].name }))
-        .sort((a, b) => a.brandName.localeCompare(b.brandName) || (a.p.description ?? "").localeCompare(b.p.description ?? ""));
-      const yn = (v: boolean | null) => (v == null ? "" : v ? "Yes" : "No");
-      const data = [
-        ["Brand", "Description", "UPC", "Size", "UOM", "KeHE", "UNFI East", "UNFI West",
-         "Unit Cost", "KeHE Cost", "UNFI Cost", "Case Cost", "SRP",
-         "Unit Pack", "Inner Pack", "Master Case", "TI", "HI",
-         "Non-GMO", "Organic", "GF", "Kosher", "Vegan", "Authorized Retailers"],
-        ...rows.map(({ p, brandName }) => [
-          brandName, p.description ?? "", p.retail_upc ?? "", p.size ?? "", p.uom ?? "",
-          p.kehe_item ?? "", p.unfi_east_item ?? "", p.unfi_west_item ?? "",
-          p.cost ?? "", p.kehe_cost ?? "", p.unfi_cost ?? "", p.case_cost ?? "", p.srp ?? "",
-          p.unit_pack ?? "", p.inner_pack ?? "", p.master_case_pack ?? "", p.ti ?? "", p.hi ?? "",
-          yn(p.cert_non_gmo), yn(p.cert_organic), yn(p.cert_gluten_free), yn(p.cert_kosher), yn(p.cert_vegan),
-          p.retail_upc ? (authorizedCounts[p.retail_upc] ?? 0) : 0,
-        ]),
-      ];
-      const ws = XLSX.utils.aoa_to_sheet(data);
-      // Keep UPCs as text so Excel doesn't turn them into 8.5E+11.
-      for (let r = 1; r < data.length; r++) {
-        const cell = ws[XLSX.utils.encode_cell({ r, c: 2 })];
-        if (cell) { cell.t = "s"; cell.z = "@"; }
-      }
-      ws["!cols"] = [{ wch: 28 }, { wch: 40 }, { wch: 15 }];
+      const rows = await activeBrandProducts();
       const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, "Products");
-      const today = new Date().toLocaleDateString("en-CA");
-      XLSX.writeFile(wb, `products-active-brands-${today}.xlsx`);
+      if (libExportSel.products) XLSX.utils.book_append_sheet(wb, productsSheet(rows), "Products");
+      if (libExportSel.apl) {
+        const apl = aplLoaded ? { retailers: aplRetailers, auth: aplAuthorized } : await loadApl();
+        if (!apl) { setLibExportError("APL is still loading — try again in a moment."); return; }
+        XLSX.utils.book_append_sheet(wb, aplSheet(rows, apl.retailers, apl.auth), "APL");
+      }
+      if (libExportSel.dc) {
+        const listings = dcLoaded ? dcRows : await loadDc();
+        if (!listings) { setLibExportError("DC Assortment is still loading — try again in a moment."); return; }
+        XLSX.utils.book_append_sheet(wb, dcSheet(rows, listings), "DC Assortment");
+      }
+      XLSX.writeFile(wb, `products-library-${today()}.xlsx`);
+      setLibExportOpen(false);
     } finally {
       setExporting(false);
     }
@@ -771,7 +834,58 @@ export default function ProductsLibraryPage() {
   return (
     <div className="space-y-6 p-6">
       <div>
-        <h1 className="text-3xl font-bold text-foreground">Products Library</h1>
+        <div className="flex items-center gap-3">
+          <h1 className="text-3xl font-bold text-foreground">Products Library</h1>
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => { setLibExportOpen((o) => !o); setLibExportError(""); }}
+              disabled={loading || products.length === 0}
+              className="px-3 py-1.5 rounded-lg text-sm font-medium transition-opacity whitespace-nowrap hover:opacity-90 disabled:opacity-50"
+              style={{ background: "var(--sidebar)", color: "var(--sidebar-foreground)", border: "1px solid var(--sidebar)" }}
+            >
+              Export
+            </button>
+            {libExportOpen && (
+              <div className="absolute left-0 mt-1 z-30 w-64 rounded-lg border bg-background shadow-lg p-3 text-sm space-y-2">
+                <div className="text-xs text-muted-foreground">Export from active brands only. Choose what to include:</div>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={libExportSel.products && libExportSel.apl && libExportSel.dc}
+                    onChange={(e) => setLibExportSel({ products: e.target.checked, apl: e.target.checked, dc: e.target.checked })}
+                  />
+                  <span className="font-medium">All</span>
+                </label>
+                {([["products", "Products"], ["apl", "APL"], ["dc", "DC Assortment"]] as const).map(([key, label]) => (
+                  <label key={key} className="flex items-center gap-2 cursor-pointer pl-4">
+                    <input
+                      type="checkbox"
+                      checked={libExportSel[key]}
+                      onChange={(e) => setLibExportSel((sel) => ({ ...sel, [key]: e.target.checked }))}
+                    />
+                    {label}
+                  </label>
+                ))}
+                {libExportError && <p className="text-xs text-red-600">{libExportError}</p>}
+                <div className="flex gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={exportLibrary}
+                    disabled={exporting || !(libExportSel.products || libExportSel.apl || libExportSel.dc)}
+                    className="px-3 py-1.5 rounded-lg text-sm font-medium disabled:opacity-50"
+                    style={{ background: "var(--foreground)", color: "var(--background)" }}
+                  >
+                    {exporting ? "Exporting…" : "Download"}
+                  </button>
+                  <button type="button" onClick={() => setLibExportOpen(false)} className="px-3 py-1.5 rounded-lg text-sm text-muted-foreground hover:text-foreground">
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
         <p className="mt-1 text-sm text-muted-foreground">
           All active SKUs across all brands — {products.length.toLocaleString()} total
         </p>
@@ -810,17 +924,6 @@ export default function ProductsLibraryPage() {
               : { border: "1px solid var(--border)", background: "var(--card)", color: "var(--muted-foreground)" }}
           >
             {copyMode ? "Exit Copy Mode" : "Copy Mode"}
-          </button>
-        )}
-        {activeTab === "products" && (
-          <button
-            onClick={exportActiveProducts}
-            disabled={exporting || loading || products.length === 0}
-            title="Export all SKUs from active brands to Excel"
-            className="px-3 py-2 rounded-lg text-sm font-medium border transition-colors whitespace-nowrap disabled:opacity-50"
-            style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--muted-foreground)" }}
-          >
-            {exporting ? "Exporting…" : "Export"}
           </button>
         )}
         {activeTab === "products" && copyMode && selectedCells.size > 0 && (
