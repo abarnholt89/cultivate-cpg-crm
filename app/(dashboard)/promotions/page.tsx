@@ -453,6 +453,7 @@ function groupRetailerActivations(rows: PromotionRow[]): RetailerGroup[] {
 function PromotionsInner() {
   const searchParams = useSearchParams();
   const brandIdParam = searchParams.get("brand");
+  const addParam = searchParams.get("add");
 
   const [role, setRole] = useState<Role>(null);
   const [userId, setUserId] = useState<string | null>(null);
@@ -509,6 +510,8 @@ function PromotionsInner() {
   const [allBrands, setAllBrands] = useState<BrandOption[]>([]);
   const [repProfiles, setRepProfiles] = useState<{ id: string; full_name: string }[]>([]);
   const [bulkOpen, setBulkOpen] = useState(false);
+  // Single SKU mode: same builder, but step 3 picks exactly one SKU.
+  const [bulkSingle, setBulkSingle] = useState(false);
   const [bulkStep, setBulkStep] = useState<1 | 2 | 3 | 4>(1);
   const [bulkBrandId, setBulkBrandId] = useState("");
   const [bulkBrandName, setBulkBrandName] = useState("");
@@ -838,7 +841,7 @@ function PromotionsInner() {
       .map((p) => ({ key: String(p.id), upc: p.retail_upc!, sku_description: p.description }));
 
     setBulkSkus(skus);
-    setBulkSelected(new Set(skus.map((s) => s.key)));
+    setBulkSelected(bulkSingle ? new Set() : new Set(skus.map((s) => s.key)));
 
     setBulkLoadingStep(false);
     setBulkStep(3);
@@ -1150,6 +1153,7 @@ function PromotionsInner() {
       discount_amount: firstRow.discount_amount != null ? String(firstRow.discount_amount) : "",
       notes: firstRow.notes || "",
     });
+    setBulkSingle(false);
     setBulkOpen(true);
     setBulkStep(4);
   }
@@ -1177,6 +1181,7 @@ function PromotionsInner() {
       discount_amount: item.discount_amount != null ? String(item.discount_amount) : "",
       notes: item.notes || "",
     });
+    setBulkSingle(false);
     setBulkOpen(true);
     setBulkStep(4);
   }
@@ -1594,12 +1599,38 @@ function PromotionsInner() {
     );
   }
 
+  // /promotions?add=single (the old "Single SKU" page redirects here) opens single mode once.
+  const openedFromParam = useRef(false);
+  useEffect(() => {
+    if (openedFromParam.current || addParam !== "single" || (role !== "admin" && role !== "rep")) return;
+    openedFromParam.current = true;
+    resetBulkBuilder();
+    setBulkSingle(true);
+    setBulkOpen(true);
+  }, [addParam, role]);
+
+  function resetBulkBuilder() {
+    setBulkStep(1);
+    setBulkBrandId(""); setBulkBrandName(""); setBulkBrandUpcs([]);
+    setBulkRetailerId(""); setBulkRetailerName(""); setBulkRetailerBanner(null); setBulkRetailerDistributor(null);
+    setBulkAvailableRetailers([]); setBulkSkus([]); setBulkSelected(new Set());
+    setBulkForm(EMPTY_BULK_FORM); setBulkSelectedMonths(new Set());
+    setBulkError("");
+  }
+
+  function openBulkBuilder(single: boolean) {
+    if (bulkOpen && bulkSingle === single) { setBulkOpen(false); return; }
+    resetBulkBuilder();
+    setBulkSingle(single);
+    setBulkOpen(true);
+  }
+
   function renderBulkBuilder() {
     if (!bulkOpen) return null;
     return (
       <div className="rounded-xl border border-border bg-card p-5 space-y-4">
         <div className="flex items-center justify-between">
-          <h2 className="text-base font-semibold text-foreground">Bulk Promo Builder</h2>
+          <h2 className="text-base font-semibold text-foreground">{bulkSingle ? "Single SKU Promotion" : "Bulk Promo Builder"}</h2>
           <button onClick={() => { setBulkOpen(false); setBulkStep(1); setBulkBrandId(""); setBulkRetailerId(""); setBulkSelectedMonths(new Set()); }} className="text-sm text-muted-foreground hover:text-foreground">✕ Cancel</button>
         </div>
 
@@ -1658,9 +1689,15 @@ function PromotionsInner() {
           <div className="space-y-3">
             <div className="text-sm font-medium text-foreground">{bulkBrandName} → {bulkRetailerBanner || bulkRetailerName}</div>
             <div className="flex items-center gap-3">
-              <label className="text-xs text-muted-foreground">Authorized SKUs ({bulkSelected.size} of {bulkSkus.length} selected)</label>
-              <button onClick={() => setBulkSelected(new Set(bulkSkus.map((s) => s.key)))} className="text-xs underline text-muted-foreground hover:text-foreground">All</button>
-              <button onClick={() => setBulkSelected(new Set())} className="text-xs underline text-muted-foreground hover:text-foreground">None</button>
+              {bulkSingle ? (
+                <label className="text-xs text-muted-foreground">Pick one SKU ({bulkSkus.length} available)</label>
+              ) : (
+                <>
+                  <label className="text-xs text-muted-foreground">Authorized SKUs ({bulkSelected.size} of {bulkSkus.length} selected)</label>
+                  <button onClick={() => setBulkSelected(new Set(bulkSkus.map((s) => s.key)))} className="text-xs underline text-muted-foreground hover:text-foreground">All</button>
+                  <button onClick={() => setBulkSelected(new Set())} className="text-xs underline text-muted-foreground hover:text-foreground">None</button>
+                </>
+              )}
             </div>
             {bulkSkus.length === 0 ? (
               <p className="text-sm text-muted-foreground">No SKUs found for this brand.</p>
@@ -1668,11 +1705,16 @@ function PromotionsInner() {
               <div className="max-h-64 overflow-y-auto border border-border rounded-lg divide-y divide-border">
                 {bulkSkus.map((sku) => (
                   <label key={sku.key} className="flex items-center gap-3 px-3 py-2 cursor-pointer hover:bg-secondary text-sm">
-                    <input type="checkbox" checked={bulkSelected.has(sku.key)} onChange={(e) => {
-                      const next = new Set(bulkSelected);
-                      e.target.checked ? next.add(sku.key) : next.delete(sku.key);
-                      setBulkSelected(next);
-                    }} />
+                    {bulkSingle ? (
+                      <input type="radio" name="single-sku" checked={bulkSelected.has(sku.key)}
+                        onChange={() => setBulkSelected(new Set([sku.key]))} />
+                    ) : (
+                      <input type="checkbox" checked={bulkSelected.has(sku.key)} onChange={(e) => {
+                        const next = new Set(bulkSelected);
+                        e.target.checked ? next.add(sku.key) : next.delete(sku.key);
+                        setBulkSelected(next);
+                      }} />
+                    )}
                     <div>
                       <div className="text-foreground">{sku.sku_description}</div>
                       <div className="text-xs text-muted-foreground font-mono">{sku.upc}</div>
@@ -2125,12 +2167,12 @@ function PromotionsInner() {
 
         {(role === "admin" || role === "rep") && (
           <>
-            <button onClick={() => { setBulkOpen((v) => !v); setBulkStep(1); }} className="px-4 py-2 rounded-lg text-sm font-medium" style={{ background: "var(--foreground)", color: "var(--background)" }}>
+            <button onClick={() => openBulkBuilder(false)} className="px-4 py-2 rounded-lg text-sm font-medium" style={{ background: "var(--foreground)", color: "var(--background)" }}>
               + Add Promotion
             </button>
-            <Link href="/promotions/new" className="px-4 py-2 rounded-lg text-sm border border-border text-muted-foreground hover:text-foreground transition-colors">
+            <button onClick={() => openBulkBuilder(true)} className="px-4 py-2 rounded-lg text-sm border border-border text-muted-foreground hover:text-foreground transition-colors">
               Single SKU
-            </Link>
+            </button>
             {role === "admin" && (
               <button
                 onClick={handleSyncStatuses}
