@@ -38,7 +38,7 @@ type Product = {
   cert_vegan: boolean | null;
 };
 
-type Brand = { id: string; name: string };
+type Brand = { id: string; name: string; archived?: boolean | null };
 type Retailer = { id: string; name: string; banner: string | null };
 type DcCode = { code: string; name: string };
 type DcFlatRow = {
@@ -221,14 +221,16 @@ export default function ProductsLibraryPage() {
     setAuthorized(true);
 
     const [brandsRes, authRowsRes] = await Promise.all([
-      supabase.from("brands").select("id,name").eq("archived", false).order("name"),
+      // All brands (archived included) so every SKU can show its brand name;
+      // the brand dropdown below still lists only non-archived brands.
+      supabase.from("brands").select("id,name,archived").order("name"),
       supabase.from("authorized_products").select("upc,retailer_id"),
     ]);
 
     if (brandsRes.error) { setError(brandsRes.error.message); setLoading(false); return; }
 
     const brandsData = (brandsRes.data as Brand[]) ?? [];
-    setBrands(brandsData);
+    setBrands(brandsData.filter((b) => !b.archived));
     const byId: Record<string, Brand> = {};
     brandsData.forEach((b) => { byId[b.id] = b; });
     setBrandsById(byId);
