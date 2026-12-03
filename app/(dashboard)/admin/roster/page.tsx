@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
+import * as XLSX from "xlsx";
 import { supabase } from "@/lib/supabaseClient";
 
 type Role = "admin" | "rep" | "client" | null;
@@ -53,6 +54,7 @@ export default function BrandRosterPage() {
   const [saving, setSaving] = useState<Record<string, boolean>>({});
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
   const [archiveConfirm, setArchiveConfirm] = useState<string | null>(null); // brand id pending confirm
+  const [exportOpen, setExportOpen] = useState(false);
 
   // Filter / search / sort
   const [filterTab, setFilterTab] = useState<FilterTab>("all");
@@ -183,6 +185,31 @@ export default function BrandRosterPage() {
   const activeCount = brands.filter((b) => !isInactiveBrand(b)).length;
   const inactiveCount = brands.filter((b) => isInactiveBrand(b)).length;
 
+  // Exports saved values (not unsaved edits), sorted by brand name.
+  // Ignores the on-screen tab/search — the export prompt decides the scope.
+  function exportRoster(scope: "all" | "active") {
+    setExportOpen(false);
+    const rows = brands
+      .filter((b) => scope === "all" || !isInactiveBrand(b))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    const data = [
+      ["Brand", "Cultivate Lead", "Tier", "Status", "Note"],
+      ...rows.map((b) => [
+        b.name,
+        b.cultivate_lead ?? "",
+        b.tier ?? "",
+        isInactiveBrand(b) ? "Inactive" : "Active",
+        b.status_note ?? "",
+      ]),
+    ];
+    const ws = XLSX.utils.aoa_to_sheet(data);
+    ws["!cols"] = [{ wch: 32 }, { wch: 20 }, { wch: 8 }, { wch: 10 }, { wch: 50 }];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Brand Roster");
+    const today = new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD, local time
+    XLSX.writeFile(wb, `brand-roster-${scope}-${today}.xlsx`);
+  }
+
   const visible = useMemo(() => {
     let rows = [...brands];
 
@@ -266,6 +293,32 @@ export default function BrandRosterPage() {
         />
 
         <span className="text-xs text-muted-foreground ml-auto">{visible.length} shown</span>
+
+        {/* Export */}
+        <div className="relative">
+          <button
+            type="button"
+            onClick={() => setExportOpen((o) => !o)}
+            disabled={brands.length === 0}
+            className="border rounded-lg px-3 py-1.5 text-sm hover:bg-muted disabled:opacity-50"
+          >
+            Export to Excel
+          </button>
+          {exportOpen && (
+            <div className="absolute right-0 mt-1 z-20 w-56 rounded-lg border bg-background shadow-lg p-2 text-sm">
+              <div className="px-2 py-1 text-xs text-muted-foreground">Which brands do you want to export?</div>
+              <button type="button" onClick={() => exportRoster("all")} className="w-full text-left px-2 py-1.5 rounded hover:bg-muted">
+                All brands <span className="opacity-60">({brands.length})</span>
+              </button>
+              <button type="button" onClick={() => exportRoster("active")} className="w-full text-left px-2 py-1.5 rounded hover:bg-muted">
+                Active brands only <span className="opacity-60">({activeCount})</span>
+              </button>
+              <button type="button" onClick={() => setExportOpen(false)} className="w-full text-left px-2 py-1.5 rounded text-muted-foreground hover:bg-muted">
+                Cancel
+              </button>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Table */}
