@@ -236,7 +236,26 @@ export default function GlobalCategoryReviewPage() {
     const next90 = addDaysISO(today, 90);
     const last180 = addDaysISO(today, -180);
 
-    let filtered = rows.filter((row) => {
+    // The view has one row per brand, so the same review (retailer + review +
+    // department + category + dates) repeats for every brand in it. Show each
+    // distinct review once; clicking the retailer still lists all its brands.
+    const norm = (v: string | null) => (v ?? "").trim().toLowerCase();
+    const seen = new Set<string>();
+    const unique = rows.filter((row) => {
+      const key = [
+        row.retailer_id ?? norm(row.retailer_name),
+        norm(row.retailer_category_review_name),
+        norm(row.universal_department),
+        norm(row.universal_category),
+        row.review_date ?? "",
+        row.reset_date ?? "",
+      ].join("|");
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+
+    let filtered = unique.filter((row) => {
       const matchesSearch =
         !q ||
         row.retailer_name.toLowerCase().includes(q) ||
@@ -338,7 +357,7 @@ export default function GlobalCategoryReviewPage() {
             <tbody>
               {finalRows.map((row, idx) => (
                 <tr
-                  key={`${row.brand_id}-${row.retailer_name}-${row.universal_category}-${row.review_date ?? "none"}-${idx}`}
+                  key={`${row.retailer_id ?? row.retailer_name}-${row.retailer_category_review_name ?? ""}-${row.universal_category}-${row.review_date ?? "none"}-${idx}`}
                   className="border-b last:border-b-0"
                 >
                   <td className="py-3 pr-4">
