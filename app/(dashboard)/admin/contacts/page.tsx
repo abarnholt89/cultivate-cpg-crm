@@ -289,7 +289,18 @@ export default function BrandContactsAdminPage() {
       )}
 
       <div>
-        <h1 className="text-3xl font-bold" style={{ color: "var(--foreground)" }}>Brand Contacts</h1>
+        <div className="flex items-center gap-3">
+          <h1 className="text-3xl font-bold" style={{ color: "var(--foreground)" }}>Brand Contacts</h1>
+          <button
+            type="button"
+            onClick={addRow}
+            disabled={loading}
+            className="text-sm px-3 py-1.5 rounded-lg font-medium disabled:opacity-50"
+            style={{ background: "var(--foreground)", color: "var(--background)" }}
+          >
+            + Add Contact
+          </button>
+        </div>
         <p className="mt-1 text-sm" style={{ color: "var(--muted-foreground)" }}>
           Internal-only directory. Click a cell to edit · click email/phone to copy.
           Status & lead mirror the Roster — edit there.
@@ -523,16 +534,6 @@ export default function BrandContactsAdminPage() {
             )}
           </table>
 
-          <div className="px-3 py-3" style={{ borderTop: "1px solid var(--border)", background: "var(--card)" }}>
-            <button
-              type="button"
-              onClick={addRow}
-              className="text-sm px-3 py-1.5 rounded-lg font-medium"
-              style={{ background: "var(--foreground)", color: "var(--background)" }}
-            >
-              + Add Contact
-            </button>
-          </div>
         </div>
       )}
     </div>
