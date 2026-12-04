@@ -333,7 +333,22 @@ export default function BrandQuickPanel({ brand, open, onClose, canEdit = false 
           <div className="flex items-start gap-3">
           <div className="min-w-0 flex-1">
             <div className="text-[11px] font-medium uppercase tracking-wide" style={{ color: "#78f5cd" }}>Overview</div>
-            <div className="truncate text-lg font-semibold text-white">{brand?.name}</div>
+            {/* Brand name with its category tags (+ / 🗑 for admins and reps) right next to it */}
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="text-lg font-semibold text-white">{brand?.name}</span>
+              {brand && data && (
+                <BrandCategoryTags
+                  key={brand.id}
+                  brandId={brand.id}
+                  brandName={brand.name}
+                  categories={data.categories}
+                  onChange={(next) => setLoaded((cur) => (cur && cur.brandId === brand.id ? { ...cur, data: { ...cur.data, categories: next } } : cur))}
+                  canEdit={canEdit}
+                  className=""
+                  onDark
+                />
+              )}
+            </div>
           </div>
 
           <button
@@ -413,22 +428,6 @@ export default function BrandQuickPanel({ brand, open, onClose, canEdit = false 
         <div className="flex-1 space-y-5 overflow-y-auto px-5 py-4">
           {tab === "overview" ? (
           <>
-          {/* Categories, with + / 🗑 for admins and reps (same as the brand Overview) */}
-          {brand && data && (data.categories.length > 0 || canEdit) && (
-            <div>
-              <div className="text-sm font-semibold text-foreground">Categories</div>
-              {data.categories.length === 0 && <p className="mt-1 text-xs text-muted-foreground">No categories yet.</p>}
-              <BrandCategoryTags
-                key={brand.id}
-                brandId={brand.id}
-                brandName={brand.name}
-                categories={data.categories}
-                onChange={(next) => setLoaded((cur) => (cur && cur.brandId === brand.id ? { ...cur, data: { ...cur.data, categories: next } } : cur))}
-                canEdit={canEdit}
-                className="mt-1.5"
-              />
-            </div>
-          )}
 
           <div className="space-y-2">
             {stats.map((s) => (
@@ -519,11 +518,12 @@ function Section<T>({ title, items, featured, open, all, onToggle, onShowAll, em
 }) {
   const shown = all || items.length <= 1 ? items : [items[featured ?? 0]];
   return (
-    <div className="rounded-lg border border-border">
+    <div className="overflow-hidden rounded-xl shadow-sm" style={{ border: "1px solid #c9d4dc", background: "#f3f6f8" }}>
       <button type="button" onClick={onToggle} aria-expanded={open}
-        className="flex w-full items-center gap-2 px-3 py-2.5 text-left transition hover:bg-secondary">
+        className="flex w-full items-center gap-2 px-3 py-2.5 text-left transition hover:brightness-95"
+        style={{ background: "#e6edf1" }}>
         <span className="text-sm font-semibold" style={{ color: "#123b52" }}>{title}</span>
-        <span className="rounded-full px-2 py-0.5 text-[11px] font-semibold" style={{ background: "#e2e8f0", color: "#334155" }}>
+        <span className="rounded-full px-2 py-0.5 text-[11px] font-semibold" style={{ background: "#fff", color: "#334155" }}>
           {items.length}
         </span>
         <span className="ml-auto flex h-5 w-5 items-center justify-center rounded" style={{ background: "#78f5cd", color: "#123b52" }} aria-hidden="true">
@@ -534,15 +534,15 @@ function Section<T>({ title, items, featured, open, all, onToggle, onShowAll, em
         </span>
       </button>
       {open && (
-        <div className="border-t border-border">
+        <div style={{ borderTop: "1px solid #c9d4dc" }}>
           {items.length === 0 ? (
             <p className="px-3 py-3 text-sm text-muted-foreground">{empty}</p>
           ) : (
-            <ul className="divide-y divide-border">{shown.map((item, i) => renderItem(item, i))}</ul>
+            <ul className="m-2 divide-y divide-border overflow-hidden rounded-lg border border-border bg-white">{shown.map((item, i) => renderItem(item, i))}</ul>
           )}
           {items.length > 1 && (
             <button type="button" onClick={onShowAll}
-              className="w-full border-t border-border px-3 py-1.5 text-left text-xs font-medium transition hover:bg-secondary"
+              className="w-full px-3 pb-2 text-left text-xs font-medium transition hover:underline"
               style={{ color: "#123b52" }}>
               {all ? "Show less" : `Show all ${items.length}`}
             </button>
