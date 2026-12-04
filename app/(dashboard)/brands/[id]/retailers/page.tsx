@@ -376,6 +376,11 @@ function BrandRetailersInner() {
 
   // Submissions per retailer
   const [submissionsMap, setSubmissionsMap] = useState<Record<string, SubmissionRow[]>>({});
+  // Category Timing line being edited in place in the activity list (one at a time).
+  type TimingEdit = { key: string; review: string; reset: string };
+  const [editingTiming, setEditingTiming] = useState<TimingEdit | null>(null);
+  const [timingEditSaving, setTimingEditSaving] = useState(false);
+  const [timingEditError, setTimingEditError] = useState("");
   // Retailer whose Submissions popup is open (null = closed), and its last save error.
   const [submissionsPopupFor, setSubmissionsPopupFor] = useState<string | null>(null);
   const [submissionError, setSubmissionError] = useState<Record<string, string>>({});
@@ -1184,6 +1189,66 @@ function BrandRetailersInner() {
     }
     setSubmissionsPopupFor(null);
     setSubmissionForms((prev) => ({ ...prev, [retailerId]: [emptySubmissionDraft()] }));
+  }
+
+  // Save new review/reset dates for one Category Timing line. Calendar lines are
+  // saved as a date override (same as the calendar editor); manually added
+  // reviews are updated in place.
+  async function saveTimingEdit(
+    retailerId: string,
+    target: { kind: "calendar"; review: CategoryReviewRow } | { kind: "manual"; row: ManualReviewRow }
+  ) {
+    if (!editingTiming) return;
+    const review_date = editingTiming.review || null;
+    const reset_date = editingTiming.reset || null;
+    setTimingEditSaving(true);
+    setTimingEditError("");
+    if (target.kind === "calendar") {
+      const rv = target.review;
+      const key = rowKey(rv.retailer_name, rv.universal_category, rv.retailer_category_review_name);
+      const { data: saved, error } = await supabase
+        .from("brand_category_review_date_overrides")
+        .upsert({
+          brand_id: brandId,
+          retailer_name: rv.retailer_name,
+          retailer_id: rv.retailer_id ?? null,
+          universal_category: rv.universal_category,
+          retailer_category_review_name: rv.retailer_category_review_name ?? "",
+          updated_by_user_id: userId,
+          updated_at: new Date().toISOString(),
+          review_date,
+          reset_date,
+        }, { onConflict: "brand_id,retailer_name,universal_category,retailer_category_review_name" })
+        .select("brand_id");
+      setTimingEditSaving(false);
+      if (error) { setTimingEditError(error.message); return; }
+      if (!saved || saved.length === 0) { setTimingEditError("Not saved: you don't have permission to change these dates."); return; }
+      setDateOverrides((prev) => ({ ...prev, [key]: { review_date, reset_date } }));
+      // Drop any unsaved calendar-editor edit for this line so it doesn't overwrite this one later.
+      setPendingDateEdits((prev) => { const next = { ...prev }; delete next[key]; return next; });
+    } else {
+      const mr = target.row;
+      const { data: saved, error } = await supabase
+        .from("brand_retailer_category_timing")
+        .update({ category_review_date: review_date, reset_date })
+        .eq("id", mr.id)
+        .select("id");
+      setTimingEditSaving(false);
+      if (error) { setTimingEditError(error.message); return; }
+      if (!saved || saved.length === 0) { setTimingEditError("Not saved: you don't have permission to change these dates."); return; }
+      setSavedManualReviews((prev) => ({
+        ...prev,
+        [retailerId]: (prev[retailerId] ?? []).map((x) => (x.id === mr.id ? { ...x, category_review_date: review_date, reset_date } : x)),
+      }));
+      setPendingManualEdits((prev) => {
+        if (!prev[mr.id]) return prev;
+        const rest = { ...prev[mr.id] };
+        delete rest.category_review_date;
+        delete rest.reset_date;
+        return { ...prev, [mr.id]: rest };
+      });
+    }
+    setEditingTiming(null);
   }
 
   async function deleteSubmission(retailerId: string, submissionId: string) {
@@ -2280,6 +2345,7 @@ function BrandRetailersInner() {
                               sub: review.retailer_category_review_name ? review.universal_category : null,
                               review: dateOverrides[rk]?.review_date ?? review.review_date ?? null,
                               reset: dateOverrides[rk]?.reset_date ?? review.reset_date ?? null,
+                              target: { kind: "calendar" as const, review },
                             };
                           }),
                           ...(savedManualReviews[r.id] ?? []).map((mr) => ({
@@ -2288,6 +2354,7 @@ function BrandRetailersInner() {
                             sub: null as string | null,
                             review: mr.category_review_date,
                             reset: mr.reset_date,
+                            target: { kind: "manual" as const, row: mr },
                           })),
                         ];
                         const msgPool = [...(isRepOrAdmin ? [...clientMsgs, ...internalMsgs] : clientMsgs)]
@@ -2299,12 +2366,71 @@ function BrandRetailersInner() {
                         const items: React.ReactNode[] = [];
                         if (show("timing")) {
                           for (const l of timingLines) {
+                            if (editingTiming?.key === l.key) {
+                              const field = "h-8 rounded-md px-2 text-sm outline-none focus:ring-2 focus:ring-teal-500";
+                              const fieldStyle = { border: "1px solid var(--border)", background: "var(--card)", color: "var(--foreground)" } as const;
+                              const keys = (e: React.KeyboardEvent) => {
+                                if (e.key === "Enter") saveTimingEdit(r.id, l.target);
+                                if (e.key === "Escape") setEditingTiming(null);
+                              };
+                              items.push(
+                                <div key={l.key} className={`${rowCls} items-start`} style={rowStyle}>
+                                  {iconBox("#e8f0fe", "#2563eb", calIcon)}
+                                  <div className="min-w-0 flex-1 space-y-2">
+                                    <div>
+                                      <div className="text-sm font-semibold truncate" style={{ color: "var(--foreground)" }}>{l.name}</div>
+                                      {l.sub && <div className="text-xs" style={{ color: "var(--muted-foreground)" }}>{l.sub}</div>}
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-3 text-xs" style={{ color: "var(--muted-foreground)" }}>
+                                      <label className="flex items-center gap-1.5">Review
+                                        <input type="date" className={field} style={fieldStyle} value={editingTiming.review} onKeyDown={keys}
+                                          onChange={(e) => setEditingTiming((prev) => (prev ? { ...prev, review: e.target.value } : prev))} />
+                                      </label>
+                                      <label className="flex items-center gap-1.5">Reset
+                                        <input type="date" className={field} style={fieldStyle} value={editingTiming.reset} onKeyDown={keys}
+                                          onChange={(e) => setEditingTiming((prev) => (prev ? { ...prev, reset: e.target.value } : prev))} />
+                                      </label>
+                                    </div>
+                                    {timingEditError && <div className="text-xs text-red-600">{timingEditError}</div>}
+                                    <div className="flex justify-end gap-2">
+                                      <button type="button" className="px-3 py-1 rounded-md text-xs" style={{ color: "var(--muted-foreground)" }}
+                                        onClick={() => { setEditingTiming(null); setTimingEditError(""); }}>
+                                        Cancel
+                                      </button>
+                                      <button type="button" disabled={timingEditSaving}
+                                        className="px-3 py-1 rounded-md text-xs font-medium disabled:opacity-50"
+                                        style={{ background: "#123b52", color: "#fff" }}
+                                        onClick={() => saveTimingEdit(r.id, l.target)}>
+                                        {timingEditSaving ? "Saving…" : "Save"}
+                                      </button>
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                              continue;
+                            }
                             items.push(
                               <div key={l.key} className={rowCls} style={rowStyle}>
                                 {iconBox("#e8f0fe", "#2563eb", calIcon)}
                                 <div className="min-w-0 flex-1">
                                   <div className="text-sm font-semibold truncate" style={{ color: "var(--foreground)" }}>{l.name}</div>
-                                  {l.sub && <div className="text-xs" style={{ color: "var(--muted-foreground)" }}>{l.sub}</div>}
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    {l.sub && <div className="text-xs truncate" style={{ color: "var(--muted-foreground)" }}>{l.sub}</div>}
+                                    {isRepOrAdmin && (
+                                      <button
+                                        type="button"
+                                        title="Edit review and reset dates"
+                                        className="shrink-0 rounded-md px-2 py-0.5 text-xs font-medium transition hover:opacity-80"
+                                        style={{ border: "1px solid var(--border)", color: "var(--foreground)" }}
+                                        onClick={() => {
+                                          setTimingEditError("");
+                                          setEditingTiming({ key: l.key, review: l.review?.slice(0, 10) ?? "", reset: l.reset?.slice(0, 10) ?? "" });
+                                        }}
+                                      >
+                                        Edit
+                                      </button>
+                                    )}
+                                  </div>
                                 </div>
                                 <div className="text-xs text-right whitespace-nowrap" style={{ color: "var(--muted-foreground)" }}>
                                   Review: <span className="font-semibold" style={{ color: "var(--foreground)" }}>{fmtDay(l.review)}</span>
