@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { supabase } from "@/lib/supabaseClient";
 import BrandQuickPanel from "@/components/brands/BrandQuickPanel";
-type Brand = { id: string; name: string };
+type Brand = { id: string; name: string; gdrive_folder_url?: string | null };
 type Role = "admin" | "rep" | "client" | null;
 
 type TimingSummary = {
@@ -69,7 +69,7 @@ export default function BrandsPage() {
     if (userRole === "admin" || userRole === "rep") {
       const { data, error } = await supabase
         .from("brands")
-        .select("id,name")
+        .select("id,name,gdrive_folder_url")
         .eq("archived", false)
         .order("name", { ascending: true });
       if (error) { setError(error.message); setLoading(false); return; }
@@ -77,7 +77,7 @@ export default function BrandsPage() {
     } else {
       const { data, error } = await supabase
         .from("brand_users")
-        .select("brand_id, brands(id,name)")
+        .select("brand_id, brands(id,name,gdrive_folder_url)")
         .eq("user_id", userId);
       if (error) { setError(error.message); setLoading(false); return; }
       loadedBrands = (data ?? [])
@@ -217,6 +217,22 @@ export default function BrandsPage() {
                   )}
                 </div>
               </Link>
+
+                {b.gdrive_folder_url && (
+                  <a
+                    href={b.gdrive_folder_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="Open the brand's Google Drive folder"
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition hover:opacity-80"
+                    style={{ background: "#78f5cd", color: "#123b52" }}
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+                    </svg>
+                    Brand Folder
+                  </a>
+                )}
 
                 <button
                   type="button"
