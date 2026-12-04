@@ -9,6 +9,12 @@ import * as XLSX from "xlsx";
 
 export type DcExportChoice = "both" | "KeHE" | "UNFI";
 
+// The DC's name only; falls back to its code when no name is saved (so the column isn't blank).
+export function dcLabel(dc: { code: string; name: string | null | undefined }): string {
+  const name = (dc.name ?? "").trim();
+  return name || dc.code;
+}
+
 // Default export file name: "{What}_{Brand-Brand}_{YYYY-MM-DD}.xlsx", or
 // "{What}_All Brands_{date}.xlsx" when no brands are given. Characters that aren't
 // allowed in file names are removed; a very long brand list becomes "N Brands".
@@ -39,9 +45,9 @@ export function dcSheet(
 ) {
   const withBrand = products.some((p) => p.brand !== undefined);
   const sorted = [...codes].sort((a, b) =>
-    `${a.code} — ${a.name}`.localeCompare(`${b.code} — ${b.name}`, undefined, { sensitivity: "base" }));
+    dcLabel(a).localeCompare(dcLabel(b), undefined, { sensitivity: "base" }));
   const itemHeads = dist === "KeHE" ? ["KeHE Item #"] : ["UNFI East #", "UNFI West #"];
-  const head = [...(withBrand ? ["Brand"] : []), "Description", "UPC", ...itemHeads, ...sorted.map((c) => `${c.code} — ${c.name}`)];
+  const head = [...(withBrand ? ["Brand"] : []), "Description", "UPC", ...itemHeads, ...sorted.map((c) => dcLabel(c))];
   const rows = products.map((p) => [
     ...(withBrand ? [p.brand ?? ""] : []),
     p.description ?? "",

@@ -8,7 +8,7 @@ import { supabase } from "@/lib/supabaseClient";
 import RetailerHeaders from "@/components/products/RetailerHeader";
 import MultiSelect from "@/components/ui/multi-select";
 import { Combobox } from "@/components/ui/combobox";
-import { DcExportButton, dcSheet, exportDcAssortment, exportFileName } from "@/components/products/DcExport";
+import { DcExportButton, dcLabel, dcSheet, exportDcAssortment, exportFileName } from "@/components/products/DcExport";
 import { fetchInactiveBrandIds, isInactiveBrand } from "@/lib/activeBrands";
 
 type Role = "admin" | "rep" | "client" | null;
@@ -458,7 +458,7 @@ function ProductsLibraryContent() {
         const idx = next.findIndex((x) => x.brand_product_id === r.brand_product_id && (x.distributor ?? "").toUpperCase() === r.distributor.toUpperCase() && x.dc_code === r.dc_code);
         if (idx >= 0) { next[idx] = { ...next[idx], listed: true }; continue; }
         const product = products.find((p) => p.id === r.brand_product_id);
-        const known = next.find((x) => (x.distributor ?? "").toUpperCase() === r.distributor.toUpperCase() && x.dc_code === r.dc_code);
+        const known = next.find((x) => (x.distributor ?? "").toUpperCase() === r.distributor.toUpperCase() && x.dc_code === r.dc_code && x.dc_name);
         next.push({
           id: "", brand_product_id: r.brand_product_id, distributor: r.distributor, dc_code: r.dc_code, dc_name: known?.dc_name ?? null,
           listed: true, description: product?.description ?? "", retail_upc: product?.retail_upc ?? null, brand_id: product?.brand_id ?? "",
@@ -618,12 +618,13 @@ function ProductsLibraryContent() {
   // Derived DC code lists for the Add DC Listing dropdown
   const unfiCodes = useMemo<DcCode[]>(() => {
     const m = new Map<string, string>();
-    dcRows.forEach((r) => { if ((r.distributor ?? "").toUpperCase() === "UNFI") m.set(r.dc_code, r.dc_name ?? r.dc_code); });
+    // Keep a DC's name if any row has one (rows without a name don't overwrite it).
+    dcRows.forEach((r) => { if ((r.distributor ?? "").toUpperCase() === "UNFI" && (r.dc_name?.trim() || !m.has(r.dc_code))) m.set(r.dc_code, r.dc_name?.trim() || r.dc_code); });
     return [...m.entries()].map(([code, name]) => ({ code, name })).sort((a, b) => a.code.localeCompare(b.code));
   }, [dcRows]);
   const keheCodes = useMemo<DcCode[]>(() => {
     const m = new Map<string, string>();
-    dcRows.forEach((r) => { if ((r.distributor ?? "").toUpperCase() === "KEHE") m.set(r.dc_code, r.dc_name ?? r.dc_code); });
+    dcRows.forEach((r) => { if ((r.distributor ?? "").toUpperCase() === "KEHE" && (r.dc_name?.trim() || !m.has(r.dc_code))) m.set(r.dc_code, r.dc_name?.trim() || r.dc_code); });
     return [...m.entries()].map(([code, name]) => ({ code, name })).sort((a, b) => a.code.localeCompare(b.code));
   }, [dcRows]);
 
@@ -710,7 +711,7 @@ function ProductsLibraryContent() {
   function dcDistSheet(rows: Product[], listings: DcFlatRow[], dist: "KeHE" | "UNFI") {
     const codes = new Map<string, string>();
     for (const r of listings) {
-      if ((r.distributor ?? "").toUpperCase() === dist.toUpperCase() && !codes.has(r.dc_code)) codes.set(r.dc_code, r.dc_name ?? r.dc_code);
+      if ((r.distributor ?? "").toUpperCase() === dist.toUpperCase() && (r.dc_name?.trim() || !codes.has(r.dc_code))) codes.set(r.dc_code, r.dc_name?.trim() || r.dc_code);
     }
     const listed = new Set(listings.filter((r) => r.listed).map((r) => `${r.brand_product_id}|${(r.distributor ?? "").toUpperCase()}|${r.dc_code}`));
     return dcSheet(
@@ -1520,7 +1521,7 @@ function ProductsLibraryContent() {
                   <label className="block text-xs text-muted-foreground mb-1">DC</label>
                   <MultiSelect
                     options={(dcDist === "KeHE" ? keheCodes : unfiCodes)
-                      .map((dc) => ({ value: `${dcDist}|${dc.code}`, label: `${dc.code} — ${dc.name}` }))
+                      .map((dc) => ({ value: `${dcDist}|${dc.code}`, label: dcLabel(dc) }))
                       .sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }))}
                     selected={dcAddTargets}
                     onChange={setDcAddTargets}
@@ -1597,9 +1598,9 @@ function ProductsLibraryContent() {
           {dcLoading && <p className="text-sm text-muted-foreground">Loading DC data…</p>}
 
           {!dcLoading && dcLoaded && (() => {
-            // KeHE group then UNFI group, each A–Z by the header text ("CODE — Name").
+            // KeHE group then UNFI group, each A–Z by the header text (the DC name).
             const byLabel = (a: DcCode, b: DcCode) =>
-              `${a.code} — ${a.name}`.localeCompare(`${b.code} — ${b.name}`, undefined, { sensitivity: "base" });
+              dcLabel(a).localeCompare(dcLabel(b), undefined, { sensitivity: "base" });
             // Only the distributor picked in the KeHE / UNFI tabs.
             const allDcCodes = dcDist === "KeHE"
               ? [...keheCodes].sort(byLabel).map((dc) => ({ ...dc, distributor: "KeHE" as const }))
@@ -1664,7 +1665,7 @@ function ProductsLibraryContent() {
                         <th style={{ ...mkHead(FROZEN_UPC_LEFT, FROZEN_UPC_W, true), padding: "8px 12px", fontWeight: 500, color: "rgba(255,255,255,0.8)", textAlign: "left" }}>UPC</th>
                         <RetailerHeaders retailers={allDcCodes.map((dc) => ({
                           id: `${dc.distributor}-${dc.code}`,
-                          name: `${dc.code} — ${dc.name}`,
+                          name: dcLabel(dc),
                           color: dc.distributor === "KeHE" ? "rgba(134,239,172,0.85)" : "rgba(147,197,253,0.85)",
                                                 }))} />
                       </tr>
