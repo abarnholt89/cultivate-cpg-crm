@@ -24,6 +24,7 @@ export type AddPromotionInitial = {
   cultivate_rep: string;
   discount_percent: string;
   discount_amount: string;
+  promo_text_raw: string;
   notes: string;
 };
 
@@ -37,6 +38,7 @@ type Fields = {
   end_date: string;
   discount_percent: string;
   discount_amount: string;
+  promo_text_raw: string;
   notes: string;
 };
 
@@ -75,6 +77,7 @@ const COLUMNS: { key: string; label: string; width: number; required?: boolean }
   { key: "end", label: "End Date", width: 132 },
   { key: "pct", label: "Disc %", width: 72 },
   { key: "amt", label: "Disc $", width: 72 },
+  { key: "text", label: "Promo Text", width: 220 },
   { key: "notes", label: "Notes", width: 200 },
 ];
 
@@ -117,6 +120,7 @@ function blankFields(defaultYear: string): Fields {
     end_date: "",
     discount_percent: "",
     discount_amount: "",
+    promo_text_raw: "",
     notes: "",
   };
 }
@@ -292,6 +296,7 @@ export default function AddPromotionSheet({
       cultivate_rep: initial.cultivate_rep,
       discount_percent: initial.discount_percent,
       discount_amount: initial.discount_amount,
+      promo_text_raw: initial.promo_text_raw,
       notes: initial.notes,
     } : blankFields(defaultYear));
     setRetailerIds(new Set());
@@ -423,6 +428,7 @@ export default function AddPromotionSheet({
           end_date: fields.end_date || `${year}-${mm}-${String(lastDay).padStart(2, "0")}`,
           discount_percent: fields.discount_percent ? parseFloat(fields.discount_percent) : null,
           discount_amount: fields.discount_amount ? parseFloat(fields.discount_amount) : null,
+          promo_text_raw: fields.promo_text_raw.trim() || null,
           notes: fields.notes.trim() || null,
         });
       }
@@ -465,6 +471,7 @@ export default function AddPromotionSheet({
       ["End Date", fields.end_date ? fields.end_date : <span className="text-muted-foreground">Last day of the month</span>],
       ["Discount %", show(fields.discount_percent && `${fields.discount_percent}%`)],
       ["Discount $", show(fields.discount_amount && `$${fields.discount_amount}`)],
+      ["Promo Text", show(fields.promo_text_raw)],
       ["Notes", show(fields.notes)],
     ];
     return (
@@ -600,6 +607,8 @@ export default function AddPromotionSheet({
                 {cell("amt",
                   <input type="number" step="0.01" className={input} placeholder="1.50" value={fields.discount_amount}
                     onChange={(e) => setField("discount_amount", e.target.value)} />)}
+                {cell("text",
+                  <input className={input} value={fields.promo_text_raw} onChange={(e) => setField("promo_text_raw", e.target.value)} />)}
                 {cell("notes",
                   <input className={input} value={fields.notes} onChange={(e) => setField("notes", e.target.value)} />)}
               </tr>
