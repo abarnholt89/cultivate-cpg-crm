@@ -216,13 +216,15 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     <div className="h-screen flex flex-col bg-background text-foreground">
       <div className="flex-shrink-0 border-b" style={{ background: "#123b52", borderColor: "rgba(255,255,255,0.08)" }}>
         <div className="flex items-center gap-4 px-6 py-4">
-          <img
-            src="/cultivate-square-logo.png"
-            alt="The Hub"
-            width={26}
-            height={26}
-            className="h-[26px] w-[26px] object-contain"
-          />
+          <Link href="/brands" title="Brands" aria-label="Go to Brands" className="shrink-0 rounded transition-opacity hover:opacity-80">
+            <img
+              src="/cultivate-square-logo.png"
+              alt="The Hub"
+              width={26}
+              height={26}
+              className="h-[26px] w-[26px] object-contain"
+            />
+          </Link>
 
           <Link href={brandsHref} className={linkClass("/brands")}>
             <span className="relative inline-block pb-1">
