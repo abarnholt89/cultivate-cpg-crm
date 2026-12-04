@@ -2,8 +2,8 @@
 
 import React, { useEffect, useMemo, useRef, useState, Suspense } from "react";
 import { supabase } from "@/lib/supabaseClient";
-import { Combobox } from "@/components/ui/combobox";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import BulkAddSheet from "@/components/promotions/BulkAddSheet";
+import AddPromotionSheet, { type AddPromotionInitial } from "@/components/promotions/AddPromotionSheet";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import * as XLSX from "xlsx";
@@ -83,24 +83,6 @@ type RetailerGroup = {
 };
 
 type BrandOption = { id: string; name: string };
-type RetailerOption = { id: string; name: string; banner: string | null; distributor: string | null };
-// `key` uniquely identifies a row; several SKUs can share a UPC.
-type SkuOption = { key: string; upc: string; sku_description: string };
-
-type BulkForm = {
-  promo_type: string;
-  promo_status: string;
-  promo_scope: "retailer" | "distributor";
-  start_date: string;
-  end_date: string;
-  discount_percent: string;
-  discount_amount: string;
-  promo_name: string;
-  notes: string;
-  cultivate_rep: string;
-  promo_month: string;
-  promo_year: string;
-};
 
 // Bulk edit at the promotion-group level. Fields here are the union of the
 // group's shared key columns (promo_name, promo_type, start/end date) plus
@@ -145,10 +127,6 @@ const STATUS_OPTIONS = [
   { value: "live", label: "Live" },
   { value: "completed", label: "Completed" },
 ];
-const SCOPE_OPTIONS = [
-  { value: "retailer", label: "Retailer" },
-  { value: "distributor", label: "Distributor" },
-];
 // Two years back through two years ahead of the current year (2024–2028 in 2026).
 const CURRENT_YEAR = new Date().getFullYear();
 const DEFAULT_PROMO_YEAR = "2027";
@@ -156,34 +134,6 @@ const YEAR_OPTIONS = [
   { value: "", label: "— Year —" },
   ...[-2, -1, 0, 1, 2].map((d) => ({ value: String(CURRENT_YEAR + d), label: String(CURRENT_YEAR + d) })),
 ];
-
-// Column headers for the sheet-style Bulk Promo Builder details table (step 4).
-// Widths are percentages of the full table width (they add up to 100).
-const SHEET_HEADERS: { label: string; width: string; required?: boolean }[] = [
-  { label: "Promo Type", width: "11%", required: true },
-  { label: "Promo Name", width: "16%" },
-  { label: "Status", width: "11%" },
-  { label: "Scope", width: "11%" },
-  { label: "Rep", width: "18%" },
-  { label: "Promo Year", width: "11%", required: true },
-  { label: "Discount %", width: "11%" },
-  { label: "Discount $", width: "11%" },
-];
-
-const EMPTY_BULK_FORM: BulkForm = {
-  promo_type: "TPR",
-  promo_status: "", // no default: the user picks a status in step 4
-  promo_scope: "retailer",
-  start_date: "",
-  end_date: "",
-  discount_percent: "",
-  discount_amount: "",
-  promo_name: "",
-  notes: "",
-  cultivate_rep: "",
-  promo_month: "",
-  promo_year: DEFAULT_PROMO_YEAR, // new promos default to 2027 (planning year)
-};
 
 const PROMO_TYPE_OPTIONS = ["EDLP","EDLC","Ad","Display","Demo","TPR","Digital","Other"] as const;
 const PROMO_NAME_OPTIONS = ["TPR","MCB","OI","Demos","Slotting","OI + MCB","BOGO","Scan","AD","EDLP","EDLC"] as const;
@@ -512,26 +462,10 @@ function PromotionsInner() {
   // Bulk builder (Feature 2)
   const [allBrands, setAllBrands] = useState<BrandOption[]>([]);
   const [repProfiles, setRepProfiles] = useState<{ id: string; full_name: string }[]>([]);
-  const [bulkOpen, setBulkOpen] = useState(false);
-  // Single SKU mode: same builder, but step 3 picks exactly one SKU.
-  const [bulkSingle, setBulkSingle] = useState(false);
-  const [bulkStep, setBulkStep] = useState<1 | 2 | 3 | 4>(1);
-  const [bulkBrandId, setBulkBrandId] = useState("");
-  const [bulkBrandName, setBulkBrandName] = useState("");
-  const [bulkBrandUpcs, setBulkBrandUpcs] = useState<string[]>([]);
-  const [bulkRetailerId, setBulkRetailerId] = useState("");
-  const [bulkRetailerName, setBulkRetailerName] = useState("");
-  const [bulkRetailerBanner, setBulkRetailerBanner] = useState<string | null>(null);
-  const [bulkRetailerDistributor, setBulkRetailerDistributor] = useState<string | null>(null);
-  const [bulkAvailableRetailers, setBulkAvailableRetailers] = useState<RetailerOption[]>([]);
-  const [bulkSkus, setBulkSkus] = useState<SkuOption[]>([]);
-  const [bulkSelected, setBulkSelected] = useState<Set<string>>(new Set());
-  const [bulkForm, setBulkForm] = useState<BulkForm>(EMPTY_BULK_FORM);
-  const [bulkSelectedMonths, setBulkSelectedMonths] = useState<Set<number>>(new Set());
-  const [bulkSaving, setBulkSaving] = useState(false);
-  const [bulkError, setBulkError] = useState("");
-  const [bulkLoadingStep, setBulkLoadingStep] = useState(false);
-  const [bulkConfirmOpen, setBulkConfirmOpen] = useState(false);
+  // "+ Add Promotion" pop-up; addInitial pre-fills it when copying a promotion.
+  const [addOpen, setAddOpen] = useState(false);
+  const [addInitial, setAddInitial] = useState<AddPromotionInitial | null>(null);
+  const [bulkAddOpen, setBulkAddOpen] = useState(false);
   const [bulkToast, setBulkToast] = useState<{ title: string; detail: string } | null>(null);
   const bulkToastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -791,151 +725,32 @@ function PromotionsInner() {
   }, [promotionsActive, calYear, showOis, role, hideEdlp, brandFilter, statusFilter, repFilter]);
 
   // allBrands is already limited to non-archived brands.
-  // Typeable dropdown options for the step 4 details table. Same values as the old <select>s.
+  // Typeable dropdown options for the Add Promotion and Bulk Add sheets.
   const promoTypeOptions = useMemo(() => PROMO_TYPE_OPTIONS.map((v) => ({ value: v, label: v })), []);
   const promoNameOptions = useMemo(() => [{ value: "", label: "—" }, ...PROMO_NAME_OPTIONS.map((v) => ({ value: v, label: v }))], []);
   const repOptions = useMemo(() => [{ value: "", label: "— Select rep —" }, ...repProfiles.map((r) => ({ value: r.full_name, label: r.full_name }))], [repProfiles]);
   const brandOptions = useMemo(() => allBrands.map((b) => ({ value: b.id, label: b.name })), [allBrands]);
-  // Show the banner, with the retailer name in parentheses when they differ,
-  // so searching by either one works.
-  const retailerOptions = useMemo(() => bulkAvailableRetailers.map((r) => {
-    const banner = r.banner?.trim();
-    const showBanner = !!banner && banner.toLowerCase() !== r.name.trim().toLowerCase();
-    return { value: r.id, label: showBanner ? `${banner} (${r.name})` : r.name };
-  }), [bulkAvailableRetailers]);
-
-  // ── Bulk builder handlers (Feature 2) ──────────────────────────────────────
-
-  async function handleBulkBrandSelect(brandId: string) {
-    const brand = allBrands.find((b) => b.id === brandId);
-    if (!brand) return;
-    setBulkBrandId(brandId);
-    setBulkBrandName(brand.name);
-    setBulkLoadingStep(true);
-
-    // All retailers — rep picks freely
-    const { data: retailerRows } = await supabase
-      .from("retailers")
-      .select("id,name,banner,distributor")
-      .order("name");
-    setBulkAvailableRetailers((retailerRows as RetailerOption[]) ?? []);
-
-    setBulkLoadingStep(false);
-    setBulkStep(2);
-  }
-
-  async function handleBulkRetailerSelect(retailer: RetailerOption) {
-    setBulkRetailerId(retailer.id);
-    setBulkRetailerName(retailer.name);
-    setBulkRetailerBanner(retailer.banner);
-    setBulkRetailerDistributor(retailer.distributor);
-    setBulkLoadingStep(true);
-
-    // All SKUs for this brand — no authorization or status restriction
-    const { data: bpData } = await supabase
-      .from("brand_products")
-      .select("id,retail_upc,description")
-      .eq("brand_id", bulkBrandId)
-      .neq("status", "archived")
-      .order("description");
-
-    const skus: SkuOption[] = ((bpData ?? []) as { id: string; retail_upc: string | null; description: string }[])
-      .filter((p) => p.retail_upc)
-      .map((p) => ({ key: String(p.id), upc: p.retail_upc!, sku_description: p.description }));
-
-    setBulkSkus(skus);
-    setBulkSelected(bulkSingle ? new Set() : new Set(skus.map((s) => s.key)));
-
-    setBulkLoadingStep(false);
-    setBulkStep(3);
-  }
-
-  // "Yes, Save" in the confirm dialog: run the existing save. On success close the
-  // dialog and show a toast; on failure keep it open (bulkError shows inside it).
-  async function confirmBulkSave() {
-    const brand = bulkBrandName || "(empty)";
-    const retailer = bulkRetailerBanner || bulkRetailerName || "(empty)";
-    const skuCount = bulkSelected.size;
-    const months = Array.from(bulkSelectedMonths).sort((a, b) => a - b).map(monthLabel).join(", ");
-    const year = bulkForm.promo_year;
-    const ok = await saveBulkPromos();
-    if (!ok) return;
-    setBulkConfirmOpen(false);
-    setBulkToast({
-      title: "Promo saved successfully",
-      detail: `${brand} → ${retailer} · ${skuCount} SKU${skuCount !== 1 ? "s" : ""} · ${months} ${year}`,
-    });
+  // Reload promotions and show the saved toast (used by both add pop-ups).
+  async function afterPromosAdded(title: string, detail: string) {
+    const reloadRaw = await fetchAllRows<any>(supabase.from("promotions_stage").select("*").order("promo_year", { ascending: false }).order("promo_month", { ascending: true }).order("id", { ascending: true }));
+    setPromotions(reloadRaw.map(normalizeStageRow).map(applyDisplayStatus));
+    setBulkToast({ title, detail });
     if (bulkToastTimer.current) clearTimeout(bulkToastTimer.current);
     bulkToastTimer.current = setTimeout(() => setBulkToast(null), 5000);
   }
 
-  // Returns true when the rows were saved, false on a validation or save error.
-  async function saveBulkPromos(): Promise<boolean> {
-    if (bulkSelected.size === 0) { setBulkError("Select at least one SKU."); return false; }
-    if (!bulkForm.promo_type) { setBulkError("Promo type is required."); return false; }
-    if (bulkSelectedMonths.size === 0) { setBulkError("Select at least one month."); return false; }
-    if (!bulkForm.promo_year) { setBulkError("Promo year is required."); return false; }
-    if (!bulkForm.promo_status) { setBulkError("Select a status."); return false; }
-    // Brand must resolve to an active brand by id (Duplicate flows copy the id
-    // from an old row, which may be blank or point at an archived brand).
-    const bulkBrand = allBrands.find((b) => b.id === bulkBrandId);
-    if (!bulkBrand) { setBulkError("This brand is archived or missing. Pick a brand first."); return false; }
-    const hasSpecificDates = !!(bulkForm.start_date || bulkForm.end_date);
-    if (hasSpecificDates && bulkSelectedMonths.size > 1) {
-      setBulkError("Specific dates apply to a single month — select only one month, or clear Start/End dates for multi-month.");
-      return false;
-    }
-    setBulkSaving(true);
-    setBulkError("");
-
-    const yearNum = parseInt(bulkForm.promo_year, 10);
-    const selectedSkus = bulkSkus.filter((s) => bulkSelected.has(s.key));
-
-    const insertRows: object[] = [];
-    for (const month of Array.from(bulkSelectedMonths).sort((a, b) => a - b)) {
-      const mm = String(month).padStart(2, "0");
-      // Use rep-entered dates if provided; otherwise auto-compute first→last of month.
-      const startDate = bulkForm.start_date || `${yearNum}-${mm}-01`;
-      const lastDay = new Date(yearNum, month, 0).getDate();
-      const endDate = bulkForm.end_date || `${yearNum}-${mm}-${String(lastDay).padStart(2, "0")}`;
-      for (const sku of selectedSkus) {
-        insertRows.push({
-          brand_id: bulkBrand.id,
-          brand_name: bulkBrand.name,
-          retailer_name: bulkRetailerName,
-          distributor: bulkRetailerDistributor,
-          cultivate_rep: bulkForm.cultivate_rep || null,
-          sku_description: sku.sku_description,
-          unit_upc: sku.upc,
-          promo_year: yearNum,
-          promo_month: month,
-          promo_name: bulkForm.promo_name.trim() || null,
-          promo_type: bulkForm.promo_type.trim(),
-          promo_status: bulkForm.promo_status,
-          start_date: startDate,
-          end_date: endDate,
-          discount_percent: bulkForm.discount_percent ? parseFloat(bulkForm.discount_percent) : null,
-          discount_amount: bulkForm.discount_amount ? parseFloat(bulkForm.discount_amount) : null,
-          notes: bulkForm.notes.trim() || null,
-        });
-      }
-    }
-
-    const { error } = await supabase.from("promotions_stage").insert(insertRows);
-    if (error) { setBulkError(error.message); setBulkSaving(false); return false; }
-
-    // Reload promotions and close builder
-    const reloadRaw = await fetchAllRows<any>(supabase.from("promotions_stage").select("*").order("promo_year", { ascending: false }).order("promo_month", { ascending: true }).order("id", { ascending: true }));
-    setPromotions(reloadRaw.map(normalizeStageRow).map(applyDisplayStatus));
-    setBulkOpen(false);
-    setBulkStep(1);
-    setBulkBrandId(""); setBulkBrandName(""); setBulkBrandUpcs([]);
-    setBulkRetailerId(""); setBulkRetailerName(""); setBulkRetailerBanner(null); setBulkRetailerDistributor(null);
-    setBulkAvailableRetailers([]); setBulkSkus([]); setBulkSelected(new Set());
-    setBulkForm(EMPTY_BULK_FORM); setBulkSelectedMonths(new Set());
-    setBulkSaving(false);
-    return true;
+  function openAddPromotion(initial: AddPromotionInitial | null) {
+    setAddInitial(initial);
+    setAddOpen(true);
   }
+
+  // /promotions?add=single (the old "Single SKU" page redirects here) opens Add Promotion once.
+  const openedFromParam = useRef(false);
+  useEffect(() => {
+    if (openedFromParam.current || addParam !== "single" || (role !== "admin" && role !== "rep")) return;
+    openedFromParam.current = true;
+    openAddPromotion(null);
+  }, [addParam, role]);
 
   // ── Inline edit / delete ────────────────────────────────────────────────────
 
@@ -1131,24 +946,24 @@ function PromotionsInner() {
     setGroupEditError("");
   }
 
-  function openDuplicateGroup(pg: RetailerPromoGroup, brandGroup: RetailerBrandGroup, group: RetailerGroup) {
+  // Copy: open Add Promotion pre-filled with this promotion; the user picks new month(s).
+  function openDuplicateGroup(pg: RetailerPromoGroup, _brandGroup: RetailerBrandGroup, group: RetailerGroup) {
     const firstRow = pg.rows[0];
     if (!firstRow) return;
-    const seenUpcs = new Set<string>();
-    const skus: SkuOption[] = pg.rows
-      .filter((r) => r.unit_upc && !seenUpcs.has(r.unit_upc!) && !!seenUpcs.add(r.unit_upc!))
-      .map((r) => ({ key: r.unit_upc!, upc: r.unit_upc!, sku_description: r.sku_description || "" }));
-    setBulkBrandId(firstRow.brand_id ?? "");
-    setBulkBrandName(brandGroup.brand_name);
-    setBulkRetailerId(firstRow.retailer_id ?? "");
-    setBulkRetailerName(group.retailer_name);
-    setBulkRetailerBanner(group.retailer_banner);
-    setBulkRetailerDistributor(firstRow.distributor);
-    setBulkSkus(skus);
-    setBulkSelected(new Set(skus.map((s) => s.key)));
-    setBulkSelectedMonths(new Set());
-    setBulkForm({
-      ...EMPTY_BULK_FORM,
+    const seen = new Set<string>();
+    const skus: { upc: string; description: string }[] = [];
+    for (const r of pg.rows) {
+      if (!r.unit_upc) continue;
+      const key = `${r.unit_upc}|${r.sku_description || ""}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      skus.push({ upc: r.unit_upc, description: r.sku_description || "" });
+    }
+    openAddPromotion({
+      brand_id: firstRow.brand_id ?? "",
+      retailer_id: firstRow.retailer_id ?? null,
+      retailer_name: group.retailer_name,
+      skus,
       promo_type: pg.promo_type || "TPR",
       promo_name: pg.promo_name || "",
       promo_status: pg.promo_status || "planned",
@@ -1157,26 +972,14 @@ function PromotionsInner() {
       discount_amount: firstRow.discount_amount != null ? String(firstRow.discount_amount) : "",
       notes: firstRow.notes || "",
     });
-    setBulkSingle(false);
-    setBulkOpen(true);
-    setBulkStep(4);
   }
 
   function openDuplicateItem(item: PromotionRow) {
-    const skus: SkuOption[] = item.unit_upc
-      ? [{ key: item.unit_upc, upc: item.unit_upc, sku_description: item.sku_description || "" }]
-      : [];
-    setBulkBrandId(item.brand_id ?? "");
-    setBulkBrandName(item.brand_name || "");
-    setBulkRetailerId(item.retailer_id ?? "");
-    setBulkRetailerName(item.retailer_name || "");
-    setBulkRetailerBanner(item.retailer_banner ?? null);
-    setBulkRetailerDistributor(item.distributor);
-    setBulkSkus(skus);
-    setBulkSelected(new Set(skus.map((s) => s.key)));
-    setBulkSelectedMonths(new Set());
-    setBulkForm({
-      ...EMPTY_BULK_FORM,
+    openAddPromotion({
+      brand_id: item.brand_id ?? "",
+      retailer_id: item.retailer_id ?? null,
+      retailer_name: item.retailer_name || "",
+      skus: item.unit_upc ? [{ upc: item.unit_upc, description: item.sku_description || "" }] : [],
       promo_type: item.promo_type || "TPR",
       promo_name: item.promo_name || "",
       promo_status: item.promo_status || "planned",
@@ -1185,9 +988,6 @@ function PromotionsInner() {
       discount_amount: item.discount_amount != null ? String(item.discount_amount) : "",
       notes: item.notes || "",
     });
-    setBulkSingle(false);
-    setBulkOpen(true);
-    setBulkStep(4);
   }
 
   async function handleSaveGroupEdit() {
@@ -1592,357 +1392,6 @@ function PromotionsInner() {
     );
   }
 
-  // ── Render: bulk builder (Feature 2) ───────────────────────────────────────
-
-  const inputCls = "border rounded-lg px-3 py-2 text-sm w-full focus:outline-none focus:ring-2";
-  const inputStyle = { borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" };
-  // Google Sheets-style cell styling for the step 4 details table.
-  const sheetGrid = "var(--border)";
-  const sheetTd = "border p-0 h-7 focus-within:outline focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-[#1a73e8]";
-  const sheetInput = "w-full h-7 px-2 bg-transparent text-foreground outline-none border-0 rounded-none";
-  // Overrides the Input defaults so the combobox looks like a plain sheet cell.
-  const sheetCombo = "h-7 px-2 pr-6 rounded-none border-0 shadow-none bg-transparent dark:bg-transparent bg-no-repeat text-[13px] md:text-[13px] focus-visible:ring-0 focus-visible:border-0";
-  const sheetArrow: React.CSSProperties = {
-    backgroundImage: "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='5' viewBox='0 0 8 5'%3E%3Cpath d='M0 0l4 5 4-5z' fill='%235f6368'/%3E%3C/svg%3E\")",
-    backgroundPosition: "right 8px center",
-    backgroundSize: "8px 5px",
-  };
-
-  function renderBulkConfirmDialog() {
-    const empty = <span className="text-muted-foreground italic">(empty)</span>;
-    const show = (v: string | null | undefined) => (v && v.trim() ? v : empty);
-    const labelFor = (opts: { value: string; label: string }[], v: string) => opts.find((o) => o.value === v)?.label ?? v;
-    const selectedSkus = bulkSkus.filter((s) => bulkSelected.has(s.key));
-    const months = Array.from(bulkSelectedMonths).sort((a, b) => a - b).map(monthLabel).join(", ");
-    const rows: [string, React.ReactNode][] = [
-      ["Brand", show(bulkBrandName)],
-      ["Retailer", show(bulkRetailerBanner || bulkRetailerName)],
-      ["Promo Type", show(bulkForm.promo_type)],
-      ["Promo Name", show(bulkForm.promo_name)],
-      ["Status", show(labelFor(STATUS_OPTIONS, bulkForm.promo_status))],
-      ["Scope", show(labelFor(SCOPE_OPTIONS, bulkForm.promo_scope))],
-      ["Rep", show(bulkForm.cultivate_rep)],
-      ["Promo Year", show(bulkForm.promo_year)],
-      ["Discount %", show(bulkForm.discount_percent && `${bulkForm.discount_percent}%`)],
-      ["Discount $", show(bulkForm.discount_amount && `$${bulkForm.discount_amount}`)],
-      ["Promo Month(s)", show(months)],
-      ["Start Date", show(bulkForm.start_date)],
-      ["End Date", show(bulkForm.end_date)],
-      ["Notes", show(bulkForm.notes)],
-    ];
-    return (
-      <Dialog open={bulkConfirmOpen} onOpenChange={(open) => { if (!bulkSaving) setBulkConfirmOpen(open); }}>
-        <DialogContent className="sm:max-w-xl max-h-[85vh] overflow-y-auto" showCloseButton={!bulkSaving}>
-          <DialogHeader>
-            <DialogTitle>Are you sure you want to save this promo?</DialogTitle>
-            <DialogDescription>Review everything below before saving.</DialogDescription>
-          </DialogHeader>
-
-          <dl className="grid grid-cols-[8rem_1fr] gap-x-4 gap-y-1.5 text-sm">
-            {rows.map(([label, value]) => (
-              <React.Fragment key={label}>
-                <dt className="text-muted-foreground">{label}</dt>
-                <dd className="text-foreground break-words whitespace-pre-wrap">{value}</dd>
-              </React.Fragment>
-            ))}
-          </dl>
-
-          <div className="text-sm">
-            <div className="text-muted-foreground mb-1">SKUs ({selectedSkus.length})</div>
-            {selectedSkus.length === 0 ? empty : (
-              <ul className="max-h-40 overflow-y-auto rounded border divide-y" style={{ borderColor: "var(--border)" }}>
-                {selectedSkus.map((sku) => (
-                  <li key={sku.key} className="flex justify-between gap-3 px-2 py-1">
-                    <span className="text-foreground truncate">{sku.sku_description || "(empty)"}</span>
-                    {sku.upc && <span className="text-muted-foreground font-mono text-xs shrink-0">{sku.upc}</span>}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-
-          {bulkError && <p className="text-sm text-red-600">{bulkError}</p>}
-
-          <DialogFooter>
-            <button onClick={() => setBulkConfirmOpen(false)} disabled={bulkSaving} className="px-4 py-2 rounded-lg text-sm border disabled:opacity-50" style={{ borderColor: "var(--border)", color: "var(--foreground)" }}>
-              Cancel
-            </button>
-            <button onClick={confirmBulkSave} disabled={bulkSaving} className="px-4 py-2 rounded-lg text-sm font-medium disabled:opacity-50" style={{ background: "var(--foreground)", color: "var(--background)" }}>
-              {bulkSaving ? "Saving..." : "Yes, Save"}
-            </button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    );
-  }
-
-  // /promotions?add=single (the old "Single SKU" page redirects here) opens single mode once.
-  const openedFromParam = useRef(false);
-  useEffect(() => {
-    if (openedFromParam.current || addParam !== "single" || (role !== "admin" && role !== "rep")) return;
-    openedFromParam.current = true;
-    resetBulkBuilder();
-    setBulkSingle(true);
-    setBulkOpen(true);
-  }, [addParam, role]);
-
-  function resetBulkBuilder() {
-    setBulkStep(1);
-    setBulkBrandId(""); setBulkBrandName(""); setBulkBrandUpcs([]);
-    setBulkRetailerId(""); setBulkRetailerName(""); setBulkRetailerBanner(null); setBulkRetailerDistributor(null);
-    setBulkAvailableRetailers([]); setBulkSkus([]); setBulkSelected(new Set());
-    setBulkForm(EMPTY_BULK_FORM); setBulkSelectedMonths(new Set());
-    setBulkError("");
-  }
-
-  function openBulkBuilder(single: boolean) {
-    if (bulkOpen && bulkSingle === single) { setBulkOpen(false); return; }
-    resetBulkBuilder();
-    setBulkSingle(single);
-    setBulkOpen(true);
-  }
-
-  function renderBulkBuilder() {
-    if (!bulkOpen) return null;
-    return (
-      <div className="rounded-xl border border-border bg-card p-5 space-y-4">
-        <div className="flex items-center justify-between">
-          <h2 className="text-base font-semibold text-foreground">{bulkSingle ? "Single SKU Promotion" : "Bulk Promo Builder"}</h2>
-          <button onClick={() => { setBulkOpen(false); setBulkStep(1); setBulkBrandId(""); setBulkRetailerId(""); setBulkSelectedMonths(new Set()); }} className="text-sm text-muted-foreground hover:text-foreground">✕ Cancel</button>
-        </div>
-
-        {/* Step indicator */}
-        <div className="flex gap-2 text-xs">
-          {(["1. Brand", "2. Retailer", "3. SKUs", "4. Details"] as const).map((label, i) => (
-            <span key={label} className={`px-2 py-1 rounded ${bulkStep === i + 1 ? "font-semibold text-white" : "text-muted-foreground"}`} style={bulkStep === i + 1 ? { background: "var(--foreground)" } : {}}>
-              {label}
-            </span>
-          ))}
-        </div>
-
-        {bulkLoadingStep && <p className="text-sm text-muted-foreground">Loading…</p>}
-
-        {/* Step 1: Select brand */}
-        {bulkStep === 1 && !bulkLoadingStep && (
-          <div className="space-y-2">
-            <label className="block text-xs text-muted-foreground mb-1">Select a brand</label>
-            <Combobox
-              className="max-w-md"
-              options={brandOptions}
-              value={bulkBrandId}
-              onSelect={handleBulkBrandSelect}
-              placeholder="Search brands..."
-              emptyText="No brands match."
-            />
-          </div>
-        )}
-
-        {/* Step 2: Select retailer */}
-        {bulkStep === 2 && !bulkLoadingStep && (
-          <div className="space-y-2">
-            <div className="text-sm font-medium text-foreground">{bulkBrandName}</div>
-            <label className="block text-xs text-muted-foreground mb-1">Select a retailer</label>
-            {bulkAvailableRetailers.length === 0 ? (
-              <p className="text-sm text-muted-foreground">No authorized retailers found for this brand.</p>
-            ) : (
-              <Combobox
-                className="max-w-md"
-                options={retailerOptions}
-                value={bulkRetailerId}
-                onSelect={(id) => {
-                  const r = bulkAvailableRetailers.find((x) => x.id === id);
-                  if (r) handleBulkRetailerSelect(r);
-                }}
-                placeholder="Search retailers..."
-                emptyText="No retailers match."
-              />
-            )}
-            <button onClick={() => setBulkStep(1)} className="text-xs text-muted-foreground hover:text-foreground mt-2">← Back</button>
-          </div>
-        )}
-
-        {/* Step 3: SKU checklist */}
-        {bulkStep === 3 && !bulkLoadingStep && (
-          <div className="space-y-3">
-            <div className="text-sm font-medium text-foreground">{bulkBrandName} → {bulkRetailerBanner || bulkRetailerName}</div>
-            <div className="flex items-center gap-3">
-              {bulkSingle ? (
-                <label className="text-xs text-muted-foreground">Pick one SKU ({bulkSkus.length} available)</label>
-              ) : (
-                <>
-                  <label className="text-xs text-muted-foreground">Authorized SKUs ({bulkSelected.size} of {bulkSkus.length} selected)</label>
-                  <button onClick={() => setBulkSelected(new Set(bulkSkus.map((s) => s.key)))} className="text-xs underline text-muted-foreground hover:text-foreground">All</button>
-                  <button onClick={() => setBulkSelected(new Set())} className="text-xs underline text-muted-foreground hover:text-foreground">None</button>
-                </>
-              )}
-            </div>
-            {bulkSkus.length === 0 ? (
-              <p className="text-sm text-muted-foreground">No SKUs found for this brand.</p>
-            ) : (
-              <div className="max-h-64 overflow-y-auto border border-border rounded-lg divide-y divide-border">
-                {bulkSkus.map((sku) => (
-                  <label key={sku.key} className="flex items-center gap-3 px-3 py-2 cursor-pointer hover:bg-secondary text-sm">
-                    {bulkSingle ? (
-                      <input type="radio" name="single-sku" checked={bulkSelected.has(sku.key)}
-                        onChange={() => setBulkSelected(new Set([sku.key]))} />
-                    ) : (
-                      <input type="checkbox" checked={bulkSelected.has(sku.key)} onChange={(e) => {
-                        const next = new Set(bulkSelected);
-                        e.target.checked ? next.add(sku.key) : next.delete(sku.key);
-                        setBulkSelected(next);
-                      }} />
-                    )}
-                    <div>
-                      <div className="text-foreground">{sku.sku_description}</div>
-                      <div className="text-xs text-muted-foreground font-mono">{sku.upc}</div>
-                    </div>
-                  </label>
-                ))}
-              </div>
-            )}
-            <div className="flex gap-2">
-              <button onClick={() => setBulkStep(2)} className="text-xs text-muted-foreground hover:text-foreground">← Back</button>
-              <button onClick={() => setBulkStep(4)} disabled={bulkSelected.size === 0} className="px-4 py-2 rounded-lg text-sm font-medium disabled:opacity-50" style={{ background: "var(--foreground)", color: "var(--background)" }}>
-                Next: Set Details →
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Step 4: Promo details */}
-        {bulkStep === 4 && !bulkLoadingStep && (
-          <div className="space-y-4">
-            <div className="text-sm font-medium text-foreground">{bulkBrandName} → {bulkRetailerBanner || bulkRetailerName} · {bulkSelected.size} SKU{bulkSelected.size !== 1 ? "s" : ""}</div>
-            {/* Sheet-style details row: one header row + one row of editable cells */}
-            <div className="border" style={{ borderColor: sheetGrid }}>
-              <table className="w-full table-fixed border-collapse text-[13px]">
-                <thead>
-                  <tr className="bg-muted">
-                    {SHEET_HEADERS.map((h) => (
-                      <th key={h.label} className="border px-2 h-7 text-left font-semibold text-foreground truncate" style={{ borderColor: sheetGrid, width: h.width }}>
-                        {h.label}{h.required && <span className="text-red-600"> *</span>}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr>
-                    <td className={sheetTd} style={{ borderColor: sheetGrid }}>
-                      <Combobox options={promoTypeOptions} value={bulkForm.promo_type} onSelect={(v) => setBulkForm((f) => ({ ...f, promo_type: v }))} placeholder="Type to search…" emptyText="No matches." inputClassName={sheetCombo} inputStyle={sheetArrow} />
-                    </td>
-                    <td className={sheetTd} style={{ borderColor: sheetGrid }}>
-                      <Combobox options={promoNameOptions} value={bulkForm.promo_name} onSelect={(v) => setBulkForm((f) => ({ ...f, promo_name: v }))} placeholder="Type to search…" emptyText="No matches." inputClassName={sheetCombo} inputStyle={sheetArrow} />
-                    </td>
-                    <td className={sheetTd} style={{ borderColor: sheetGrid }}>
-                      <Combobox options={STATUS_OPTIONS} value={bulkForm.promo_status} onSelect={(v) => setBulkForm((f) => ({ ...f, promo_status: v }))} placeholder="-- Select status --" emptyText="No matches." inputClassName={sheetCombo} inputStyle={sheetArrow} />
-                    </td>
-                    <td className={sheetTd} style={{ borderColor: sheetGrid }}>
-                      <Combobox options={SCOPE_OPTIONS} value={bulkForm.promo_scope} onSelect={(v) => setBulkForm((f) => ({ ...f, promo_scope: v as "retailer" | "distributor" }))} placeholder="Type to search…" emptyText="No matches." inputClassName={sheetCombo} inputStyle={sheetArrow} />
-                    </td>
-                    <td className={sheetTd} style={{ borderColor: sheetGrid }}>
-                      <Combobox options={repOptions} value={bulkForm.cultivate_rep} onSelect={(v) => setBulkForm((f) => ({ ...f, cultivate_rep: v }))} placeholder="Type to search…" emptyText="No matches." inputClassName={sheetCombo} inputStyle={sheetArrow} />
-                    </td>
-                    <td className={sheetTd} style={{ borderColor: sheetGrid }}>
-                      <Combobox options={YEAR_OPTIONS} value={bulkForm.promo_year} onSelect={(v) => setBulkForm((f) => ({ ...f, promo_year: v }))} placeholder="Type to search…" emptyText="No matches." inputClassName={sheetCombo} inputStyle={sheetArrow} />
-                    </td>
-                    <td className={sheetTd} style={{ borderColor: sheetGrid }}>
-                      <input type="number" step="0.1" value={bulkForm.discount_percent} onChange={(e) => setBulkForm((f) => ({ ...f, discount_percent: e.target.value }))} placeholder="15" className={sheetInput} />
-                    </td>
-                    <td className={sheetTd} style={{ borderColor: sheetGrid }}>
-                      <input type="number" step="0.01" value={bulkForm.discount_amount} onChange={(e) => setBulkForm((f) => ({ ...f, discount_amount: e.target.value }))} placeholder="1.50" className={sheetInput} />
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-            {/* Bottom sheet: Promo Month(s) grid (Jan–Jun / Jul–Dec) | Start/End Date | Notes.
-                Multi-select months; when specific dates are entered, months switch to single-select. */}
-            <div className="border" style={{ borderColor: sheetGrid }}>
-              <table className="w-full table-fixed border-collapse text-[13px]">
-                <colgroup>
-                  {Array.from({ length: 6 }, (_, i) => <col key={i} style={{ width: "7%" }} />)}
-                  <col style={{ width: "14%" }} />
-                  <col style={{ width: "14%" }} />
-                  <col style={{ width: "30%" }} />
-                </colgroup>
-                <thead>
-                  <tr className="bg-muted">
-                    <th colSpan={6} className="border px-2 h-7 text-left font-semibold text-foreground truncate" style={{ borderColor: sheetGrid }}>
-                      Promo Month(s)<span className="text-red-600"> *</span>
-                      <span className="ml-2 font-normal text-xs text-muted-foreground">
-                        {(bulkForm.start_date || bulkForm.end_date) ? "one month only when dates are set" : "dates auto set to first–last of each month"}
-                      </span>
-                    </th>
-                    <th className="border px-2 h-7 text-left font-semibold text-foreground truncate" style={{ borderColor: sheetGrid }}>Start Date</th>
-                    <th className="border px-2 h-7 text-left font-semibold text-foreground truncate" style={{ borderColor: sheetGrid }}>End Date</th>
-                    <th className="border px-2 h-7 text-left font-semibold text-foreground truncate" style={{ borderColor: sheetGrid }}>Notes</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {[[1, 2, 3, 4, 5, 6], [7, 8, 9, 10, 11, 12]].map((row, rowIdx) => (
-                    <tr key={rowIdx}>
-                      {row.map((m) => {
-                        const selected = bulkSelectedMonths.has(m);
-                        const toggle = () => {
-                          if (bulkForm.start_date || bulkForm.end_date) {
-                            // Single-select mode when specific dates are entered
-                            setBulkSelectedMonths(selected ? new Set() : new Set([m]));
-                          } else {
-                            const next = new Set(bulkSelectedMonths);
-                            if (selected) next.delete(m); else next.add(m);
-                            setBulkSelectedMonths(next);
-                          }
-                        };
-                        return (
-                          <td
-                            key={m}
-                            role="checkbox"
-                            aria-checked={selected}
-                            tabIndex={0}
-                            onClick={toggle}
-                            onKeyDown={(e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); toggle(); } }}
-                            className={`${sheetTd} px-2 cursor-pointer select-none text-center outline-none focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#1a73e8] ${selected ? "font-medium text-[#1a73e8]" : "text-foreground hover:bg-muted"}`}
-                            style={{ borderColor: sheetGrid, background: selected ? "rgba(26, 115, 232, 0.15)" : undefined }}
-                          >
-                            {monthLabel(m)}
-                          </td>
-                        );
-                      })}
-                      {rowIdx === 0 && (
-                        <>
-                          <td rowSpan={2} className={`${sheetTd} align-top`} style={{ borderColor: sheetGrid }}>
-                            <input type="date" value={bulkForm.start_date} onChange={(e) => setBulkForm((f) => ({ ...f, start_date: e.target.value }))} className={sheetInput} />
-                          </td>
-                          <td rowSpan={2} className={`${sheetTd} align-top`} style={{ borderColor: sheetGrid }}>
-                            <input type="date" value={bulkForm.end_date} onChange={(e) => setBulkForm((f) => ({ ...f, end_date: e.target.value }))} className={sheetInput} />
-                          </td>
-                          <td rowSpan={2} className={`${sheetTd} align-top`} style={{ borderColor: sheetGrid }}>
-                            <textarea value={bulkForm.notes} onChange={(e) => setBulkForm((f) => ({ ...f, notes: e.target.value }))} rows={2} className="block w-full h-14 px-2 py-1 bg-transparent text-foreground outline-none border-0 rounded-none resize-none" />
-                          </td>
-                        </>
-                      )}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            {bulkError && <p className="text-sm text-red-600">{bulkError}</p>}
-            <div className="flex gap-3 items-center">
-              <button onClick={() => { setBulkError(""); setBulkConfirmOpen(true); }} disabled={bulkSaving} className="px-5 py-2 rounded-lg text-sm font-medium disabled:opacity-50" style={{ background: "var(--foreground)", color: "var(--background)" }}>
-                {bulkSaving ? "Saving…" : bulkSelectedMonths.size > 1
-                  ? `Save ${bulkSelected.size * bulkSelectedMonths.size} rows (${bulkSelectedMonths.size}mo × ${bulkSelected.size} SKU${bulkSelected.size !== 1 ? "s" : ""})`
-                  : `Save ${bulkSelected.size} Promo${bulkSelected.size !== 1 ? "s" : ""}`}
-              </button>
-              <button onClick={() => setBulkStep(3)} className="text-xs text-muted-foreground hover:text-foreground">← Back to SKUs</button>
-            </div>
-          </div>
-        )}
-
-        {renderBulkConfirmDialog()}
-      </div>
-    );
-  }
-
   // ── Render: matrix view ────────────────────────────────────────────────────
 
   function exportToExcel() {
@@ -2245,11 +1694,11 @@ function PromotionsInner() {
 
         {(role === "admin" || role === "rep") && (
           <>
-            <button onClick={() => openBulkBuilder(false)} className="px-4 py-2 rounded-lg text-sm font-medium" style={{ background: "var(--foreground)", color: "var(--background)" }}>
+            <button onClick={() => openAddPromotion(null)} className="px-4 py-2 rounded-lg text-sm font-medium" style={{ background: "var(--foreground)", color: "var(--background)" }}>
               + Add Promotion
             </button>
-            <button onClick={() => openBulkBuilder(true)} className="px-4 py-2 rounded-lg text-sm border border-border text-muted-foreground hover:text-foreground transition-colors">
-              Single SKU
+            <button onClick={() => setBulkAddOpen(true)} className="px-4 py-2 rounded-lg text-sm border border-border text-muted-foreground hover:text-foreground transition-colors">
+              Bulk Add
             </button>
             {role === "admin" && (
               <button
@@ -2457,7 +1906,31 @@ function PromotionsInner() {
       })()}
 
       {/* Bulk builder */}
-      {renderBulkBuilder()}
+      <AddPromotionSheet
+        open={addOpen}
+        onOpenChange={setAddOpen}
+        initial={addInitial}
+        brandOptions={brandOptions}
+        promoTypeOptions={promoTypeOptions}
+        promoNameOptions={promoNameOptions}
+        statusOptions={STATUS_OPTIONS}
+        repOptions={repOptions}
+        yearOptions={YEAR_OPTIONS}
+        defaultYear={DEFAULT_PROMO_YEAR}
+        onSaved={(count, summary) => afterPromosAdded(`${count} promotion${count !== 1 ? "s" : ""} saved`, summary)}
+      />
+      <BulkAddSheet
+        open={bulkAddOpen}
+        onOpenChange={setBulkAddOpen}
+        brandOptions={brandOptions}
+        promoTypeOptions={promoTypeOptions}
+        promoNameOptions={promoNameOptions}
+        statusOptions={STATUS_OPTIONS}
+        repOptions={repOptions}
+        yearOptions={YEAR_OPTIONS}
+        defaultYear={DEFAULT_PROMO_YEAR}
+        onSaved={(count) => afterPromosAdded("Promotions saved", `${count} promotion${count !== 1 ? "s" : ""} added`)}
+      />
       {bulkToast && (
         <div role="status" className="fixed bottom-5 right-5 z-50 max-w-sm rounded-lg px-4 py-3 text-sm shadow-lg"
           style={{ background: "var(--foreground)", color: "var(--background)" }}>

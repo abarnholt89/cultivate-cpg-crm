@@ -18,6 +18,9 @@ type ComboboxProps = {
   inputClassName?: string
   /** Style for the text box (e.g. a dropdown-arrow background). */
   inputStyle?: React.CSSProperties
+  /** Open the list in place under the box, pushing content below it down,
+   *  instead of floating over the page. Used inside the Bulk Add sheet. */
+  inline?: boolean
 }
 
 function Combobox({
@@ -29,6 +32,7 @@ function Combobox({
   className,
   inputClassName,
   inputStyle,
+  inline = false,
 }: ComboboxProps) {
   const selectedLabel = options.find((o) => o.value === value)?.label ?? ""
   const [query, setQuery] = React.useState(selectedLabel)
@@ -37,7 +41,7 @@ function Combobox({
   const rootRef = React.useRef<HTMLDivElement>(null)
   const listRef = React.useRef<HTMLUListElement>(null)
   const inputRef = React.useRef<HTMLInputElement>(null)
-  const [listPos, setListPos] = React.useState<{ top: number; left: number; width: number } | null>(null)
+  const [listPos, setListPos] = React.useState<React.CSSProperties | null>(null)
   const listId = React.useId()
 
   // Keep the box in sync when the selection changes from outside.
@@ -69,10 +73,37 @@ function Combobox({
   // Position the list with `fixed` under the box, so it isn't clipped when the
   // combobox sits inside a scrolling container (like the sheet-style table).
   React.useLayoutEffect(() => {
-    if (!open) return
+    if (!open || inline) return
     function place() {
-      const r = inputRef.current?.getBoundingClientRect()
-      if (r) setListPos({ top: r.bottom + 4, left: r.left, width: Math.max(r.width, 180) })
+      const input = inputRef.current
+      const r = input?.getBoundingClientRect()
+      if (!input || !r) return
+      // Inside a transformed parent (e.g. a centered dialog) `fixed` is measured
+      // from that parent, not the window, so subtract its offset.
+      let originTop = 0
+      let originLeft = 0
+      for (let el = input.parentElement; el; el = el.parentElement) {
+        const cs = getComputedStyle(el)
+        if (cs.transform !== "none" || cs.filter !== "none" || cs.perspective !== "none" || /paint|layout|strict|content/.test(cs.contain)) {
+          const o = el.getBoundingClientRect()
+          originTop = o.top + el.clientTop
+          originLeft = o.left + el.clientLeft
+          break
+        }
+      }
+      const listMax = 256 // matches max-h-64
+      const spaceBelow = window.innerHeight - r.bottom
+      const openUp = spaceBelow < listMax + 8 && r.top > spaceBelow
+      const width = Math.max(r.width, 220)
+      // Keep the list on screen horizontally.
+      const left = Math.max(8, Math.min(r.left, window.innerWidth - Math.min(width, 420) - 8))
+      setListPos({
+        top: (openUp ? r.top - 4 : r.bottom + 4) - originTop,
+        left: left - originLeft,
+        minWidth: width,
+        maxWidth: Math.max(width, 420),
+        transform: openUp ? "translateY(-100%)" : undefined,
+      })
     }
     place()
     window.addEventListener("scroll", place, true)
@@ -81,7 +112,12 @@ function Combobox({
       window.removeEventListener("scroll", place, true)
       window.removeEventListener("resize", place)
     }
-  }, [open])
+  }, [open, inline])
+
+  // Inline mode: when the list opens, scroll the surrounding sheet so all of it shows.
+  React.useEffect(() => {
+    if (open && inline) listRef.current?.scrollIntoView({ block: "nearest" })
+  }, [open, inline])
 
   // Keep the highlighted option scrolled into view.
   React.useEffect(() => {
@@ -147,13 +183,16 @@ function Combobox({
         }}
         onKeyDown={handleKeyDown}
       />
-      {open && listPos && (
+      {open && (inline || listPos) && (
         <ul
           ref={listRef}
           id={listId}
           role="listbox"
-          style={listPos ?? undefined}
-          className="fixed z-50 max-h-64 overflow-y-auto rounded-md border bg-popover p-1 text-sm text-popover-foreground shadow-md"
+          style={inline ? undefined : listPos ?? undefined}
+          className={cn(
+            "max-h-64 overflow-y-auto bg-popover p-1 text-sm text-popover-foreground",
+            inline ? "max-h-56 border-t" : "fixed z-50 w-max rounded-md border shadow-md"
+          )}
         >
           {filtered.length === 0 ? (
             <li className="px-3 py-2 text-muted-foreground">{emptyText}</li>
@@ -168,7 +207,8 @@ function Combobox({
                 onClick={() => choose(o)}
                 onMouseEnter={() => setActiveIndex(i)}
                 className={cn(
-                  "cursor-pointer truncate rounded-sm px-3 py-2",
+                  "cursor-pointer rounded-sm px-3 py-2",
+                  inline ? "whitespace-normal break-words py-1.5" : "truncate",
                   i === activeIndex && "bg-accent text-accent-foreground",
                   o.value === value && "font-medium"
                 )}
