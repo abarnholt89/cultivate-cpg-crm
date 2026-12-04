@@ -464,7 +464,9 @@ function PromotionsInner() {
   const [status, setStatus] = useState("");
 
   // Expand/collapse
-  const [expandedRetailers, setExpandedRetailers] = useState<Record<string, boolean>>({});
+  // Retailer side panel (opens when a retailer row is clicked); the key is kept while it slides closed.
+  const [panelRetailerKey, setPanelRetailerKey] = useState<string | null>(null);
+  const [retailerPanelOpen, setRetailerPanelOpen] = useState(false);
   const [expandedDistributorGroups, setExpandedDistributorGroups] = useState<Record<string, boolean>>({});
   const [expandedBrands, setExpandedBrands] = useState<Record<string, boolean>>({});
   const [expandedPromoGroups, setExpandedPromoGroups] = useState<Record<string, boolean>>({});
@@ -1396,13 +1398,17 @@ function PromotionsInner() {
     });
   }
 
+  // Brands on deal for one retailer, with the EDLP/EDLC filter applied at the promo-group level.
+  function visibleBrandGroupsOf(group: RetailerGroup) {
+    return group.brandGroups.map((bg) => ({
+      ...bg,
+      promoGroups: hideEdlp ? bg.promoGroups.filter((pg) => !isEdlpEdlcGroup(pg)) : bg.promoGroups,
+    })).filter((bg) => bg.promoGroups.length > 0);
+  }
+
   function renderRetailerGroups(groups: RetailerGroup[]) {
     return groups.map((group) => {
-      // Apply EDLP/EDLC filter at the promo-group level
-      const visibleBrandGroups = group.brandGroups.map((bg) => ({
-        ...bg,
-        promoGroups: hideEdlp ? bg.promoGroups.filter((pg) => !isEdlpEdlcGroup(pg)) : bg.promoGroups,
-      })).filter((bg) => bg.promoGroups.length > 0);
+      const visibleBrandGroups = visibleBrandGroupsOf(group);
 
       // If all promo groups are EDLP/EDLC, skip this retailer entirely
       if (hideEdlp && visibleBrandGroups.length === 0) return null;
@@ -1411,115 +1417,179 @@ function PromotionsInner() {
       const visibleRows = visibleBrandGroups.flatMap((bg) => bg.promoGroups.flatMap((pg) => pg.rows));
       const skuCount = uniqueSkuCount(visibleRows);
       const brandCount = visibleBrandGroups.length;
+      const isOpen = retailerPanelOpen && panelRetailerKey === group.key;
       return (
-        <React.Fragment key={group.key}>
-          <tr className="border-b cursor-pointer hover:bg-gray-50" onClick={() => setExpandedRetailers((prev) => ({ ...prev, [group.key]: !prev[group.key] }))}>
-            <td className="px-4 py-3"><div className="font-medium">{group.retailer_banner || group.retailer_name}</div>{group.distributors.length > 0 ? <div className="text-xs text-gray-500">{group.distributors.join(" · ")}</div> : null}</td>
-            <td className="px-4 py-3"><div className="font-medium">{promoCount} Promotion{promoCount === 1 ? "" : "s"}</div><div className="text-xs text-gray-500">{skuCount} SKU{skuCount === 1 ? "" : "s"} total</div></td>
-            <td className="px-4 py-3"><div className="font-medium">{brandCount} Brand{brandCount === 1 ? "" : "s"}</div><div className="text-xs text-gray-500">Click to view brands on deal</div></td>
-            <td className="px-4 py-3">—</td><td className="px-4 py-3">—</td><td className="px-4 py-3">—</td><td className="px-4 py-3">—</td><td className="px-4 py-3">—</td>
-          </tr>
-          {expandedRetailers[group.key] ? (
-            <tr className="bg-gray-50 border-b">
-              <td colSpan={8} className="px-4 py-4">
-                <div className="space-y-3">
-                  {visibleBrandGroups.map((brandGroup) => {
-                    const brandPromoCount = brandGroup.promoGroups.length;
-                    const brandSkuCount = uniqueSkuCount(brandGroup.promoGroups.flatMap((pg) => pg.rows));
-                    const hasAnyOiLoaded = brandGroup.promoGroups.some((pg) => pg.rows.some((item) => distributorOiKeys.has([(item.brand_name || "").toLowerCase(), item.promo_year, item.promo_month].join("||"))));
-                    return (
-                      <div key={brandGroup.key} className="border rounded bg-white">
-                        <button type="button" className="w-full text-left p-3 hover:bg-gray-50" onClick={(e) => { e.stopPropagation(); setExpandedBrands((prev) => ({ ...prev, [brandGroup.key]: !prev[brandGroup.key] })); }}>
-                          <div className="flex items-start justify-between gap-4">
-                            <div>
-                              <div className="font-medium">{brandGroup.brand_name}</div>
-                              <div className="text-xs text-gray-500 mt-1">{brandPromoCount} Promotion{brandPromoCount === 1 ? "" : "s"} • {brandSkuCount} SKU{brandSkuCount === 1 ? "" : "s"}</div>
-                            </div>
-                            {hasAnyOiLoaded ? <span className="inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] text-green-700 border-green-300 bg-green-50">✓ OI loaded</span> : null}
-                          </div>
-                        </button>
-                        {expandedBrands[brandGroup.key] ? (
-                          <div className="px-3 pb-3 space-y-2">
-                            {brandGroup.promoGroups.map((promoGroup) => {
-                              const promoSkuCount = uniqueSkuCount(promoGroup.rows);
-                              const hasOiLoaded = promoGroup.rows.some((item) => distributorOiKeys.has([(item.brand_name || "").toLowerCase(), item.promo_year, item.promo_month].join("||")));
-                              return (
-                                <div key={promoGroup.key} className="border rounded bg-gray-50">
-                                  <div className="flex items-start">
-                                    <button type="button" className="flex-1 text-left p-3 hover:bg-gray-100" onClick={(e) => { e.stopPropagation(); setExpandedPromoGroups((prev) => ({ ...prev, [promoGroup.key]: !prev[promoGroup.key] })); }}>
-                                      <div className="font-medium">{monthLabel(promoGroup.promo_month)} {promoGroup.promo_year} — {promoGroup.promo_name || promoGroup.promo_type}</div>
-                                      <div className="text-xs text-gray-500 mt-1 flex items-center gap-2">
-                                        <span>{promoSkuCount} SKU{promoSkuCount === 1 ? "" : "s"} • {promoGroup.promo_status}</span>
-                                        {hasOiLoaded ? <span className="inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] text-green-700 border-green-300 bg-green-50">✓ OI loaded</span> : null}
-                                      </div>
-                                      <div className="text-xs text-gray-500">Runs: {prettyDate(promoGroup.start_date)} → {prettyDate(promoGroup.end_date)}</div>
-                                      <div className="text-xs text-gray-500 mt-1">TPR Type: {promoGroup.promo_type}</div>
-                                      {promoGroup.promo_text_raw ? <div className="text-xs text-gray-500 mt-1">{promoGroup.promo_text_raw}</div> : null}
-                                    </button>
-                                    {(role === "admin" || role === "rep") && (
-                                      <div className="flex items-center gap-3 pr-3 pt-3" onClick={(e) => e.stopPropagation()}>
-                                        {deletingPromoGroupKey === promoGroup.key ? (
-                                          <span className="flex items-center gap-1 text-xs whitespace-nowrap">
-                                            <span className="text-gray-600">Delete all {promoSkuCount} SKU{promoSkuCount === 1 ? "" : "s"}?</span>
-                                            <button type="button" onClick={() => handleDeletePromoGroup(promoGroup, brandGroup.brand_name, group.retailer_name)} className="text-red-600 font-medium hover:underline">Yes</button>
-                                            <button type="button" onClick={() => setDeletingPromoGroupKey(null)} className="text-gray-500 hover:underline">No</button>
-                                          </span>
-                                        ) : (
-                                          <>
-                                            <button type="button" onClick={() => openGroupEdit(promoGroup, brandGroup.brand_name, group.retailer_name)} className="text-xs underline text-blue-600 hover:text-blue-800" title={`Edit shared fields for all ${promoSkuCount} SKUs in this promotion`}>Edit</button>
-                                            <button type="button" onClick={() => openDuplicateGroup(promoGroup, brandGroup, group)} className="text-xs underline text-green-700 hover:text-green-900" title="Duplicate this promotion to a new month">Copy</button>
-                                            <button type="button" onClick={() => setDeletingPromoGroupKey(promoGroup.key)} className="text-gray-400 hover:text-red-500" title="Delete all SKUs in this promotion">🗑</button>
-                                          </>
-                                        )}
-                                      </div>
-                                    )}
-                                  </div>
-                                  {expandedPromoGroups[promoGroup.key] ? (
-                                    <div className="px-3 pb-3 space-y-2">
-                                      {promoGroup.rows.map((item) => (
-                                        <div key={item.id} className="border rounded p-3 bg-white">
-                                          <div className="font-medium">{item.sku_description}</div>
-                                          {item.unit_upc ? <div className="text-xs text-gray-500">UPC: {item.unit_upc}</div> : null}
-                                          {item.cultivate_rep ? <div className="text-xs text-gray-500">Rep: {item.cultivate_rep}</div> : null}
-                                          {item.promo_type ? <div className="text-xs text-gray-500">TPR Type: {item.promo_type}</div> : null}
-                                          {discountLabel(item) ? <div className="text-xs text-gray-500">Discount: {discountLabel(item)}</div> : null}
-                                          <div className="text-xs text-gray-500">Runs: {prettyDate(item.start_date)} → {prettyDate(item.end_date)}</div>
-                                          {item.notes ? <div className="text-xs text-gray-500 mt-1">Notes: {item.notes}</div> : null}
-                                          {(role === "admin" || role === "rep") && (
-                                            <div className="mt-2 flex items-center gap-3">
-                                              <button type="button" onClick={() => openEdit(item)} className="text-xs underline text-blue-600 hover:text-blue-800">Edit</button>
-                                              <button type="button" onClick={() => openDuplicateItem(item)} className="text-xs underline text-green-700 hover:text-green-900">Copy</button>
-                                              {deletingItem === item ? (
-                                                <span className="flex items-center gap-1 text-xs">
-                                                  <span className="text-gray-600">Delete?</span>
-                                                  <button type="button" onClick={() => handleDeleteRow(item)} className="text-red-600 font-medium hover:underline">Yes</button>
-                                                  <button type="button" onClick={() => setDeletingItem(null)} className="text-gray-500 hover:underline">No</button>
-                                                </span>
-                                              ) : (
-                                                <button type="button" onClick={() => setDeletingItem(item)} className="text-xs text-gray-400 hover:text-red-500" title="Delete promotion">🗑</button>
-                                              )}
-                                              <LastEdited item={item} />
-                                            </div>
-                                          )}
-                                        </div>
-                                      ))}
-                                    </div>
-                                  ) : null}
-                                </div>
-                              );
-                            })}
-                          </div>
-                        ) : null}
-                      </div>
-                    );
-                  })}
-                </div>
-              </td>
-            </tr>
-          ) : null}
-        </React.Fragment>
+        <tr
+          key={group.key}
+          className={`border-b cursor-pointer hover:bg-gray-50 ${isOpen ? "bg-gray-50" : ""}`}
+          onClick={() => { setPanelRetailerKey(group.key); setRetailerPanelOpen(true); }}
+        >
+          <td className="px-4 py-3"><div className="font-medium">{group.retailer_banner || group.retailer_name}</div>{group.distributors.length > 0 ? <div className="text-xs text-gray-500">{group.distributors.join(" · ")}</div> : null}</td>
+          <td className="px-4 py-3"><div className="font-medium">{promoCount} Promotion{promoCount === 1 ? "" : "s"}</div><div className="text-xs text-gray-500">{skuCount} SKU{skuCount === 1 ? "" : "s"} total</div></td>
+          <td className="px-4 py-3"><div className="font-medium">{brandCount} Brand{brandCount === 1 ? "" : "s"}</div><div className="text-xs text-gray-500">Click to view brands on deal</div></td>
+          <td className="px-4 py-3">—</td><td className="px-4 py-3">—</td><td className="px-4 py-3">—</td><td className="px-4 py-3">—</td><td className="px-4 py-3">—</td>
+        </tr>
       );
     });
+  }
+
+  // After a brand (or promotion) in the side panel opens, scroll just enough to show
+  // everything under it — e.g. the last brand's promotions below the fold.
+  function scrollPanelCardIntoView(key: string) {
+    setTimeout(() => {
+      const el = document.querySelector(`[data-panel-card="${CSS.escape(key)}"]`);
+      el?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }, 60);
+  }
+
+  // Slide-in panel (from the right) listing the brands on deal for the clicked retailer.
+  // Same colours as the All Brands side panel. Each brand expands to its promotions.
+  function renderRetailerPanel() {
+    const group = panelRetailerKey ? retailerGroups.find((g) => g.key === panelRetailerKey) ?? null : null;
+    const visibleBrandGroups = group ? visibleBrandGroupsOf(group) : [];
+    const promoCount = visibleBrandGroups.reduce((sum, bg) => sum + bg.promoGroups.length, 0);
+    const close = () => setRetailerPanelOpen(false);
+    return (
+      <>
+        <div
+          onClick={close}
+          className={`fixed inset-0 z-40 bg-black/30 transition-opacity duration-300 ${retailerPanelOpen ? "opacity-100" : "pointer-events-none opacity-0"}`}
+          aria-hidden="true"
+        />
+        <aside
+          role="dialog"
+          aria-label={group ? `${group.retailer_banner || group.retailer_name} promotions` : "Retailer promotions"}
+          className={`fixed right-0 top-0 z-40 flex h-full w-full max-w-2xl flex-col border-l border-border bg-card shadow-2xl transition-transform duration-300 ease-out ${retailerPanelOpen ? "translate-x-0" : "translate-x-full"}`}
+        >
+          <div className="flex items-start gap-3 px-5 py-4" style={{ background: "#123b52" }}>
+            <div className="min-w-0 flex-1">
+              <div className="text-[11px] font-medium uppercase tracking-wide" style={{ color: "#78f5cd" }}>Brands on Deal</div>
+              <div className="truncate text-lg font-semibold text-white">{group ? group.retailer_banner || group.retailer_name : ""}</div>
+              {group ? (
+                <div className="text-xs text-white/70">
+                  {visibleBrandGroups.length} Brand{visibleBrandGroups.length === 1 ? "" : "s"} · {promoCount} Promotion{promoCount === 1 ? "" : "s"}
+                  {group.distributors.length > 0 ? ` · ${group.distributors.join(" · ")}` : ""}
+                </div>
+              ) : null}
+            </div>
+            <button
+              type="button"
+              onClick={close}
+              title="Close"
+              aria-label="Close"
+              className="flex h-8 w-8 items-center justify-center rounded-md text-xl leading-none text-white transition hover:bg-white/15"
+            >
+              ×
+            </button>
+          </div>
+          <div className="flex-1 overflow-y-auto px-5 py-4">
+            {group && visibleBrandGroups.length === 0 ? <p className="text-sm text-muted-foreground">No promotions to show.</p> : null}
+            {group ? (
+              <div className="space-y-3">
+          {visibleBrandGroups.map((brandGroup) => {
+            const brandPromoCount = brandGroup.promoGroups.length;
+            const brandSkuCount = uniqueSkuCount(brandGroup.promoGroups.flatMap((pg) => pg.rows));
+            const hasAnyOiLoaded = brandGroup.promoGroups.some((pg) => pg.rows.some((item) => distributorOiKeys.has([(item.brand_name || "").toLowerCase(), item.promo_year, item.promo_month].join("||"))));
+            return (
+              <div key={brandGroup.key} className="border rounded bg-white" data-panel-card={brandGroup.key}>
+                <button type="button" className="w-full text-left p-3 hover:bg-gray-50" aria-expanded={!!expandedBrands[brandGroup.key]} onClick={(e) => { e.stopPropagation(); if (!expandedBrands[brandGroup.key]) scrollPanelCardIntoView(brandGroup.key); setExpandedBrands((prev) => ({ ...prev, [brandGroup.key]: !prev[brandGroup.key] })); }}>
+                  <div className="flex items-start justify-between gap-4">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold" style={{ color: "#123b52" }}>{brandGroup.brand_name}</span>
+                        <span className="flex h-5 w-5 items-center justify-center rounded" style={{ background: "#78f5cd", color: "#123b52" }} aria-hidden="true">
+                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round"
+                            className={`transition-transform ${expandedBrands[brandGroup.key] ? "rotate-180" : ""}`}>
+                            <path d="M6 9l6 6 6-6" />
+                          </svg>
+                        </span>
+                      </div>
+                      <div className="text-xs text-gray-500 mt-1">{brandPromoCount} Promotion{brandPromoCount === 1 ? "" : "s"} • {brandSkuCount} SKU{brandSkuCount === 1 ? "" : "s"}</div>
+                    </div>
+                    {hasAnyOiLoaded ? <span className="inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] text-green-700 border-green-300 bg-green-50">✓ OI loaded</span> : null}
+                  </div>
+                </button>
+                {expandedBrands[brandGroup.key] ? (
+                  <div className="mx-3 mb-3 space-y-2 rounded-lg p-2" style={{ background: "#eef3f6", borderLeft: "3px solid #78f5cd" }}>
+                    {brandGroup.promoGroups.map((promoGroup) => {
+                      const promoSkuCount = uniqueSkuCount(promoGroup.rows);
+                      const hasOiLoaded = promoGroup.rows.some((item) => distributorOiKeys.has([(item.brand_name || "").toLowerCase(), item.promo_year, item.promo_month].join("||")));
+                      return (
+                        <div key={promoGroup.key} className="border rounded bg-white" data-panel-card={promoGroup.key}>
+                          <div className="flex items-start">
+                            <button type="button" className="flex-1 text-left p-3 hover:bg-gray-50" onClick={(e) => { e.stopPropagation(); if (!expandedPromoGroups[promoGroup.key]) scrollPanelCardIntoView(promoGroup.key); setExpandedPromoGroups((prev) => ({ ...prev, [promoGroup.key]: !prev[promoGroup.key] })); }}>
+                              <div className="font-medium">{monthLabel(promoGroup.promo_month)} {promoGroup.promo_year} — {promoGroup.promo_name || promoGroup.promo_type}</div>
+                              <div className="text-xs text-gray-500 mt-1 flex items-center gap-2">
+                                <span>{promoSkuCount} SKU{promoSkuCount === 1 ? "" : "s"} • {promoGroup.promo_status}</span>
+                                {hasOiLoaded ? <span className="inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] text-green-700 border-green-300 bg-green-50">✓ OI loaded</span> : null}
+                              </div>
+                              <div className="text-xs text-gray-500">Runs: {prettyDate(promoGroup.start_date)} → {prettyDate(promoGroup.end_date)}</div>
+                              <div className="text-xs text-gray-500 mt-1">TPR Type: {promoGroup.promo_type}</div>
+                              {promoGroup.promo_text_raw ? <div className="text-xs text-gray-500 mt-1">{promoGroup.promo_text_raw}</div> : null}
+                            </button>
+                            {(role === "admin" || role === "rep") && (
+                              <div className="flex items-center gap-3 pr-3 pt-3" onClick={(e) => e.stopPropagation()}>
+                                {deletingPromoGroupKey === promoGroup.key ? (
+                                  <span className="flex items-center gap-1 text-xs whitespace-nowrap">
+                                    <span className="text-gray-600">Delete all {promoSkuCount} SKU{promoSkuCount === 1 ? "" : "s"}?</span>
+                                    <button type="button" onClick={() => handleDeletePromoGroup(promoGroup, brandGroup.brand_name, group.retailer_name)} className="text-red-600 font-medium hover:underline">Yes</button>
+                                    <button type="button" onClick={() => setDeletingPromoGroupKey(null)} className="text-gray-500 hover:underline">No</button>
+                                  </span>
+                                ) : (
+                                  <>
+                                    <button type="button" onClick={() => openGroupEdit(promoGroup, brandGroup.brand_name, group.retailer_name)} className="text-xs underline text-blue-600 hover:text-blue-800" title={`Edit shared fields for all ${promoSkuCount} SKUs in this promotion`}>Edit</button>
+                                    <button type="button" onClick={() => openDuplicateGroup(promoGroup, brandGroup, group)} className="text-xs underline text-green-700 hover:text-green-900" title="Duplicate this promotion to a new month">Copy</button>
+                                    <button type="button" onClick={() => setDeletingPromoGroupKey(promoGroup.key)} className="text-gray-400 hover:text-red-500" title="Delete all SKUs in this promotion">🗑</button>
+                                  </>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                          {expandedPromoGroups[promoGroup.key] ? (
+                            <div className="px-3 pb-3 space-y-2">
+                              {promoGroup.rows.map((item) => (
+                                <div key={item.id} className="border rounded p-3 bg-gray-50">
+                                  <div className="font-medium">{item.sku_description}</div>
+                                  {item.unit_upc ? <div className="text-xs text-gray-500">UPC: {item.unit_upc}</div> : null}
+                                  {item.cultivate_rep ? <div className="text-xs text-gray-500">Rep: {item.cultivate_rep}</div> : null}
+                                  {item.promo_type ? <div className="text-xs text-gray-500">TPR Type: {item.promo_type}</div> : null}
+                                  {discountLabel(item) ? <div className="text-xs text-gray-500">Discount: {discountLabel(item)}</div> : null}
+                                  <div className="text-xs text-gray-500">Runs: {prettyDate(item.start_date)} → {prettyDate(item.end_date)}</div>
+                                  {item.notes ? <div className="text-xs text-gray-500 mt-1">Notes: {item.notes}</div> : null}
+                                  {(role === "admin" || role === "rep") && (
+                                    <div className="mt-2 flex items-center gap-3">
+                                      <button type="button" onClick={() => openEdit(item)} className="text-xs underline text-blue-600 hover:text-blue-800">Edit</button>
+                                      <button type="button" onClick={() => openDuplicateItem(item)} className="text-xs underline text-green-700 hover:text-green-900">Copy</button>
+                                      {deletingItem === item ? (
+                                        <span className="flex items-center gap-1 text-xs">
+                                          <span className="text-gray-600">Delete?</span>
+                                          <button type="button" onClick={() => handleDeleteRow(item)} className="text-red-600 font-medium hover:underline">Yes</button>
+                                          <button type="button" onClick={() => setDeletingItem(null)} className="text-gray-500 hover:underline">No</button>
+                                        </span>
+                                      ) : (
+                                        <button type="button" onClick={() => setDeletingItem(item)} className="text-xs text-gray-400 hover:text-red-500" title="Delete promotion">🗑</button>
+                                      )}
+                                      <LastEdited item={item} />
+                                    </div>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
+              </div>
+            ) : null}
+          </div>
+        </aside>
+      </>
+    );
   }
 
   // ── Render: bulk builder (Feature 2) ───────────────────────────────────────
@@ -2456,6 +2526,7 @@ function PromotionsInner() {
             <table className="w-full text-sm border rounded-xl">
               <tbody>{renderRetailerGroups(retailerGroups)}</tbody>
             </table>
+            {renderRetailerPanel()}
           </section>
         </>
       )}
