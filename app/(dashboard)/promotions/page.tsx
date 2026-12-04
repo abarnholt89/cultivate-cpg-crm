@@ -1927,8 +1927,9 @@ function PromotionsInner() {
 
   function renderMatrix() {
     const MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
-    const RETAILER_W = 180;
-    const BRAND_W = 160;
+    // Retailer / Brand are narrow; long names wrap onto a second line instead of widening the column.
+    const RETAILER_W = 130;
+    const BRAND_W = 110;
     const SKU_W = 220;
     const UPC_W = 130;
 
@@ -1957,19 +1958,19 @@ function PromotionsInner() {
               {isFirstRow && (
                 <td
                   rowSpan={totalSkus}
-                  className="px-4 py-2 font-semibold text-foreground align-top sticky left-0"
-                  style={{ background: bg, zIndex: 1, borderRight: "1px solid var(--border)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                  className="px-3 py-2 font-semibold text-foreground align-top sticky left-0"
+                  style={{ background: bg, zIndex: 1, borderRight: "1px solid var(--border)" }}
                 >
-                  {firstColContent}
+                  <div className="leading-snug break-words" style={{ width: RETAILER_W - 24 }}>{firstColContent}</div>
                 </td>
               )}
               {skuIdx === 0 && (
                 <td
                   rowSpan={brand.skus.length}
                   className="px-3 py-2 text-muted-foreground align-top sticky"
-                  style={{ background: bg, left: RETAILER_W, zIndex: 1, borderRight: "1px solid var(--border)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                  style={{ background: bg, left: RETAILER_W, zIndex: 1, borderRight: "1px solid var(--border)" }}
                 >
-                  {brand.brandName}
+                  <div className="leading-snug break-words" style={{ width: BRAND_W - 24 }}>{brand.brandName}</div>
                 </td>
               )}
               <td
@@ -2006,7 +2007,7 @@ function PromotionsInner() {
       return (
         <thead>
           <tr style={{ background: hdrBg }}>
-            <th className="px-4 py-2 text-left font-semibold whitespace-nowrap sticky left-0" style={{ background: hdrBg, color: "rgba(255,255,255,0.8)", zIndex: 3 }}>
+            <th className="px-3 py-2 text-left font-semibold whitespace-nowrap sticky left-0" style={{ background: hdrBg, color: "rgba(255,255,255,0.8)", zIndex: 3 }}>
               {firstColLabel}
             </th>
             <th className="px-3 py-2 text-left font-semibold whitespace-nowrap sticky" style={{ background: hdrBg, color: "rgba(255,255,255,0.8)", left: RETAILER_W, zIndex: 3 }}>
