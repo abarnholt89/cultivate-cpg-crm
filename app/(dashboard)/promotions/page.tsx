@@ -1446,10 +1446,10 @@ function PromotionsInner() {
 
   function renderMatrix() {
     const MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
-    // Retailer / Brand are narrow; long names wrap onto a second line instead of widening the column.
+    // Retailer / Brand / SKU are narrow; long names wrap onto a second line instead of widening the column.
     const RETAILER_W = 130;
     const BRAND_W = 110;
-    const SKU_W = 220;
+    const SKU_W = 180;
     const UPC_W = 130;
 
     const OI_HDR = "#3d2b0e";
@@ -1477,7 +1477,7 @@ function PromotionsInner() {
               {isFirstRow && (
                 <td
                   rowSpan={totalSkus}
-                  className="px-3 py-2 font-semibold text-foreground align-top sticky left-0"
+                  className="px-3 py-2 font-semibold text-foreground align-middle sticky left-0"
                   style={{ background: bg, zIndex: 1, borderRight: "1px solid var(--border)" }}
                 >
                   <div className="leading-snug break-words" style={{ width: RETAILER_W - 24 }}>{firstColContent}</div>
@@ -1486,20 +1486,20 @@ function PromotionsInner() {
               {skuIdx === 0 && (
                 <td
                   rowSpan={brand.skus.length}
-                  className="px-3 py-2 text-muted-foreground align-top sticky"
+                  className="px-3 py-2 text-muted-foreground align-middle sticky"
                   style={{ background: bg, left: RETAILER_W, zIndex: 1, borderRight: "1px solid var(--border)" }}
                 >
                   <div className="leading-snug break-words" style={{ width: BRAND_W - 24 }}>{brand.brandName}</div>
                 </td>
               )}
               <td
-                className="px-3 py-2 text-muted-foreground sticky"
-                style={{ background: bg, left: RETAILER_W + BRAND_W, zIndex: 1, borderRight: "1px solid var(--border)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                className="px-3 py-2 text-muted-foreground align-middle sticky"
+                style={{ background: bg, left: RETAILER_W + BRAND_W, zIndex: 1, borderRight: "1px solid var(--border)" }}
               >
-                {skuRow.sku}
+                <div className="leading-snug break-words" style={{ width: SKU_W - 24 }}>{skuRow.sku}</div>
               </td>
               <td
-                className="px-3 py-2 text-muted-foreground sticky"
+                className="px-3 py-2 text-muted-foreground align-middle sticky"
                 style={{ background: bg, left: RETAILER_W + BRAND_W + SKU_W, zIndex: 1, borderRight: "1px solid var(--border)", whiteSpace: "nowrap" }}
               >
                 {skuRow.upc ?? ""}
@@ -1507,7 +1507,7 @@ function PromotionsInner() {
               {MONTHS.map((m) => {
                 const texts = skuRow.months[m];
                 return (
-                  <td key={m} className="px-3 py-2 text-center align-top" style={{ borderBottom: "1px solid var(--border)" }}>
+                  <td key={m} className="px-3 py-2 text-center align-middle" style={{ borderBottom: "1px solid var(--border)" }}>
                     {texts && texts.length > 0 ? (
                       <span className="text-foreground leading-snug">{texts.join(" / ")}</span>
                     ) : (
@@ -1526,20 +1526,20 @@ function PromotionsInner() {
       return (
         <thead>
           <tr style={{ background: hdrBg }}>
-            <th className="px-3 py-2 text-left font-semibold whitespace-nowrap sticky left-0" style={{ background: hdrBg, color: "rgba(255,255,255,0.8)", zIndex: 3 }}>
+            <th className="px-3 py-2 text-left align-middle font-semibold whitespace-nowrap sticky left-0" style={{ background: hdrBg, color: "rgba(255,255,255,0.8)", zIndex: 3 }}>
               {firstColLabel}
             </th>
-            <th className="px-3 py-2 text-left font-semibold whitespace-nowrap sticky" style={{ background: hdrBg, color: "rgba(255,255,255,0.8)", left: RETAILER_W, zIndex: 3 }}>
+            <th className="px-3 py-2 text-left align-middle font-semibold whitespace-nowrap sticky" style={{ background: hdrBg, color: "rgba(255,255,255,0.8)", left: RETAILER_W, zIndex: 3 }}>
               Brand
             </th>
-            <th className="px-3 py-2 text-left font-semibold whitespace-nowrap sticky" style={{ background: hdrBg, color: "rgba(255,255,255,0.8)", left: RETAILER_W + BRAND_W, zIndex: 3 }}>
+            <th className="px-3 py-2 text-left align-middle font-semibold whitespace-nowrap sticky" style={{ background: hdrBg, color: "rgba(255,255,255,0.8)", left: RETAILER_W + BRAND_W, zIndex: 3 }}>
               SKU
             </th>
-            <th className="px-3 py-2 text-left font-semibold whitespace-nowrap sticky" style={{ background: hdrBg, color: "rgba(255,255,255,0.8)", left: RETAILER_W + BRAND_W + SKU_W, zIndex: 3 }}>
+            <th className="px-3 py-2 text-left align-middle font-semibold whitespace-nowrap sticky" style={{ background: hdrBg, color: "rgba(255,255,255,0.8)", left: RETAILER_W + BRAND_W + SKU_W, zIndex: 3 }}>
               Unit UPC
             </th>
             {MONTHS.map((m) => (
-              <th key={m} className="px-3 py-2 text-center font-semibold whitespace-nowrap" style={{ color: "rgba(255,255,255,0.8)" }}>
+              <th key={m} className="px-3 py-2 text-center align-middle font-semibold whitespace-nowrap" style={{ color: "rgba(255,255,255,0.8)" }}>
                 {monthLabel(m)}
               </th>
             ))}

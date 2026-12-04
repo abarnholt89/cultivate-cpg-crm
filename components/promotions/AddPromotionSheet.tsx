@@ -5,9 +5,9 @@ import { supabase } from "@/lib/supabaseClient";
 import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
-// "Add Promotion" pop-up: one sheet-style row where Retailers, SKUs and Months
-// are tick lists. Saving adds one promotion for every ticked
-// retailer × SKU × month.
+// "Add Promotion" pop-up: one sheet-style row where Retailers and SKUs are
+// tick lists and the promo is for a single month. Saving adds one promotion
+// for every ticked retailer × SKU.
 
 type RetailerRow = { id: string; name: string; banner: string | null; distributor: string | null };
 type Sku = { key: string; upc: string; description: string };
@@ -70,7 +70,7 @@ const COLUMNS: { key: string; label: string; width: number; required?: boolean }
   { key: "status", label: "Status", width: 110, required: true },
   { key: "rep", label: "Rep", width: 150 },
   { key: "year", label: "Year", width: 84, required: true },
-  { key: "months", label: "Month(s)", width: 150, required: true },
+  { key: "month", label: "Month", width: 100, required: true },
   { key: "start", label: "Start Date", width: 132 },
   { key: "end", label: "End Date", width: 132 },
   { key: "pct", label: "Disc %", width: 72 },
@@ -136,7 +136,6 @@ function MultiSelectCell({
   placeholder,
   noun,
   searchable = true,
-  single = false,
   emptyText = "Nothing to pick.",
   inputClassName,
   inputStyle,
@@ -147,8 +146,6 @@ function MultiSelectCell({
   placeholder: string;
   noun: string;
   searchable?: boolean;
-  /** Only one value may be ticked (months when specific dates are set). */
-  single?: boolean;
   emptyText?: string;
   inputClassName: string;
   inputStyle: React.CSSProperties;
@@ -179,7 +176,6 @@ function MultiSelectCell({
   const labels = options.filter((o) => selected.has(o.value)).map((o) => o.label);
 
   function toggle(value: string, on: boolean) {
-    if (single) return onChange(on ? new Set([value]) : new Set());
     const next = new Set(selected);
     if (on) next.add(value);
     else next.delete(value);
@@ -209,7 +205,7 @@ function MultiSelectCell({
               className="w-full h-7 px-2 border-b bg-transparent outline-none text-[13px]"
             />
           )}
-          {!single && options.length > 0 && (
+          {options.length > 0 && (
             <div className="flex items-center gap-3 px-2 py-1 border-b text-xs">
               <button type="button" className="underline text-muted-foreground hover:text-foreground"
                 onClick={() => onChange(new Set([...selected, ...shown.map((o) => o.value)]))}>
@@ -228,7 +224,7 @@ function MultiSelectCell({
             ) : shown.map((o) => (
               <label key={o.value} className="flex items-start gap-2 rounded-sm px-2 py-1.5 cursor-pointer hover:bg-accent">
                 <input
-                  type={single ? "radio" : "checkbox"}
+                  type="checkbox"
                   className="mt-0.5"
                   checked={selected.has(o.value)}
                   onChange={(e) => toggle(o.value, e.target.checked)}
@@ -265,7 +261,7 @@ export default function AddPromotionSheet({
   const [brandId, setBrandId] = useState("");
   const [retailerIds, setRetailerIds] = useState<Set<string>>(new Set());
   const [skuKeys, setSkuKeys] = useState<Set<string>>(new Set());
-  const [months, setMonths] = useState<Set<string>>(new Set());
+  const [month, setMonth] = useState("");
   const [fields, setFields] = useState<Fields>(() => blankFields(defaultYear));
   const [retailers, setRetailers] = useState<RetailerRow[]>([]);
   const [skus, setSkus] = useState<Sku[]>([]);
@@ -283,7 +279,7 @@ export default function AddPromotionSheet({
     setShowErrors(false);
     setConfirming(false);
     setError("");
-    setMonths(new Set());
+    setMonth("");
     setSkuKeys(new Set());
     setSkus([]);
     setBrandId(initial?.brand_id ?? "");
@@ -368,8 +364,7 @@ export default function AddPromotionSheet({
     [skus]
   );
 
-  const hasDates = !!(fields.start_date || fields.end_date);
-  const promoCount = retailerIds.size * skuKeys.size * months.size;
+  const promoCount = month ? retailerIds.size * skuKeys.size : 0;
 
   function setField<K extends keyof Fields>(key: K, value: Fields[K]) {
     setConfirming(false);
@@ -384,16 +379,15 @@ export default function AddPromotionSheet({
     if (!fields.promo_type) m.add("type");
     if (!fields.promo_status) m.add("status");
     if (!fields.promo_year) m.add("year");
-    if (months.size === 0) m.add("months");
+    if (!month) m.add("month");
     return m;
-  }, [brandId, retailerIds, skuKeys, months, fields]);
+  }, [brandId, retailerIds, skuKeys, month, fields]);
 
   function askToSave() {
     setShowErrors(true);
     let msg = "";
     if (missing.size > 0) msg = "Fill in the fields marked in red.";
     else if (!brandOptions.some((b) => b.value === brandId)) msg = "This brand is archived or missing. Pick a brand.";
-    else if (hasDates && months.size > 1) msg = "Specific dates apply to a single month. Pick one month, or clear the dates.";
     else if (fields.start_date && fields.end_date && fields.end_date < fields.start_date) msg = "End Date is before Start Date.";
     setError(msg);
     if (!msg) setConfirming(true);
@@ -406,33 +400,31 @@ export default function AddPromotionSheet({
     const year = parseInt(fields.promo_year, 10);
     const chosenRetailers = retailers.filter((r) => retailerIds.has(r.id));
     const chosenSkus = skus.filter((s) => skuKeys.has(s.key));
-    const chosenMonths = [...months].map(Number).sort((a, b) => a - b);
+    const monthNum = parseInt(month, 10);
+    const mm = String(monthNum).padStart(2, "0");
+    const lastDay = new Date(year, monthNum, 0).getDate();
     const insertRows: object[] = [];
     for (const retailer of chosenRetailers) {
-      for (const month of chosenMonths) {
-        const mm = String(month).padStart(2, "0");
-        const lastDay = new Date(year, month, 0).getDate();
-        for (const sku of chosenSkus) {
-          insertRows.push({
-            brand_id: brandId,
-            brand_name: brand?.label ?? "",
-            retailer_name: retailer.name,
-            distributor: retailer.distributor,
-            cultivate_rep: fields.cultivate_rep || null,
-            sku_description: sku.description,
-            unit_upc: sku.upc,
-            promo_year: year,
-            promo_month: month,
-            promo_name: fields.promo_name.trim() || null,
-            promo_type: fields.promo_type.trim(),
-            promo_status: fields.promo_status,
-            start_date: fields.start_date || `${year}-${mm}-01`,
-            end_date: fields.end_date || `${year}-${mm}-${String(lastDay).padStart(2, "0")}`,
-            discount_percent: fields.discount_percent ? parseFloat(fields.discount_percent) : null,
-            discount_amount: fields.discount_amount ? parseFloat(fields.discount_amount) : null,
-            notes: fields.notes.trim() || null,
-          });
-        }
+      for (const sku of chosenSkus) {
+        insertRows.push({
+          brand_id: brandId,
+          brand_name: brand?.label ?? "",
+          retailer_name: retailer.name,
+          distributor: retailer.distributor,
+          cultivate_rep: fields.cultivate_rep || null,
+          sku_description: sku.description,
+          unit_upc: sku.upc,
+          promo_year: year,
+          promo_month: monthNum,
+          promo_name: fields.promo_name.trim() || null,
+          promo_type: fields.promo_type.trim(),
+          promo_status: fields.promo_status,
+          start_date: fields.start_date || `${year}-${mm}-01`,
+          end_date: fields.end_date || `${year}-${mm}-${String(lastDay).padStart(2, "0")}`,
+          discount_percent: fields.discount_percent ? parseFloat(fields.discount_percent) : null,
+          discount_amount: fields.discount_amount ? parseFloat(fields.discount_amount) : null,
+          notes: fields.notes.trim() || null,
+        });
       }
     }
     const { error: insertError } = await supabase.from("promotions_stage").insert(insertRows);
@@ -443,7 +435,7 @@ export default function AddPromotionSheet({
       return;
     }
     const retailerText = summarize(chosenRetailers.map((r) => r.banner || r.name), "retailers");
-    const monthText = chosenMonths.map((m) => MONTHS[m - 1].label).join(", ");
+    const monthText = MONTHS[monthNum - 1].label;
     await onSaved(
       insertRows.length,
       `${brand?.label ?? ""} → ${retailerText} · ${chosenSkus.length} SKU${chosenSkus.length !== 1 ? "s" : ""} · ${monthText} ${year}`
@@ -459,7 +451,7 @@ export default function AddPromotionSheet({
     const show = (v: string | null | undefined) => (v && v.trim() ? v : empty);
     const chosenRetailers = retailers.filter((r) => retailerIds.has(r.id));
     const chosenSkus = skus.filter((s) => skuKeys.has(s.key));
-    const monthText = [...months].map(Number).sort((a, b) => a - b).map((m) => MONTHS[m - 1].label).join(", ");
+    const monthText = month ? MONTHS[parseInt(month, 10) - 1].label : "";
     const rows: [string, React.ReactNode][] = [
       ["Brand", show(brandOptions.find((b) => b.value === brandId)?.label)],
       [chosenRetailers.length > 1 ? `Retailers (${chosenRetailers.length})` : "Retailer", show(chosenRetailers.map((r) => r.banner || r.name).join(", "))],
@@ -468,9 +460,9 @@ export default function AddPromotionSheet({
       ["Status", show(statusOptions.find((o) => o.value === fields.promo_status)?.label ?? fields.promo_status)],
       ["Rep", show(fields.cultivate_rep)],
       ["Promo Year", show(fields.promo_year)],
-      ["Promo Month(s)", show(monthText)],
-      ["Start Date", fields.start_date ? fields.start_date : <span className="text-muted-foreground">First day of each month</span>],
-      ["End Date", fields.end_date ? fields.end_date : <span className="text-muted-foreground">Last day of each month</span>],
+      ["Promo Month", show(monthText)],
+      ["Start Date", fields.start_date ? fields.start_date : <span className="text-muted-foreground">First day of the month</span>],
+      ["End Date", fields.end_date ? fields.end_date : <span className="text-muted-foreground">Last day of the month</span>],
       ["Discount %", show(fields.discount_percent && `${fields.discount_percent}%`)],
       ["Discount $", show(fields.discount_amount && `$${fields.discount_amount}`)],
       ["Notes", show(fields.notes)],
@@ -497,7 +489,7 @@ export default function AddPromotionSheet({
           </ul>
         </div>
         <p className="text-sm font-medium text-foreground">
-          {chosenRetailers.length} retailer{chosenRetailers.length !== 1 ? "s" : ""} × {chosenSkus.length} SKU{chosenSkus.length !== 1 ? "s" : ""} × {months.size} month{months.size !== 1 ? "s" : ""} = {promoCount} promotion{promoCount !== 1 ? "s" : ""}
+          {chosenRetailers.length} retailer{chosenRetailers.length !== 1 ? "s" : ""} × {chosenSkus.length} SKU{chosenSkus.length !== 1 ? "s" : ""} = {promoCount} promotion{promoCount !== 1 ? "s" : ""}
         </p>
       </>
     );
@@ -536,8 +528,8 @@ export default function AddPromotionSheet({
         <DialogHeader>
           <DialogTitle>{initial ? "Copy Promotion" : "Add Promotion"}</DialogTitle>
           <DialogDescription>
-            Tick as many retailers, SKUs and months as you need. One promotion is added for every retailer × SKU × month.
-            Leave dates blank to use the first to last day of each month.
+            Tick as many retailers and SKUs as you need, and pick the promo month. One promotion is added for every retailer × SKU.
+            Leave dates blank to use the first to last day of the month.
           </DialogDescription>
         </DialogHeader>
 
@@ -585,11 +577,9 @@ export default function AddPromotionSheet({
                 {cell("year",
                   <Combobox inline options={yearOptions} value={fields.promo_year} placeholder="Year" emptyText="No matches."
                     onSelect={(v) => setField("promo_year", v)} inputClassName={combo} inputStyle={arrow} />)}
-                {cell("months",
-                  <MultiSelectCell options={MONTHS} selected={months} noun="months" searchable={false} single={hasDates}
-                    placeholder={hasDates ? "Pick one month" : "Tick months…"}
-                    onChange={(v) => { setConfirming(false); setMonths(v); }}
-                    inputClassName={combo} inputStyle={arrow} />)}
+                {cell("month",
+                  <Combobox inline options={MONTHS} value={month} placeholder="Month" emptyText="No matches."
+                    onSelect={(v) => { setConfirming(false); setMonth(v); }} inputClassName={combo} inputStyle={arrow} />)}
                 {cell("start",
                   <input type="date" className={input} value={fields.start_date}
                     onChange={(e) => {
@@ -599,7 +589,7 @@ export default function AddPromotionSheet({
                       setField("start_date", v);
                       if (y && m) {
                         setFields((f) => ({ ...f, promo_year: y }));
-                        setMonths(new Set([String(parseInt(m, 10))]));
+                        setMonth(String(parseInt(m, 10)));
                       }
                     }} />)}
                 {cell("end",
@@ -619,7 +609,7 @@ export default function AddPromotionSheet({
 
         <div className="flex flex-wrap items-center gap-3">
           <span className="text-xs text-muted-foreground">
-            {retailerIds.size} retailer{retailerIds.size !== 1 ? "s" : ""} × {skuKeys.size} SKU{skuKeys.size !== 1 ? "s" : ""} × {months.size} month{months.size !== 1 ? "s" : ""} = {promoCount} promotion{promoCount !== 1 ? "s" : ""}
+            {retailerIds.size} retailer{retailerIds.size !== 1 ? "s" : ""} × {skuKeys.size} SKU{skuKeys.size !== 1 ? "s" : ""} = {promoCount} promotion{promoCount !== 1 ? "s" : ""}
           </span>
           {error && <span className="text-sm text-red-600">{error}</span>}
           <div className="ml-auto flex items-center gap-2">
