@@ -7,7 +7,7 @@ import { supabase } from "@/lib/supabaseClient";
 import AddProductsSheet from "@/components/products/AddProductsSheet";
 import RetailerHeaders from "@/components/products/RetailerHeader";
 import MultiSelect from "@/components/ui/multi-select";
-import { DcExportButton, exportDcAssortment } from "@/components/products/DcExport";
+import { DcExportButton, dcLabel, exportDcAssortment } from "@/components/products/DcExport";
 
 type Role = "admin" | "rep" | "client" | null;
 
@@ -297,8 +297,9 @@ export default function BrandProductsPage() {
           map.set(`${r.brand_product_id}|${(r.distributor ?? "").toUpperCase()}|${r.dc_code}`, r.listed);
         }
         // Build DC code lists from all rows so every known DC shows as a column
-        if ((r.distributor ?? "").toUpperCase() === "UNFI") unfiMap.set(r.dc_code, r.dc_name ?? r.dc_code);
-        else if ((r.distributor ?? "").toUpperCase() === "KEHE") keheMap.set(r.dc_code, r.dc_name ?? r.dc_code);
+        // Keep a DC's name if any row has one (rows without a name don't overwrite it).
+        const target = (r.distributor ?? "").toUpperCase() === "UNFI" ? unfiMap : (r.distributor ?? "").toUpperCase() === "KEHE" ? keheMap : null;
+        if (target && (r.dc_name?.trim() || !target.has(r.dc_code))) target.set(r.dc_code, r.dc_name?.trim() || r.dc_code);
       });
       if (rows.length < PAGE) break;
       from += PAGE;
@@ -1231,7 +1232,7 @@ export default function BrandProductsPage() {
                   <label className="block text-xs text-muted-foreground mb-1">DC</label>
                   <MultiSelect
                     options={(dcDist === "KeHE" ? keheCodes : unfiCodes)
-                      .map((dc) => ({ value: `${dcDist}|${dc.code}`, label: `${dc.code} — ${dc.name}` }))
+                      .map((dc) => ({ value: `${dcDist}|${dc.code}`, label: dcLabel(dc) }))
                       .sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }))}
                     selected={dcAddTargets}
                     onChange={setDcAddTargets}
@@ -1291,9 +1292,9 @@ export default function BrandProductsPage() {
           {dcLoading && <p className="text-sm text-muted-foreground">Loading DC data…</p>}
 
           {dcLoaded && (() => {
-            // KeHE group then UNFI group, each A–Z by the header text ("CODE — Name").
+            // KeHE group then UNFI group, each A–Z by the header text (the DC name).
             const byLabel = (a: DcCode, b: DcCode) =>
-              `${a.code} — ${a.name}`.localeCompare(`${b.code} — ${b.name}`, undefined, { sensitivity: "base" });
+              dcLabel(a).localeCompare(dcLabel(b), undefined, { sensitivity: "base" });
             // Only the distributor picked in the KeHE / UNFI tabs.
             const allDcCodes = dcDist === "KeHE"
               ? [...keheCodes].sort(byLabel).map((dc) => ({ ...dc, distributor: "KeHE" as const }))
@@ -1375,7 +1376,7 @@ export default function BrandProductsPage() {
                         )}
                         <RetailerHeaders retailers={allDcCodes.map((dc) => ({
                           id: `${dc.distributor}-${dc.code}`,
-                          name: `${dc.code} — ${dc.name}`,
+                          name: dcLabel(dc),
                           color: dc.distributor === "KeHE" ? "rgba(134,239,172,0.85)" : "rgba(147,197,253,0.85)",
                                                 }))} />
                       </tr>
@@ -1427,7 +1428,7 @@ export default function BrandProductsPage() {
                                 <td key={`${dc.distributor}-${dc.code}`}
                                   onClick={() => isRepOrAdmin && toggleDc(p.id, dc.distributor, dc.code)}
                                   style={{ textAlign: "center", padding: "6px 4px", cursor: isRepOrAdmin ? "pointer" : "default", background: isListed ? "rgba(22,163,74,0.12)" : rowBg, borderLeft: "1px solid var(--border)", minWidth: 30, transition: "background 0.1s" }}
-                                  title={`[${dc.distributor}] ${dc.code} (${dc.name}) — ${isListed ? "Listed (click to remove)" : "Not listed (click to add)"}`}>
+                                  title={`[${dc.distributor}] ${dcLabel(dc)} — ${isListed ? "Listed (click to remove)" : "Not listed (click to add)"}`}>
                                   {isListed
                                     ? <span style={{ color: "#16a34a", fontWeight: 700, fontSize: "0.85rem" }}>✓</span>
                                     : <span style={{ color: "var(--muted-foreground)", fontSize: "0.7rem" }}>·</span>}
