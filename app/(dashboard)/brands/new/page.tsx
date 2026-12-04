@@ -34,6 +34,7 @@ const USER_FIELDS: { key: Exclude<keyof UserRow, "is_day_to_day">; label: string
 export default function NewBrandPage() {
   const router = useRouter();
   const [name, setName] = useState("");
+  const [folderUrl, setFolderUrl] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
@@ -61,6 +62,12 @@ export default function NewBrandPage() {
     setError("");
     setUserResults(null);
 
+    const folder = folderUrl.trim();
+    if (folder && !/^https?:\/\/\S+$/i.test(folder)) {
+      setError("The GDrive folder link should be a full link starting with https://");
+      return;
+    }
+
     // Check user rows before creating anything.
     const toAdd = isAdmin ? users.filter((u) => !isBlankUser(u)) : [];
     for (const [i, u] of toAdd.entries()) {
@@ -74,7 +81,7 @@ export default function NewBrandPage() {
 
     const { data: brand, error: brandErr } = await supabase
       .from("brands")
-      .insert({ name: name.trim() })
+      .insert({ name: name.trim(), gdrive_folder_url: folder || null })
       .select("id")
       .single();
 
@@ -145,6 +152,21 @@ export default function NewBrandPage() {
         value={name}
         onChange={(e) => setName(e.target.value)}
       />
+
+      <div className="space-y-1">
+        <label htmlFor="gdrive-folder" className="text-sm font-medium">GDrive Folder Link</label>
+        <input
+          id="gdrive-folder"
+          type="url"
+          className="w-full border rounded p-2"
+          placeholder="https://drive.google.com/drive/folders/..."
+          value={folderUrl}
+          onChange={(e) => setFolderUrl(e.target.value)}
+        />
+        <p className="text-xs text-muted-foreground">
+          Optional. Shows as the Brand Folder button next to this brand on the Brands page.
+        </p>
+      </div>
 
       <CategoryPicker selected={selected} onChange={setSelected} />
 
