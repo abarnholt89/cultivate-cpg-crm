@@ -186,6 +186,13 @@ export default function BrandsPage() {
               >
               <Link
                 href={`/brands/${b.id}`}
+                onClick={(e) => {
+                  // A plain click opens the side panel; Ctrl/Cmd/Shift-click still opens the full Overview in a new tab/window.
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                  e.preventDefault();
+                  setPanelBrand(b);
+                  setPanelOpen(true);
+                }}
                 className="flex min-w-0 flex-1 items-center gap-4 px-4 py-4"
               >
                 {/* Initials avatar */}
@@ -228,7 +235,7 @@ export default function BrandsPage() {
           })}
         </div>
       )}
-      <BrandQuickPanel brand={panelBrand} open={panelOpen} onClose={closePanel} />
+      <BrandQuickPanel brand={panelBrand} open={panelOpen} onClose={closePanel} canEdit={role === "admin" || role === "rep"} />
     </div>
   );
 }
