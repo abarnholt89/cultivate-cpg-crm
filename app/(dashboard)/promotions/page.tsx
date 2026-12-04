@@ -8,6 +8,9 @@ import { Combobox } from "@/components/ui/combobox";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import * as XLSX from "xlsx";
+import { exportPromoMatrixExcel } from "@/lib/promoMatrixExport";
+import PromoMatrixGrouped from "@/components/promotions/PromoMatrixGrouped";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 
 type Role = "admin" | "rep" | "client" | null;
 
@@ -531,6 +534,8 @@ function PromotionsInner() {
 
   // View mode (Feature 3)
   const [viewMode, setViewMode] = useState<"list" | "matrix">("matrix");
+  // Matrix sub-tab: the original matrix, or grouped by distributor and retailer.
+  const [matrixTab, setMatrixTab] = useState<"raw" | "grouped">("raw");
   const [calYear, setCalYear] = useState<number>(new Date().getFullYear());
 
   // Bulk builder (Feature 2)
@@ -1476,6 +1481,53 @@ function PromotionsInner() {
 
   // ── Render: matrix view ────────────────────────────────────────────────────
 
+  // "New Style" export (CSV): laid out like the shared Promo Matrix sheet. Uses the
+  // same filters as the matrix; the Distributor section is always included.
+  // Export file name: "{Brand Name}_{Year}_Promo", or "All Brands_…" with no brand filter.
+  function exportFileName(ext: "csv" | "xlsx") {
+    const brand = brandFilter === "all" ? "All Brands" : brandFilter.replace(/[/\\:*?"<>|]+/g, "").trim() || "All Brands";
+    return `${brand}_${calYear}_Promo.${ext}`;
+  }
+
+  // Rows for the "By Distributor and Retailer" tab and the New Style export.
+  // Same filters as the matrix; the Distributor section ignores the retailer filter.
+  const groupedMatrixRows = useMemo(() => {
+    const base = (r: PromotionRow) =>
+      r.promo_year === calYear &&
+      (!hideEdlp || !isEdlpEdlc(r)) &&
+      (brandFilter === "all" || r.brand_name === brandFilter) &&
+      (statusFilter === "all" || r.promo_status === statusFilter) &&
+      (repFilter === "all" || (r.cultivate_rep || "") === repFilter);
+    return {
+      distributorRows: promotionsActive.filter((r) => base(r) && isDistributorRow(r)),
+      retailerRows: promotionsActive.filter(
+        (r) => base(r) && !isDistributorRow(r) && (retailerFilter === "all" || r.retailer_name === retailerFilter)
+      ),
+    };
+  }, [promotionsActive, calYear, hideEdlp, brandFilter, retailerFilter, statusFilter, repFilter]);
+  const brandLabel = brandFilter === "all" ? "All Brands" : brandFilter;
+
+  const [styledExporting, setStyledExporting] = useState(false);
+  async function exportStyled() {
+    const { distributorRows, retailerRows } = groupedMatrixRows;
+    const opts = {
+      brandLabel,
+      year: calYear,
+      distributorRows,
+      retailerRows,
+      fileName: exportFileName("xlsx"),
+    };
+    setStyledExporting(true);
+    try {
+      await exportPromoMatrixExcel(opts);
+    } catch (e) {
+      alert(`Export failed: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setStyledExporting(false);
+    }
+  }
+
+  // "Old Style" export: the original flat layout, saved as CSV.
   function exportToExcel() {
     const MONTH_LABELS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
     const EMPTY_MONTHS = Array(12).fill("") as string[];
@@ -1520,10 +1572,7 @@ function PromotionsInner() {
     ws["!cols"] = [{ wch: 28 }, { wch: 24 }, { wch: 40 }, { wch: 16 }, ...Array.from({ length: 12 }, () => ({ wch: 18 }))];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, `Promo Matrix ${calYear}`);
-    const brandSlug = brandFilter === "all"
-      ? "All-Brands"
-      : brandFilter.replace(/[/\\:*?"<>|]+/g, "").replace(/\s+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "") || "All-Brands";
-    XLSX.writeFile(wb, `promo-matrix-${brandSlug}-${calYear}.xlsx`);
+    XLSX.writeFile(wb, exportFileName("csv"), { bookType: "csv" });
   }
 
   function renderMatrix() {
@@ -1658,14 +1707,55 @@ function PromotionsInner() {
               Show OIs
             </label>
           )}
-          <button
-            onClick={exportToExcel}
-            className="ml-auto px-4 py-1.5 rounded-lg text-sm border border-border text-muted-foreground hover:text-foreground transition-colors"
-          >
-            Export to Excel
-          </button>
+          <div className="ml-auto">
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  disabled={styledExporting}
+                  className="inline-flex items-center gap-2 px-4 py-1.5 rounded-lg text-sm font-medium transition-colors hover:opacity-90 disabled:opacity-50"
+                  style={{ background: "#123b52", color: "#78f5cd" }}
+                >
+                  {styledExporting ? "Exporting…" : "Export"}
+                  <svg width="10" height="6" viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onSelect={() => exportToExcel()}>Export to CSV (Old Style)</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => exportStyled()}>Export to Excel (New Style)</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
         </div>
 
+        {/* Matrix sub-tabs */}
+        <div role="tablist" className="flex gap-2 border-b" style={{ borderColor: "var(--border)" }}>
+          {([["raw", "Raw View"], ["grouped", "By Distributor and Retailer"]] as const).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={matrixTab === key}
+              onClick={() => setMatrixTab(key)}
+              className="-mb-px border-b-2 px-3 pb-2 text-sm font-medium transition-colors"
+              style={
+                matrixTab === key
+                  ? { borderColor: "var(--foreground)", color: "var(--foreground)" }
+                  : { borderColor: "transparent", color: "var(--muted-foreground)" }
+              }
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {matrixTab === "grouped" ? (
+          <PromoMatrixGrouped
+            brandLabel={brandLabel}
+            year={calYear}
+            distributorRows={groupedMatrixRows.distributorRows}
+            retailerRows={groupedMatrixRows.retailerRows}
+          />
+        ) : (<>
         {/* Distributor OI section */}
         {(showOis || role === "client") && oiMatrixData.length > 0 && (
           <div className="overflow-x-auto rounded-xl border" style={{ borderColor: "#7c5a2e" }}>
@@ -1730,6 +1820,7 @@ function PromotionsInner() {
             </table>
           </div>
         )}
+        </>)}
       </div>
     );
   }
