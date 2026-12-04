@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useRef, useState, Suspense } from "react";
 import { supabase } from "@/lib/supabaseClient";
 import BulkAddSheet from "@/components/promotions/BulkAddSheet";
 import AddPromotionSheet, { type AddPromotionInitial } from "@/components/promotions/AddPromotionSheet";
+import { Combobox } from "@/components/ui/combobox";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import * as XLSX from "xlsx";
@@ -90,6 +91,9 @@ type BrandOption = { id: string; name: string };
 // status, notes, promo_text). Strings throughout — coerced on save.
 type GroupEditForm = {
   promo_year: string;
+  promo_month: string;
+  cultivate_rep: string;
+  distributor: string;
   promo_name: string;
   promo_type: string;
   promo_status: string;
@@ -136,6 +140,76 @@ const YEAR_OPTIONS = [
 ];
 
 const PROMO_TYPE_OPTIONS = ["EDLP","EDLC","Ad","Display","Demo","TPR","Digital","Other"] as const;
+// A filter dropdown you can also type into to search. "all" is the no-filter choice.
+const FILTER_ARROW: React.CSSProperties = {
+  border: "1px solid var(--border)",
+  background: "var(--card)",
+  color: "var(--foreground)",
+  backgroundImage: "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='5' viewBox='0 0 8 5'%3E%3Cpath d='M0 0l4 5 4-5z' fill='%235f6368'/%3E%3C/svg%3E\")",
+  backgroundRepeat: "no-repeat",
+  backgroundPosition: "right 12px center",
+  backgroundSize: "8px 5px",
+};
+function FilterCombo({ value, onSelect, allLabel, options, width }: {
+  value: string;
+  onSelect: (v: string) => void;
+  allLabel: string;
+  options: { value: string; label: string }[];
+  width: string;
+}) {
+  return (
+    <Combobox
+      className={width}
+      value={value}
+      onSelect={onSelect}
+      options={[{ value: "all", label: allLabel }, ...options]}
+      placeholder={allLabel}
+      emptyText="No matches"
+      inputClassName="h-9 rounded-lg pl-3 pr-8 text-sm md:text-sm shadow-none"
+      inputStyle={FILTER_ARROW}
+    />
+  );
+}
+
+// Edit pop-ups: one spreadsheet-style row, same look as the Add Promotion sheet.
+const EDIT_CELL = "w-full h-[30px] px-2 bg-transparent text-foreground outline-none border-0 rounded-none text-[13px]";
+function EditSheet({ cols }: { cols: { label: string; width: number; required?: boolean; node: React.ReactNode }[] }) {
+  const total = cols.reduce((n, c) => n + c.width, 0);
+  return (
+    <div className="overflow-x-auto rounded-md border" style={{ borderColor: "var(--border)" }}>
+      <table className="border-collapse text-[13px] table-fixed" style={{ width: total }}>
+        <thead>
+          <tr>
+            {cols.map((c) => (
+              <th key={c.label} className="border px-2 h-[30px] text-left font-semibold text-foreground truncate bg-muted"
+                style={{ borderColor: "var(--border)", width: c.width }}>
+                {c.label}{c.required && <span className="text-red-600"> *</span>}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            {cols.map((c) => (
+              <td key={c.label} className="border p-0 h-[30px] align-middle focus-within:outline focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-[#1a73e8]"
+                style={{ borderColor: "var(--border)", background: "var(--background)" }}>
+                {c.node}
+              </td>
+            ))}
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+// Dropdown choices plus the saved value when it isn't one of them, so editing an
+// older promotion never shows (or saves) a different value than it has.
+function withCurrent(options: readonly string[], current: string): string[] {
+  const list = options.filter(Boolean) as string[];
+  return current && !list.includes(current) ? [current, ...list] : list;
+}
+
 const PROMO_NAME_OPTIONS = ["TPR","MCB","OI","Demos","Slotting","OI + MCB","BOGO","Scan","AD","EDLP","EDLC"] as const;
 
 // ── helpers ───────────────────────────────────────────────────────────────────
@@ -914,6 +988,7 @@ function PromotionsInner() {
     }
 
     const fields: Array<keyof GroupEditForm> = [
+      "cultivate_rep", "distributor",
       "promo_name", "promo_type", "promo_status",
       "start_date", "end_date",
       "discount_percent", "discount_amount",
@@ -925,7 +1000,9 @@ function PromotionsInner() {
       start_date: "", end_date: "",
       discount_percent: "", discount_amount: "",
       promo_text_raw: "", notes: "",
+      cultivate_rep: "", distributor: "",
       promo_year: String(pg.promo_year),
+      promo_month: String(pg.promo_month),
     };
     for (const f of fields) {
       const v = f === "start_date" || f === "end_date"
@@ -1010,6 +1087,10 @@ function PromotionsInner() {
         // Moving the whole promotion to another year; never blank it.
         if (!/^\d{4}$/.test(raw)) continue;
         payload[k] = Number(raw);
+      } else if (k === "promo_month") {
+        const m = Number(raw);
+        if (!Number.isInteger(m) || m < 1 || m > 12) continue;
+        payload[k] = m;
       } else if (k === "discount_percent" || k === "discount_amount") {
         payload[k] = raw === "" ? null : Number(raw);
       } else if (k === "start_date" || k === "end_date") {
@@ -1064,6 +1145,7 @@ function PromotionsInner() {
       for (const k of dirty) {
         const v = payload[k];
         if (k === "promo_year") { if (typeof v === "number") merged.promo_year = v; }
+        else if (k === "promo_month") { if (typeof v === "number") merged.promo_month = v; }
         else if (k === "discount_percent" || k === "discount_amount") merged[k] = v as number | null;
         else if (k === "promo_type" || k === "promo_status") merged[k] = (v as string | null) ?? "";
         else (merged as Record<string, unknown>)[k] = v;
@@ -1654,8 +1736,6 @@ function PromotionsInner() {
 
   // ── JSX ────────────────────────────────────────────────────────────────────
 
-  const selectCls = "rounded-lg px-3 py-2 text-sm focus:outline-none";
-  const selectStyle = { border: "1px solid var(--border)", background: "var(--card)", color: "var(--foreground)" };
 
   const subNavBrand = brandIdParam ? allBrands.find((b) => b.id === brandIdParam) ?? null : null;
 
@@ -1718,90 +1798,66 @@ function PromotionsInner() {
       {/* ── Inline edit modal ────────────────────────────────────────────── */}
       {editingRow && editForm && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" onClick={() => { setEditingRow(null); setEditForm(null); }}>
-          <div className="relative w-full max-w-2xl mx-4 rounded-xl border border-border bg-card shadow-xl p-6 space-y-4 max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+          <div className="relative w-full max-w-[min(96vw,1800px)] mx-4 rounded-xl border border-border bg-card shadow-xl p-6 space-y-4 max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between">
               <h2 className="text-lg font-semibold">Edit Promotion</h2>
               <button type="button" onClick={() => { setEditingRow(null); setEditForm(null); }} className="text-muted-foreground hover:text-foreground">✕</button>
             </div>
             {editError && <div className="text-sm text-red-600">{editError}</div>}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
-              <div className="space-y-1">
-                <label className="text-xs font-medium text-muted-foreground">Brand</label>
-                <select className="w-full border rounded px-2 py-1.5 text-sm" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} value={editForm.brand_id} onChange={(e) => setEditForm((f) => f ? { ...f, brand_id: e.target.value } : f)}>
+            <EditSheet cols={[
+              { label: "Brand", width: 180, required: true, node: (
+                <select className={EDIT_CELL} value={editForm.brand_id} onChange={(e) => setEditForm((f) => f ? { ...f, brand_id: e.target.value } : f)}>
                   <option value="">Select brand</option>
                   {allBrands.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-                </select>
-              </div>
-              {(["retailer_name", "distributor", "sku_description", "unit_upc"] as const).map((field) => (
-                <div key={field} className="space-y-1">
-                  <label className="text-xs font-medium text-muted-foreground capitalize">{field.replace(/_/g, " ")}</label>
-                  <input className="w-full border rounded px-2 py-1.5 text-sm" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} value={editForm[field]} onChange={(e) => setEditForm((f) => f ? { ...f, [field]: e.target.value } : f)} />
-                </div>
-              ))}
-              <div className="space-y-1">
-                <label className="text-xs font-medium text-muted-foreground">Rep</label>
-                <select className="w-full border rounded px-2 py-1.5 text-sm" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} value={editForm.cultivate_rep} onChange={(e) => setEditForm((f) => f ? { ...f, cultivate_rep: e.target.value } : f)}>
+                </select>) },
+              { label: "Retailer", width: 180, node: (
+                <input className={EDIT_CELL} value={editForm.retailer_name} onChange={(e) => setEditForm((f) => f ? { ...f, retailer_name: e.target.value } : f)} />) },
+              { label: "Distributor", width: 140, node: (
+                <input className={EDIT_CELL} value={editForm.distributor} onChange={(e) => setEditForm((f) => f ? { ...f, distributor: e.target.value } : f)} />) },
+              { label: "SKU", width: 220, node: (
+                <input className={EDIT_CELL} value={editForm.sku_description} onChange={(e) => setEditForm((f) => f ? { ...f, sku_description: e.target.value } : f)} />) },
+              { label: "UPC", width: 130, node: (
+                <input className={EDIT_CELL} value={editForm.unit_upc} onChange={(e) => setEditForm((f) => f ? { ...f, unit_upc: e.target.value } : f)} />) },
+              { label: "Rep", width: 150, node: (
+                <select className={EDIT_CELL} value={editForm.cultivate_rep} onChange={(e) => setEditForm((f) => f ? { ...f, cultivate_rep: e.target.value } : f)}>
                   <option value="">—</option>
-                  {repProfiles.map((r) => <option key={r.id} value={r.full_name}>{r.full_name}</option>)}
-                </select>
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs font-medium text-muted-foreground">Promo Type</label>
-                <select className="w-full border rounded px-2 py-1.5 text-sm" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} value={editForm.promo_type} onChange={(e) => setEditForm((f) => f ? { ...f, promo_type: e.target.value } : f)}>
+                  {withCurrent(repProfiles.map((r) => r.full_name), editForm.cultivate_rep).map((v) => <option key={v} value={v}>{v}</option>)}
+                </select>) },
+              { label: "Promo Type", width: 120, node: (
+                <select className={EDIT_CELL} value={editForm.promo_type} onChange={(e) => setEditForm((f) => f ? { ...f, promo_type: e.target.value } : f)}>
                   <option value="">—</option>
-                  {PROMO_TYPE_OPTIONS.map((v) => <option key={v} value={v}>{v}</option>)}
-                </select>
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs font-medium text-muted-foreground">Promo Name</label>
-                <select className="w-full border rounded px-2 py-1.5 text-sm" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} value={editForm.promo_name} onChange={(e) => setEditForm((f) => f ? { ...f, promo_name: e.target.value } : f)}>
+                  {withCurrent(PROMO_TYPE_OPTIONS, editForm.promo_type).map((v) => <option key={v} value={v}>{v}</option>)}
+                </select>) },
+              { label: "Promo Name", width: 120, node: (
+                <select className={EDIT_CELL} value={editForm.promo_name} onChange={(e) => setEditForm((f) => f ? { ...f, promo_name: e.target.value } : f)}>
                   <option value="">—</option>
-                  {PROMO_NAME_OPTIONS.map((v) => <option key={v} value={v}>{v}</option>)}
-                </select>
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs font-medium text-muted-foreground">Promo Status</label>
-                <select className="w-full border rounded px-2 py-1.5 text-sm" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} value={editForm.promo_status} onChange={(e) => setEditForm((f) => f ? { ...f, promo_status: e.target.value } : f)}>
-                  {["planned","submitted","live","completed"].map((v) => <option key={v} value={v}>{v}</option>)}
-                </select>
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs font-medium text-muted-foreground">Promo Year</label>
-                <select className="w-full border rounded px-2 py-1.5 text-sm" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} value={editForm.promo_year} onChange={(e) => setEditForm((f) => f ? { ...f, promo_year: e.target.value } : f)}>
-                  {YEAR_OPTIONS.filter((o) => o.value).concat(YEAR_OPTIONS.some((o) => o.value === editForm.promo_year) ? [] : [{ value: editForm.promo_year, label: editForm.promo_year }]).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-                </select>
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs font-medium text-muted-foreground">Promo Month</label>
-                <select className="w-full border rounded px-2 py-1.5 text-sm" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} value={editForm.promo_month} onChange={(e) => setEditForm((f) => f ? { ...f, promo_month: e.target.value } : f)}>
+                  {withCurrent(PROMO_NAME_OPTIONS, editForm.promo_name).map((v) => <option key={v} value={v}>{v}</option>)}
+                </select>) },
+              { label: "Status", width: 120, node: (
+                <select className={EDIT_CELL} value={editForm.promo_status} onChange={(e) => setEditForm((f) => f ? { ...f, promo_status: e.target.value } : f)}>
+                  {withCurrent(["planned","submitted","live","completed"], editForm.promo_status).map((v) => <option key={v} value={v}>{v}</option>)}
+                </select>) },
+              { label: "Year", width: 90, node: (
+                <select className={EDIT_CELL} value={editForm.promo_year} onChange={(e) => setEditForm((f) => f ? { ...f, promo_year: e.target.value } : f)}>
+                  {withCurrent(YEAR_OPTIONS.map((o) => o.value), editForm.promo_year).map((v) => <option key={v} value={v}>{v}</option>)}
+                </select>) },
+              { label: "Month", width: 120, node: (
+                <select className={EDIT_CELL} value={editForm.promo_month} onChange={(e) => setEditForm((f) => f ? { ...f, promo_month: e.target.value } : f)}>
                   {Array.from({ length: 12 }, (_, i) => <option key={i + 1} value={String(i + 1)}>{monthLabelLong(i + 1)}</option>)}
-                </select>
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs font-medium text-muted-foreground">Start Date</label>
-                <input type="date" className="w-full border rounded px-2 py-1.5 text-sm" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} value={editForm.start_date} onChange={(e) => setEditForm((f) => f ? { ...f, start_date: e.target.value } : f)} />
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs font-medium text-muted-foreground">End Date</label>
-                <input type="date" className="w-full border rounded px-2 py-1.5 text-sm" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} value={editForm.end_date} onChange={(e) => setEditForm((f) => f ? { ...f, end_date: e.target.value } : f)} />
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs font-medium text-muted-foreground">Discount %</label>
-                <input type="number" step="0.01" className="w-full border rounded px-2 py-1.5 text-sm" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} value={editForm.discount_percent} onChange={(e) => setEditForm((f) => f ? { ...f, discount_percent: e.target.value } : f)} placeholder="Optional" />
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs font-medium text-muted-foreground">Discount $</label>
-                <input type="number" step="0.01" className="w-full border rounded px-2 py-1.5 text-sm" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} value={editForm.discount_amount} onChange={(e) => setEditForm((f) => f ? { ...f, discount_amount: e.target.value } : f)} placeholder="Optional" />
-              </div>
-              <div className="space-y-1 md:col-span-2">
-                <label className="text-xs font-medium text-muted-foreground">Promo Text</label>
-                <textarea rows={2} className="w-full border rounded px-2 py-1.5 text-sm" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} value={editForm.promo_text_raw} onChange={(e) => setEditForm((f) => f ? { ...f, promo_text_raw: e.target.value } : f)} />
-              </div>
-              <div className="space-y-1 md:col-span-2">
-                <label className="text-xs font-medium text-muted-foreground">Notes</label>
-                <textarea rows={2} className="w-full border rounded px-2 py-1.5 text-sm" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} value={editForm.notes} onChange={(e) => setEditForm((f) => f ? { ...f, notes: e.target.value } : f)} />
-              </div>
-            </div>
+                </select>) },
+              { label: "Start Date", width: 140, node: (
+                <input type="date" className={EDIT_CELL} value={editForm.start_date} onChange={(e) => setEditForm((f) => f ? { ...f, start_date: e.target.value } : f)} />) },
+              { label: "End Date", width: 140, node: (
+                <input type="date" className={EDIT_CELL} value={editForm.end_date} onChange={(e) => setEditForm((f) => f ? { ...f, end_date: e.target.value } : f)} />) },
+              { label: "Discount %", width: 90, node: (
+                <input type="number" step="0.01" className={EDIT_CELL} value={editForm.discount_percent} onChange={(e) => setEditForm((f) => f ? { ...f, discount_percent: e.target.value } : f)} />) },
+              { label: "Discount $", width: 90, node: (
+                <input type="number" step="0.01" className={EDIT_CELL} value={editForm.discount_amount} onChange={(e) => setEditForm((f) => f ? { ...f, discount_amount: e.target.value } : f)} />) },
+              { label: "Promo Text", width: 220, node: (
+                <input className={EDIT_CELL} value={editForm.promo_text_raw} onChange={(e) => setEditForm((f) => f ? { ...f, promo_text_raw: e.target.value } : f)} />) },
+              { label: "Notes", width: 220, node: (
+                <input className={EDIT_CELL} value={editForm.notes} onChange={(e) => setEditForm((f) => f ? { ...f, notes: e.target.value } : f)} />) },
+            ]} />
             <div className="flex items-center gap-3 pt-2">
               <button type="button" onClick={handleSaveEdit} disabled={editSaving} className="px-4 py-2 rounded text-sm font-medium text-white disabled:opacity-50" style={{ background: "var(--foreground)" }}>
                 {editSaving ? "Saving…" : "Save Changes"}
@@ -1819,13 +1875,11 @@ function PromotionsInner() {
         const close = () => { setGroupEditing(null); setGroupEditForm(null); setGroupEditInitial(null); setGroupEditVaries({}); setGroupEditError(""); };
         const { pg, brandName, retailerName } = groupEditing;
         const skuCount = uniqueSkuCount(pg.rows);
-        const placeholderFor = (k: keyof GroupEditForm) =>
-          groupEditVaries[k] ? "(varies — leave blank to keep per-SKU)" : "";
         const set = (k: keyof GroupEditForm, v: string) =>
           setGroupEditForm((f) => f ? { ...f, [k]: v } : f);
         return (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" onClick={close}>
-            <div className="relative w-full max-w-2xl mx-4 rounded-xl border border-border bg-card shadow-xl p-6 space-y-4 max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+            <div className="relative w-full max-w-[min(96vw,1800px)] mx-4 rounded-xl border border-border bg-card shadow-xl p-6 space-y-4 max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
               <div>
                 <div className="flex items-center justify-between">
                   <h2 className="text-lg font-semibold">Edit Promotion Group</h2>
@@ -1841,59 +1895,53 @@ function PromotionsInner() {
 
               {groupEditError && <div className="text-sm text-red-600">{groupEditError}</div>}
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
-                <div className="space-y-1">
-                  <label className="text-xs font-medium text-muted-foreground">Promo Name</label>
-                  <input className="w-full border rounded px-2 py-1.5 text-sm" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} value={groupEditForm.promo_name} placeholder={placeholderFor("promo_name")} onChange={(e) => set("promo_name", e.target.value)} />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-medium text-muted-foreground">Promo Type (TPR type)</label>
-                  <select className="w-full border rounded px-2 py-1.5 text-sm" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} value={groupEditForm.promo_type} onChange={(e) => set("promo_type", e.target.value)}>
-                    {groupEditVaries.promo_type && <option value="">{placeholderFor("promo_type")}</option>}
-                    {["TPR","Feature","Display","Digital","Distributor OI","Other"].map((v) => <option key={v} value={v}>{v}</option>)}
-                  </select>
-                </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-medium text-muted-foreground">Promo Status</label>
-                  <select className="w-full border rounded px-2 py-1.5 text-sm" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} value={groupEditForm.promo_status} onChange={(e) => set("promo_status", e.target.value)}>
-                    {groupEditVaries.promo_status && <option value="">{placeholderFor("promo_status")}</option>}
-                    {["planned","submitted","live","completed"].map((v) => <option key={v} value={v}>{v}</option>)}
-                  </select>
-                </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-medium text-muted-foreground">Promo Year</label>
-                  <select className="w-full border rounded px-2 py-1.5 text-sm" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} value={groupEditForm.promo_year} onChange={(e) => set("promo_year", e.target.value)}>
-                    {YEAR_OPTIONS.filter((o) => o.value).concat(YEAR_OPTIONS.some((o) => o.value === groupEditForm.promo_year) ? [] : [{ value: groupEditForm.promo_year, label: groupEditForm.promo_year }]).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-                  </select>
-                </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-medium text-muted-foreground">Start Date</label>
-                  <input type="date" className="w-full border rounded px-2 py-1.5 text-sm" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} value={groupEditForm.start_date} placeholder={placeholderFor("start_date")} onChange={(e) => set("start_date", e.target.value)} />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-medium text-muted-foreground">End Date</label>
-                  <input type="date" className="w-full border rounded px-2 py-1.5 text-sm" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} value={groupEditForm.end_date} placeholder={placeholderFor("end_date")} onChange={(e) => set("end_date", e.target.value)} />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-medium text-muted-foreground">
-                    Discount %{pg.promo_type === "Distributor OI" ? " (OI %)" : ""}
-                  </label>
-                  <input type="number" step="0.01" className="w-full border rounded px-2 py-1.5 text-sm" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} value={groupEditForm.discount_percent} placeholder={placeholderFor("discount_percent") || "Optional"} onChange={(e) => set("discount_percent", e.target.value)} />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-medium text-muted-foreground">Discount $</label>
-                  <input type="number" step="0.01" className="w-full border rounded px-2 py-1.5 text-sm" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} value={groupEditForm.discount_amount} placeholder={placeholderFor("discount_amount") || "Optional"} onChange={(e) => set("discount_amount", e.target.value)} />
-                </div>
-                <div className="space-y-1 md:col-span-2">
-                  <label className="text-xs font-medium text-muted-foreground">Promo Text</label>
-                  <textarea rows={2} className="w-full border rounded px-2 py-1.5 text-sm" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} value={groupEditForm.promo_text_raw} placeholder={placeholderFor("promo_text_raw")} onChange={(e) => set("promo_text_raw", e.target.value)} />
-                </div>
-                <div className="space-y-1 md:col-span-2">
-                  <label className="text-xs font-medium text-muted-foreground">Notes</label>
-                  <textarea rows={2} className="w-full border rounded px-2 py-1.5 text-sm" style={{ borderColor: "var(--border)", background: "var(--secondary)", color: "var(--foreground)" }} value={groupEditForm.notes} placeholder={placeholderFor("notes")} onChange={(e) => set("notes", e.target.value)} />
-                </div>
-              </div>
-
+              <EditSheet cols={[
+                { label: "Promo Name", width: 130, node: (
+                  <select className={EDIT_CELL} value={groupEditForm.promo_name} onChange={(e) => set("promo_name", e.target.value)}>
+                    <option value="">{groupEditVaries.promo_name ? "(varies)" : "—"}</option>
+                    {withCurrent(PROMO_NAME_OPTIONS, groupEditForm.promo_name).map((v) => <option key={v} value={v}>{v}</option>)}
+                  </select>) },
+                { label: "Promo Type", width: 120, node: (
+                  <select className={EDIT_CELL} value={groupEditForm.promo_type} onChange={(e) => set("promo_type", e.target.value)}>
+                    {groupEditVaries.promo_type && <option value="">(varies)</option>}
+                    {withCurrent(PROMO_TYPE_OPTIONS, groupEditForm.promo_type).map((v) => <option key={v} value={v}>{v}</option>)}
+                  </select>) },
+                { label: "Status", width: 120, node: (
+                  <select className={EDIT_CELL} value={groupEditForm.promo_status} onChange={(e) => set("promo_status", e.target.value)}>
+                    {groupEditVaries.promo_status && <option value="">(varies)</option>}
+                    {withCurrent(["planned","submitted","live","completed"], groupEditForm.promo_status).map((v) => <option key={v} value={v}>{v}</option>)}
+                  </select>) },
+                { label: "Rep", width: 150, node: (
+                  <select className={EDIT_CELL} value={groupEditForm.cultivate_rep} onChange={(e) => set("cultivate_rep", e.target.value)}>
+                    <option value="">{groupEditVaries.cultivate_rep ? "(varies)" : "—"}</option>
+                    {withCurrent(repProfiles.map((r) => r.full_name), groupEditForm.cultivate_rep).map((v) => <option key={v} value={v}>{v}</option>)}
+                  </select>) },
+                { label: "Distributor", width: 140, node: (
+                  <input className={EDIT_CELL} value={groupEditForm.distributor} placeholder={groupEditVaries.distributor ? "(varies)" : ""} onChange={(e) => set("distributor", e.target.value)} />) },
+                { label: "Year", width: 90, node: (
+                  <select className={EDIT_CELL} value={groupEditForm.promo_year} onChange={(e) => set("promo_year", e.target.value)}>
+                    {withCurrent(YEAR_OPTIONS.map((o) => o.value), groupEditForm.promo_year).map((v) => <option key={v} value={v}>{v}</option>)}
+                  </select>) },
+                { label: "Month", width: 120, node: (
+                  <select className={EDIT_CELL} value={groupEditForm.promo_month} onChange={(e) => set("promo_month", e.target.value)}>
+                    {Array.from({ length: 12 }, (_, i) => <option key={i + 1} value={String(i + 1)}>{monthLabelLong(i + 1)}</option>)}
+                  </select>) },
+                { label: "Start Date", width: 140, node: (
+                  <input type="date" className={EDIT_CELL} value={groupEditForm.start_date} onChange={(e) => set("start_date", e.target.value)} />) },
+                { label: "End Date", width: 140, node: (
+                  <input type="date" className={EDIT_CELL} value={groupEditForm.end_date} onChange={(e) => set("end_date", e.target.value)} />) },
+                { label: pg.promo_type === "Distributor OI" ? "Discount % (OI)" : "Discount %", width: 100, node: (
+                  <input type="number" step="0.01" className={EDIT_CELL} value={groupEditForm.discount_percent} placeholder={groupEditVaries.discount_percent ? "(varies)" : ""} onChange={(e) => set("discount_percent", e.target.value)} />) },
+                { label: "Discount $", width: 100, node: (
+                  <input type="number" step="0.01" className={EDIT_CELL} value={groupEditForm.discount_amount} placeholder={groupEditVaries.discount_amount ? "(varies)" : ""} onChange={(e) => set("discount_amount", e.target.value)} />) },
+                { label: "Promo Text", width: 220, node: (
+                  <input className={EDIT_CELL} value={groupEditForm.promo_text_raw} placeholder={groupEditVaries.promo_text_raw ? "(varies)" : ""} onChange={(e) => set("promo_text_raw", e.target.value)} />) },
+                { label: "Notes", width: 220, node: (
+                  <input className={EDIT_CELL} value={groupEditForm.notes} placeholder={groupEditVaries.notes ? "(varies)" : ""} onChange={(e) => set("notes", e.target.value)} />) },
+              ]} />
+              {Object.values(groupEditVaries).some(Boolean) && (
+                <div className="text-xs text-muted-foreground">&quot;(varies)&quot; means the SKUs have different values. Leave it blank to keep each SKU&apos;s own value.</div>
+              )}
               <div className="flex items-center gap-3 pt-2">
                 <button type="button" onClick={handleSaveGroupEdit} disabled={groupEditSaving} className="px-4 py-2 rounded text-sm font-medium text-white disabled:opacity-50" style={{ background: "var(--foreground)" }}>
                   {groupEditSaving ? "Saving…" : `Save Changes to ${skuCount} SKU${skuCount === 1 ? "" : "s"}`}
@@ -1941,36 +1989,21 @@ function PromotionsInner() {
 
       {/* Filters */}
       <div className="flex flex-wrap gap-3 items-center">
-        <select value={brandFilter} onChange={(e) => setBrandFilter(e.target.value)} className={selectCls} style={selectStyle}>
-          <option value="all">All Brands</option>
-          {brands.map((b) => <option key={b} value={b}>{b}</option>)}
-        </select>
-        <select value={retailerFilter} onChange={(e) => setRetailerFilter(e.target.value)} className={selectCls} style={selectStyle}>
-          <option value="all">All Retailers</option>
-          {retailers.map((r) => <option key={r} value={r}>{r}</option>)}
-        </select>
-        <select value={monthFilter} onChange={(e) => setMonthFilter(e.target.value)} className={selectCls} style={selectStyle}>
-          <option value="all">All Months</option>
-          {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => <option key={m} value={String(m)}>{monthLabel(m)}</option>)}
-        </select>
-        <select value={yearFilter} onChange={(e) => setYearFilter(e.target.value)} className={selectCls} style={selectStyle}>
-          <option value="all">All Years</option>
-          {years.map((y) => <option key={y} value={String(y)}>{y}</option>)}
-        </select>
-        <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className={selectCls} style={selectStyle}>
-          <option value="all">All Statuses</option>
-          {statuses.map((s) => <option key={s} value={s}>{s}</option>)}
-        </select>
-        <select value={scopeFilter} onChange={(e) => setScopeFilter(e.target.value)} className={selectCls} style={selectStyle}>
-          <option value="all">All Scopes</option>
-          <option value="retailer">Retailer</option>
-          <option value="distributor">Distributor</option>
-        </select>
+        <FilterCombo width="w-56" value={brandFilter} onSelect={setBrandFilter} allLabel="All Brands"
+          options={brands.map((b) => ({ value: b, label: b }))} />
+        <FilterCombo width="w-56" value={retailerFilter} onSelect={setRetailerFilter} allLabel="All Retailers"
+          options={retailers.map((r) => ({ value: r, label: r }))} />
+        <FilterCombo width="w-40" value={monthFilter} onSelect={setMonthFilter} allLabel="All Months"
+          options={Array.from({ length: 12 }, (_, i) => i + 1).map((m) => ({ value: String(m), label: monthLabel(m) }))} />
+        <FilterCombo width="w-36" value={yearFilter} onSelect={setYearFilter} allLabel="All Years"
+          options={years.map((y) => ({ value: String(y), label: String(y) }))} />
+        <FilterCombo width="w-40" value={statusFilter} onSelect={setStatusFilter} allLabel="All Statuses"
+          options={statuses.map((st) => ({ value: st, label: st }))} />
+        <FilterCombo width="w-40" value={scopeFilter} onSelect={setScopeFilter} allLabel="All Scopes"
+          options={[{ value: "retailer", label: "Retailer" }, { value: "distributor", label: "Distributor" }]} />
         {(role === "admin" || role === "rep") && (
-          <select value={repFilter} onChange={(e) => setRepFilter(e.target.value)} className={selectCls} style={selectStyle}>
-            <option value="all">All Reps</option>
-            {reps.map((r) => <option key={r} value={r}>{r}</option>)}
-          </select>
+          <FilterCombo width="w-48" value={repFilter} onSelect={setRepFilter} allLabel="All Reps"
+            options={reps.map((r) => ({ value: r, label: r }))} />
         )}
         {/* Feature 1: EDLP/EDLC toggle */}
         <label className="flex items-center gap-2 text-sm text-muted-foreground cursor-pointer select-none">
