@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { supabase } from "@/lib/supabaseClient";
 
@@ -10,9 +10,16 @@ import { supabase } from "@/lib/supabaseClient";
 
 type Brand = { id: string; name: string };
 
-const OTHER_SECTIONS: { label: string; path: string }[] = [
-  { label: "Retailers", path: "/retailers" },
+// "Products" opens a small menu: Products / APL / DC Assortment (the brand's Products page tabs).
+const PRODUCT_TABS: { label: string; path: string }[] = [
   { label: "Products", path: "/products" },
+  { label: "APL", path: "/products?tab=apl" },
+  { label: "DC Assortment", path: "/products?tab=dc" },
+];
+
+const OTHER_SECTIONS: { label: string; path: string; menu?: typeof PRODUCT_TABS }[] = [
+  { label: "Retailers", path: "/retailers" },
+  { label: "Products", path: "/products", menu: PRODUCT_TABS },
   { label: "Category Review", path: "/category-review" },
   { label: "Promotions", path: "/promotions" },
 ];
@@ -119,6 +126,19 @@ export default function BrandQuickPanel({ brand, open, onClose }: { brand: Brand
   // Loaded data is tagged with its brand id, so switching brands shows "loading" until it arrives.
   const [loaded, setLoaded] = useState<{ brandId: string; data: PanelData } | null>(null);
   const data = brand && loaded?.brandId === brand.id ? loaded.data : null;
+  const [productsMenuFor, setProductsMenuFor] = useState<string | null>(null);
+  const productsMenuOpen = !!brand && open && productsMenuFor === brand.id;
+  const productsMenuRef = useRef<HTMLDivElement>(null);
+
+  // Click outside the Products menu closes it.
+  useEffect(() => {
+    if (!productsMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (productsMenuRef.current && !productsMenuRef.current.contains(e.target as Node)) setProductsMenuFor(null);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [productsMenuOpen]);
   const loading = !!brand && !data;
 
   useEffect(() => {
@@ -132,10 +152,14 @@ export default function BrandQuickPanel({ brand, open, onClose }: { brand: Brand
   // Esc closes the panel.
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (productsMenuOpen) setProductsMenuFor(null);
+      else onClose();
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  }, [open, onClose, productsMenuOpen]);
 
   const base = brand ? `/brands/${brand.id}` : "#";
   const stats: { label: string; value: number | undefined; href: string }[] = [
@@ -183,16 +207,49 @@ export default function BrandQuickPanel({ brand, open, onClose }: { brand: Brand
           </div>
 
           <div className="mt-3 flex gap-2">
-            {OTHER_SECTIONS.map((s) => (
-              <Link
-                key={s.label}
-                href={`${base}${s.path}`}
-                className="flex-1 whitespace-nowrap rounded-md px-2 py-2 text-center text-sm font-medium transition hover:opacity-90"
-                style={{ background: "#78f5cd", color: "#123b52" }}
-              >
-                {s.label}
-              </Link>
-            ))}
+            {OTHER_SECTIONS.map((s) =>
+              s.menu ? (
+                <div key={s.label} className="relative flex-1" ref={productsMenuRef}>
+                  <button
+                    type="button"
+                    onClick={() => setProductsMenuFor((cur) => (cur === brand?.id ? null : brand?.id ?? null))}
+                    aria-haspopup="menu"
+                    aria-expanded={productsMenuOpen}
+                    className="flex w-full items-center justify-center gap-1 whitespace-nowrap rounded-md px-2 py-2 text-sm font-medium transition hover:opacity-90"
+                    style={{ background: "#78f5cd", color: "#123b52" }}
+                  >
+                    {s.label}
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
+                      className={`transition-transform ${productsMenuOpen ? "rotate-180" : ""}`}>
+                      <path d="M6 9l6 6 6-6" />
+                    </svg>
+                  </button>
+                  {productsMenuOpen && (
+                    <div role="menu" className="absolute left-0 top-full z-10 mt-1 w-44 overflow-hidden rounded-lg border border-border bg-card py-1 shadow-lg">
+                      {s.menu.map((m) => (
+                        <Link
+                          key={m.label}
+                          role="menuitem"
+                          href={`${base}${m.path}`}
+                          className="block px-4 py-2 text-sm text-foreground transition hover:bg-secondary"
+                        >
+                          {m.label}
+                        </Link>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <Link
+                  key={s.label}
+                  href={`${base}${s.path}`}
+                  className="flex-1 whitespace-nowrap rounded-md px-2 py-2 text-center text-sm font-medium transition hover:opacity-90"
+                  style={{ background: "#78f5cd", color: "#123b52" }}
+                >
+                  {s.label}
+                </Link>
+              )
+            )}
           </div>
         </div>
 

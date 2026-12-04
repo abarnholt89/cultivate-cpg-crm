@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabaseClient";
 
@@ -19,6 +19,19 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const [role, setRole] = useState<Role>(null);
   const [clientBrandId, setClientBrandId] = useState<string | null>(null);
   const [inboxCount, setInboxCount] = useState(0);
+  // Products menu in the top navigation (Products / APL / DC Assortment)
+  const [productsMenuOpen, setProductsMenuOpen] = useState(false);
+  const productsMenuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!productsMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (productsMenuRef.current && !productsMenuRef.current.contains(e.target as Node)) setProductsMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setProductsMenuOpen(false); };
+    document.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => { document.removeEventListener("mousedown", onDown); window.removeEventListener("keydown", onKey); };
+  }, [productsMenuOpen]);
 
   useEffect(() => {
     let mounted = true;
@@ -255,14 +268,45 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           </Link>
 
           {role !== "client" ? (
-            <Link href="/products" className={linkClass("/products")}>
-              <span className="relative inline-block pb-1">
-                Products
-                {isActive("/products") && (
-                  <span className="absolute -bottom-[17px] left-0 h-[3px] w-full rounded-full bg-primary" />
-                )}
-              </span>
-            </Link>
+            <div className="relative" ref={productsMenuRef}>
+              <button
+                type="button"
+                onClick={() => setProductsMenuOpen((v) => !v)}
+                aria-haspopup="menu"
+                aria-expanded={productsMenuOpen}
+                className={linkClass("/products")}
+              >
+                <span className="relative inline-flex items-center gap-1 pb-1">
+                  Products
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
+                    className={`transition-transform ${productsMenuOpen ? "rotate-180" : ""}`}>
+                    <path d="M6 9l6 6 6-6" />
+                  </svg>
+                  {isActive("/products") && (
+                    <span className="absolute -bottom-[17px] left-0 h-[3px] w-full rounded-full bg-primary" />
+                  )}
+                </span>
+              </button>
+              {productsMenuOpen && (
+                <div role="menu" className="absolute left-0 top-full z-50 mt-3 w-44 overflow-hidden rounded-lg border border-border bg-card py-1 shadow-lg">
+                  {[
+                    { label: "Products", href: "/products" },
+                    { label: "APL", href: "/products?tab=apl" },
+                    { label: "DC Assortment", href: "/products?tab=dc" },
+                  ].map((m) => (
+                    <Link
+                      key={m.label}
+                      role="menuitem"
+                      href={m.href}
+                      onClick={() => setProductsMenuOpen(false)}
+                      className="block px-4 py-2 text-sm text-foreground transition hover:bg-secondary"
+                    >
+                      {m.label}
+                    </Link>
+                  ))}
+                </div>
+              )}
+            </div>
           ) : null}
 
           {/* Contacts — stricter than the other internal links: admin/rep only,
