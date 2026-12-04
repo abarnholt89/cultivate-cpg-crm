@@ -429,12 +429,13 @@ export default function BrandQuickPanel({ brand, open, onClose, canEdit = false 
           {tab === "overview" ? (
           <>
 
-          <div className="space-y-2">
+          <div className="grid grid-cols-2 gap-2">
             {stats.map((s) => (
               <Link
                 key={s.label}
                 href={s.href}
-                className="flex items-center gap-3 rounded-lg border border-border px-3 py-2.5 transition hover:bg-secondary"
+                className="flex items-center gap-3 rounded-lg px-3 py-2.5 shadow-sm transition hover:brightness-95"
+                style={{ background: "#f3f6f8", border: "1px solid #c9d4dc" }}
               >
                 <span className="w-10 text-right text-2xl font-bold leading-none text-foreground">
                   {loading || s.value === undefined ? "–" : s.value}
