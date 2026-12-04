@@ -13,6 +13,7 @@ export type MatrixExportRow = {
   promo_type: string;
   promo_name: string | null;
   promo_text_raw: string | null;
+  notes: string | null;
   discount_percent: number | null;
   discount_amount: number | null;
 };
@@ -28,15 +29,61 @@ function money(n: number): string {
   return Number.isInteger(n) ? `$${n}` : `$${n.toFixed(2)}`;
 }
 
-/** "20% - $2 TPR_Scan (5/12-5/16)", leaving out any empty part and its separator. */
+// Words and numbers in a piece of text, ignoring case, punctuation and number
+// formatting ("$.82", "$0.82" and "0.820" all count as "0.82").
+const TOKEN = /\d*\.?\d+|[a-z]+/g;
+const norm = (t: string) => (/\d/.test(t) ? String(parseFloat(t)) : t);
+function tokens(text: string): string[] {
+  return (text.toLowerCase().match(TOKEN) ?? []).map(norm);
+}
+
+// Drop the words at the start of the text that the cell already says, plus any
+// leftover separators and brackets around what remains. "" if nothing new is left.
+function trimKnownStart(text: string, known: Set<string>): string {
+  const lower = text.toLowerCase();
+  let cut = text.length;
+  for (const m of lower.matchAll(TOKEN)) {
+    if (!known.has(norm(m[0]))) { cut = m.index ?? 0; break; }
+  }
+  let rest = text.slice(cut);
+  // Keep the "$", "." or "(" that belongs to the first new word, e.g. "($.82".
+  while (cut > 0 && /[$.(+]/.test(text[cut - 1])) { cut--; rest = text[cut] + rest; }
+  rest = rest.replace(/^[\s\-–—:;,·/|]+/, "").trim();
+  // Keep a "+" that joins the new part, e.g. "15% OI + 5 MCB" -> "+ 5 MCB".
+  if (/\+\s*$/.test(text.slice(0, cut)) && !rest.startsWith("+")) rest = `+ ${rest}`;
+  // Unwrap "( ... )" when the whole leftover is one bracketed part.
+  while (/^\(([^()]*)\)$/.test(rest)) rest = rest.slice(1, -1).trim();
+  return tokens(rest).length ? rest : "";
+}
+
+/**
+ * "20% - $2 TPR_Scan (5/12-5/16)", leaving out any empty part and its separator.
+ * Promo Text and Notes go in the brackets only when they add something the
+ * discount, type and name don't already say, with the repeated words at their
+ * start left out.
+ */
 export function promoCellText(r: MatrixExportRow): string {
   const discount = [
     r.discount_percent != null ? `${trimNumber(r.discount_percent)}%` : "",
     r.discount_amount != null ? money(r.discount_amount) : "",
   ].filter(Boolean).join(" - ");
-  const typeName = [r.promo_type?.trim(), r.promo_name?.trim()].filter(Boolean).join("_");
-  const text = r.promo_text_raw?.trim();
-  return [[discount, typeName].filter(Boolean).join(" "), text ? `(${text})` : ""].filter(Boolean).join(" ");
+  const type = r.promo_type?.trim() ?? "";
+  const name = r.promo_name?.trim() ?? "";
+  // Show type and name once when they're the same (e.g. "Distributor OI").
+  const typeName = (type.toLowerCase() === name.toLowerCase() ? [type] : [type, name]).filter(Boolean).join("_");
+  const main = [discount, typeName].filter(Boolean).join(" ");
+
+  const known = new Set(tokens(main));
+  const extras: string[] = [];
+  for (const raw of [r.promo_text_raw, r.notes]) {
+    const text = trimKnownStart(raw?.trim() ?? "", known);
+    if (!text) continue; // nothing new
+    if (extras.some((e) => e.toLowerCase() === text.toLowerCase())) continue; // same as Promo Text
+    extras.push(text);
+  }
+  // Brackets around the extra text, unless it already starts with its own.
+  const extra = extras.join(" · ");
+  return [main, extra ? (extra.startsWith("(") ? extra : `(${extra})`) : ""].filter(Boolean).join(" ");
 }
 
 export type SkuLine = { brand: string; sku: string; upc: string; months: string[][] };
