@@ -2315,15 +2315,41 @@ function BrandRetailersInner() {
                           }
                         }
                         if (show("messages") && msgPool.length > 0) {
-                          const shown = msgsOpen ? msgPool : msgPool.slice(0, 1);
+                          // Team members switch between the two streams with the tabs below;
+                          // clients only ever have the client-visible stream.
+                          const tabPool = isRepOrAdmin
+                            ? msgPool.filter((m) => (activeTab === "internal" ? m.visibility === "internal" : m.visibility !== "internal"))
+                            : msgPool;
+                          const shown = msgsOpen ? tabPool : tabPool.slice(0, 1);
+                          const tabBtn = (tab: "client" | "internal", label: string, count: number) => (
+                            <button
+                              type="button"
+                              role="tab"
+                              aria-selected={activeTab === tab}
+                              onClick={() => setCardTab((prev) => ({ ...prev, [r.id]: tab }))}
+                              className="-mb-px border-b-2 px-1 pb-1 font-medium transition-colors"
+                              style={
+                                activeTab === tab
+                                  ? { borderColor: "var(--foreground)", color: "var(--foreground)" }
+                                  : { borderColor: "transparent", color: "var(--muted-foreground)" }
+                              }
+                            >
+                              {label} {count}
+                            </button>
+                          );
                           items.push(
                             <div key="messages" className={`${rowCls} items-start`} style={rowStyle}>
                               {iconBox("var(--muted)", "var(--foreground)", mailIcon)}
                               <div className="min-w-0 flex-1 space-y-1">
                                 {isRepOrAdmin && (
-                                  <div className="text-xs flex gap-4" style={{ color: "var(--muted-foreground)" }}>
-                                    <span>Client-visible {clientMsgs.length}</span>
-                                    <span>Internal {internalMsgs.length}</span>
+                                  <div role="tablist" className="text-xs flex gap-4 border-b" style={{ borderColor: "var(--border)" }}>
+                                    {tabBtn("client", "Client-visible", clientMsgs.length)}
+                                    {tabBtn("internal", "Internal", internalMsgs.length)}
+                                  </div>
+                                )}
+                                {tabPool.length === 0 && (
+                                  <div className="text-xs" style={{ color: "var(--muted-foreground)" }}>
+                                    {activeTab === "internal" ? "No internal notes yet." : "No client-visible messages yet."}
                                   </div>
                                 )}
                                 <div className={`space-y-2 ${msgsOpen ? "max-h-80 overflow-y-auto pr-1" : ""}`}>
@@ -2342,14 +2368,14 @@ function BrandRetailersInner() {
                                     </div>
                                   ))}
                                 </div>
-                                {msgPool.length > 1 && (
+                                {tabPool.length > 1 && (
                                   <button
                                     type="button"
                                     className="text-xs underline"
                                     style={{ color: "var(--muted-foreground)" }}
                                     onClick={() => setMessagesExpanded((prev) => ({ ...prev, [r.id]: !msgsOpen }))}
                                   >
-                                    {msgsOpen ? "See less" : `See more (${msgPool.length - 1} older)`}
+                                    {msgsOpen ? "See less" : `See more (${tabPool.length - 1} older)`}
                                   </button>
                                 )}
                               </div>
