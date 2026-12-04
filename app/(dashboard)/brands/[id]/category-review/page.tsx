@@ -308,6 +308,19 @@ export default function BrandCategoryReviewPage() {
     return mergedRows.filter((row) => dismissedIds.has(row.category_review_id));
   }, [mergedRows, dismissedIds, isRepOrAdmin]);
 
+  // Dismissed tab follows the search box too.
+  const shownDismissedRows = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return dismissedRows;
+    return dismissedRows.filter((row) =>
+      row.retailer_name.toLowerCase().includes(q) ||
+      (row.retailer_category_review_name ?? "").toLowerCase().includes(q) ||
+      row.universal_category.toLowerCase().includes(q) ||
+      (row.universal_department ?? "").toLowerCase().includes(q)
+    );
+  }, [dismissedRows, search]);
+  const activeCount = filteredRows.length;
+
   const stats = useMemo(() => {
     const today = todayISO();
     const next30 = addDaysISO(today, 30);
@@ -419,7 +432,75 @@ export default function BrandCategoryReviewPage() {
         className="rounded-xl p-4 space-y-4"
         style={{ border: "1px solid var(--border)", background: "var(--card)" }}
       >
-        {filteredRows.length === 0 ? (
+        {/* Active / Dismissed tabs — Dismissed is team only */}
+        {isRepOrAdmin && (
+          <div role="tablist" className="flex gap-2 border-b" style={{ borderColor: "var(--border)" }}>
+            {([
+              [false, `Active (${activeCount})`],
+              [true, `Dismissed (${dismissedRows.length})`],
+            ] as const).map(([isDismissed, label]) => (
+              <button
+                key={label}
+                type="button"
+                role="tab"
+                aria-selected={dismissedSectionOpen === isDismissed}
+                onClick={() => setDismissedSectionOpen(isDismissed)}
+                className="-mb-px border-b-2 px-3 pb-2 text-sm font-medium transition-colors"
+                style={
+                  dismissedSectionOpen === isDismissed
+                    ? { borderColor: "var(--foreground)", color: "var(--foreground)" }
+                    : { borderColor: "transparent", color: "var(--muted-foreground)" }
+                }
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {isRepOrAdmin && dismissedSectionOpen ? (
+          shownDismissedRows.length === 0 ? (
+            <p className="text-sm" style={{ color: "var(--muted-foreground)" }}>
+              {dismissedRows.length === 0 ? "No dismissed reviews." : "No dismissed reviews match your search."}
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr style={{ borderBottom: "1px solid var(--border)", color: "var(--muted-foreground)" }}>
+                    <th className="text-left py-2 pr-4 font-medium align-middle">Retailer</th>
+                    <th className="text-left py-2 pr-4 font-medium align-middle">Retailer Review Name</th>
+                    <th className="text-left py-2 pr-4 font-medium align-middle">Department</th>
+                    <th className="text-left py-2 pr-4 font-medium align-middle">Universal Category</th>
+                    <th className="text-left py-2 pr-4 font-medium align-middle">Review Date</th>
+                    <th className="text-left py-2 pr-4 font-medium align-middle">Reset Date</th>
+                    <th className="w-20" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {shownDismissedRows.map((row, idx) => (
+                    <tr
+                      key={`dismissed-${row.category_review_id}-${idx}`}
+                      style={{ borderBottom: idx < shownDismissedRows.length - 1 ? "1px solid var(--border)" : undefined }}
+                    >
+                      <td className="py-3 pr-4 align-middle" style={{ color: "var(--foreground)" }}>{row.retailer_name}</td>
+                      <td className="py-3 pr-4 align-middle" style={{ color: "var(--foreground)" }}>{row.retailer_category_review_name || "—"}</td>
+                      <td className="py-3 pr-4 align-middle" style={{ color: "var(--muted-foreground)" }}>{row.universal_department || "—"}</td>
+                      <td className="py-3 pr-4 align-middle" style={{ color: "var(--foreground)" }}>{row.universal_category}</td>
+                      <td className="py-3 pr-4 align-middle" style={{ color: "var(--foreground)" }}>{prettyDate(row.review_date)}</td>
+                      <td className="py-3 pr-4 align-middle" style={{ color: "var(--foreground)" }}>{prettyDate(row.reset_date)}</td>
+                      <td className="py-3 text-right align-middle">
+                        <button className="text-xs underline" style={{ color: "var(--foreground)" }} onClick={() => undismiss(row)}>
+                          Restore
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )
+        ) : filteredRows.length === 0 ? (
           <p className="text-sm" style={{ color: "var(--muted-foreground)" }}>
             No category review rows match your current filters.
           </p>
@@ -584,64 +665,6 @@ export default function BrandCategoryReviewPage() {
         )}
       </div>
 
-      {/* Dismissed reviews — collapsible, reps/admins only */}
-      {isRepOrAdmin && dismissedRows.length > 0 && (
-        <div>
-          <button
-            className="text-sm"
-            style={{ color: "var(--muted-foreground)" }}
-            onClick={() => setDismissedSectionOpen((v) => !v)}
-          >
-            {dismissedSectionOpen ? "▾" : "▸"} Dismissed reviews ({dismissedRows.length})
-          </button>
-
-          {dismissedSectionOpen && (
-            <div
-              className="mt-3 rounded-xl overflow-x-auto"
-              style={{ border: "1px solid var(--border)", background: "var(--card)" }}
-            >
-              <table className="w-full text-sm">
-                <thead>
-                  <tr style={{ borderBottom: "1px solid var(--border)", color: "var(--muted-foreground)" }}>
-                    <th className="text-left py-2 px-4 font-medium">Retailer</th>
-                    <th className="text-left py-2 px-4 font-medium">Review Name</th>
-                    <th className="text-left py-2 px-4 font-medium">Universal Category</th>
-                    <th className="text-left py-2 px-4 font-medium">Review Date</th>
-                    <th className="text-left py-2 px-4 font-medium">Reset Date</th>
-                    <th className="w-20" />
-                  </tr>
-                </thead>
-                <tbody>
-                  {dismissedRows.map((row, idx) => (
-                    <tr
-                      key={`dismissed-${idx}`}
-                      style={{
-                        borderBottom: idx < dismissedRows.length - 1 ? "1px solid var(--border)" : undefined,
-                        opacity: 0.65,
-                      }}
-                    >
-                      <td className="py-2.5 px-4" style={{ color: "var(--foreground)" }}>{row.retailer_name}</td>
-                      <td className="py-2.5 px-4" style={{ color: "var(--foreground)" }}>{row.retailer_category_review_name || "—"}</td>
-                      <td className="py-2.5 px-4" style={{ color: "var(--foreground)" }}>{row.universal_category}</td>
-                      <td className="py-2.5 px-4" style={{ color: "var(--foreground)" }}>{prettyDate(row.review_date)}</td>
-                      <td className="py-2.5 px-4" style={{ color: "var(--foreground)" }}>{prettyDate(row.reset_date)}</td>
-                      <td className="py-2.5 px-4 text-right">
-                        <button
-                          className="text-xs underline"
-                          style={{ color: "var(--muted-foreground)" }}
-                          onClick={() => undismiss(row)}
-                        >
-                          Restore
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      )}
     </div>
   );
 }
