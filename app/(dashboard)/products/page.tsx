@@ -1,10 +1,14 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import * as XLSX from "xlsx";
 import { supabase } from "@/lib/supabaseClient";
+import RetailerHeaders from "@/components/products/RetailerHeader";
+import MultiSelect from "@/components/ui/multi-select";
+import { Combobox } from "@/components/ui/combobox";
+import { DcExportButton, dcSheet, exportDcAssortment, exportFileName } from "@/components/products/DcExport";
 import { fetchInactiveBrandIds, isInactiveBrand } from "@/lib/activeBrands";
 
 type Role = "admin" | "rep" | "client" | null;
@@ -98,7 +102,16 @@ const mkBody = (left: number, w: number, bg: string, borderRight = false) => ({
 });
 
 
+// useSearchParams (for ?tab=apl / ?tab=dc links from the navigation) needs a Suspense boundary.
 export default function ProductsLibraryPage() {
+  return (
+    <Suspense fallback={<div className="p-6 text-sm text-muted-foreground">Loading products…</div>}>
+      <ProductsLibraryContent />
+    </Suspense>
+  );
+}
+
+function ProductsLibraryContent() {
   const router = useRouter();
 
   const [role, setRole] = useState<Role>(null);
@@ -109,7 +122,10 @@ export default function ProductsLibraryPage() {
   const [authorizedCounts, setAuthorizedCounts] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [brandFilter, setBrandFilter] = useState("");
+  // Brand filter checklist: none ticked = all brands.
+  const [brandFilters, setBrandFilters] = useState<string[]>([]);
+  const brandFilterSet = useMemo(() => new Set(brandFilters), [brandFilters]);
+  const inBrandFilter = (brandId: string) => brandFilterSet.size === 0 || brandFilterSet.has(brandId);
   const [query, setQuery] = useState("");
 
 
@@ -127,7 +143,7 @@ export default function ProductsLibraryPage() {
   const [saveEditsError, setSaveEditsError] = useState("");
   const [exporting, setExporting] = useState(false);
   const [libExportOpen, setLibExportOpen] = useState(false);
-  const [libExportSel, setLibExportSel] = useState({ products: true, apl: true, dc: true });
+  const [libExportSel, setLibExportSel] = useState({ products: true, apl: true, dcKehe: true, dcUnfi: true });
   const [libExportError, setLibExportError] = useState("");
   const [selectedCells, setSelectedCells] = useState<Set<string>>(new Set());
   const [copyConfirm, setCopyConfirm] = useState(false);
@@ -150,15 +166,27 @@ export default function ProductsLibraryPage() {
 
   // APL add-authorization form
   const [aplAddOpen, setAplAddOpen] = useState(false);
-  const [aplAddRetailerId, setAplAddRetailerId] = useState("");
-  const [aplAddProductId, setAplAddProductId] = useState("");
-  const [aplAddSkuSearch, setAplAddSkuSearch] = useState("");
+  const [aplAddRetailerIds, setAplAddRetailerIds] = useState<string[]>([]);
+  const [aplAddProductIds, setAplAddProductIds] = useState<string[]>([]);
+  const [aplAddBrandId, setAplAddBrandId] = useState("");
   const [aplAddSaving, setAplAddSaving] = useState(false);
   const [aplAddError, setAplAddError] = useState("");
+  const [aplAddResult, setAplAddResult] = useState("");
 
   // DC edit mode
   const [dcEditMode, setDcEditMode] = useState(false);
   const [dcPending, setDcPending] = useState<Set<string>>(new Set());
+  // Bulk Add DC Listing form
+  const [dcAddOpen, setDcAddOpen] = useState(false);
+  const [dcAddTargets, setDcAddTargets] = useState<string[]>([]); // "DISTRIBUTOR|CODE"
+  const [dcDist, setDcDist] = useState<"KeHE" | "UNFI">("KeHE"); // DC Assortment sub-tab
+  const [dcAddDistributor, setDcAddDistributor] = useState<"UNFI" | "KeHE">("UNFI");
+  const [dcAddCustomCode, setDcAddCustomCode] = useState("");
+  const [dcAddProductIds, setDcAddProductIds] = useState<string[]>([]);
+  const [dcAddBrandId, setDcAddBrandId] = useState("");
+  const [dcAddSaving, setDcAddSaving] = useState(false);
+  const [dcAddError, setDcAddError] = useState("");
+  const [dcAddResult, setDcAddResult] = useState("");
   const [dcError, setDcError] = useState("");
 
   const isRepOrAdmin = role === "admin" || role === "rep";
@@ -364,6 +392,21 @@ export default function ProductsLibraryPage() {
     if (tab === "dc" && !dcLoaded) loadDc();
   }
 
+  // Tab buttons keep the address in step (so the navigation menu always works).
+  function selectTab(tab: "products" | "apl" | "dc") {
+    switchTab(tab);
+    router.replace(tab === "products" ? "/products" : `/products?tab=${tab}`, { scroll: false });
+  }
+
+  // Open the tab named in the link (?tab=apl / ?tab=dc / none = Products), also when
+  // the navigation's Products menu is used while already on this page.
+  const tabParam = useSearchParams().get("tab");
+  useEffect(() => {
+    if (!authorized) return;
+    switchTab(tabParam === "apl" || tabParam === "dc" ? tabParam : "products");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tabParam, authorized]);
+
 
   async function toggleApl(upc: string, retailerId: string) {
     const product = products.find((p) => p.retail_upc === upc);
@@ -380,6 +423,53 @@ export default function ProductsLibraryPage() {
         .insert({ brand_id: brandId ?? null, retailer_id: retailerId, upc, client_name: brandName });
       setAplAuthorized((prev) => { const n = new Set(prev); n.add(key); return n; });
     }
+  }
+
+  // Lists every ticked DC × ticked SKU pair (plus an optional new DC code); pairs already listed are skipped.
+  async function addDcListing() {
+    const custom = dcAddCustomCode.trim().toUpperCase();
+    const targets = [...dcAddTargets];
+    if (custom && !targets.includes(`${dcAddDistributor}|${custom}`)) targets.push(`${dcAddDistributor}|${custom}`);
+    if (targets.length === 0 || dcAddProductIds.length === 0) { setDcAddError("Tick at least one DC and one SKU"); return; }
+    const rows: { brand_product_id: string; distributor: string; dc_code: string; listed: boolean }[] = [];
+    const keys: string[] = [];
+    let skipped = 0;
+    for (const productId of dcAddProductIds) {
+      for (const t of targets) {
+        const cut = t.indexOf("|");
+        const distributor = t.slice(0, cut);
+        const dcCode = t.slice(cut + 1);
+        const key = `${productId}|${distributor.toUpperCase()}|${dcCode}`;
+        if (dcLookup.get(key) || keys.includes(key)) { skipped++; continue; }
+        keys.push(key);
+        rows.push({ brand_product_id: productId, distributor, dc_code: dcCode, listed: true });
+      }
+    }
+    if (rows.length === 0) { setDcAddError("All selected pairs are already listed"); return; }
+    setDcAddSaving(true);
+    setDcAddError("");
+    setDcAddResult("");
+    const { error } = await supabase.from("distributor_dc_listings").upsert(rows, { onConflict: "brand_product_id,distributor,dc_code" });
+    if (error) { setDcAddError(error.message); setDcAddSaving(false); return; }
+    // Mirror the saved rows locally (new DC codes then appear as columns too).
+    setDcRows((prev) => {
+      const next = [...prev];
+      for (const r of rows) {
+        const idx = next.findIndex((x) => x.brand_product_id === r.brand_product_id && (x.distributor ?? "").toUpperCase() === r.distributor.toUpperCase() && x.dc_code === r.dc_code);
+        if (idx >= 0) { next[idx] = { ...next[idx], listed: true }; continue; }
+        const product = products.find((p) => p.id === r.brand_product_id);
+        const known = next.find((x) => (x.distributor ?? "").toUpperCase() === r.distributor.toUpperCase() && x.dc_code === r.dc_code);
+        next.push({
+          id: "", brand_product_id: r.brand_product_id, distributor: r.distributor, dc_code: r.dc_code, dc_name: known?.dc_name ?? null,
+          listed: true, description: product?.description ?? "", retail_upc: product?.retail_upc ?? null, brand_id: product?.brand_id ?? "",
+        });
+      }
+      return next;
+    });
+    setDcAddResult(`Added ${rows.length} DC listing${rows.length !== 1 ? "s" : ""}${skipped ? ` (${skipped} already listed, skipped)` : ""}.`);
+    setDcAddOpen(false);
+    setDcAddTargets([]); setDcAddProductIds([]); setDcAddCustomCode("");
+    setDcAddSaving(false);
   }
 
   async function toggleDc(bpId: string, distributor: string, dcCode: string) {
@@ -433,21 +523,32 @@ export default function ProductsLibraryPage() {
     }
   }
 
+  // Adds every ticked retailer × ticked SKU pair; pairs already authorized are skipped.
   async function addAplAuthorization() {
-    if (!aplAddRetailerId || !aplAddProductId) { setAplAddError("Select both a retailer and a SKU"); return; }
-    const product = products.find((p) => p.id === aplAddProductId);
-    if (!product?.retail_upc) { setAplAddError("Selected SKU has no UPC"); return; }
-    const key = `${product.retail_upc}|${aplAddRetailerId}`;
-    if (aplAuthorized.has(key)) { setAplAddError("Already authorized"); return; }
+    if (aplAddRetailerIds.length === 0 || aplAddProductIds.length === 0) { setAplAddError("Tick at least one retailer and one SKU"); return; }
+    const picked = products.filter((p) => aplAddProductIds.includes(p.id) && p.retail_upc);
+    if (picked.length === 0) { setAplAddError("The selected SKUs have no UPC"); return; }
+    const rows: { brand_id: string; retailer_id: string; upc: string; client_name: string }[] = [];
+    const keys: string[] = [];
+    let skipped = 0;
+    for (const product of picked) {
+      for (const retailerId of aplAddRetailerIds) {
+        const key = `${product.retail_upc}|${retailerId}`;
+        if (aplAuthorized.has(key) || keys.includes(key)) { skipped++; continue; }
+        keys.push(key);
+        rows.push({ brand_id: product.brand_id, retailer_id: retailerId, upc: product.retail_upc!, client_name: brandsById[product.brand_id]?.name ?? "" });
+      }
+    }
+    if (rows.length === 0) { setAplAddError("All selected pairs are already authorized"); return; }
     setAplAddSaving(true);
     setAplAddError("");
-    const brandName = brandsById[product.brand_id]?.name ?? "";
-    const { error } = await supabase.from("authorized_products")
-      .insert({ brand_id: product.brand_id, retailer_id: aplAddRetailerId, upc: product.retail_upc, client_name: brandName });
+    setAplAddResult("");
+    const { error } = await supabase.from("authorized_products").insert(rows);
     if (error) { setAplAddError(error.message); setAplAddSaving(false); return; }
-    setAplAuthorized((prev) => { const n = new Set(prev); n.add(key); return n; });
+    setAplAuthorized((prev) => { const n = new Set(prev); keys.forEach((k) => n.add(k)); return n; });
+    setAplAddResult(`Added ${rows.length} authorization${rows.length !== 1 ? "s" : ""}${skipped ? ` (${skipped} already authorized, skipped)` : ""}.`);
     setAplAddOpen(false);
-    setAplAddRetailerId(""); setAplAddProductId(""); setAplAddSkuSearch("");
+    setAplAddRetailerIds([]); setAplAddProductIds([]);
     setAplAddSaving(false);
   }
 
@@ -455,7 +556,7 @@ export default function ProductsLibraryPage() {
   const filtered = useMemo(() => {
     return products
       .filter((p) => {
-        if (brandFilter && p.brand_id !== brandFilter) return false;
+        if (brandFilterSet.size > 0 && !brandFilterSet.has(p.brand_id)) return false;
         if (query) {
           const q = query.toLowerCase();
           return (
@@ -473,13 +574,13 @@ export default function ProductsLibraryPage() {
         if (brandCmp !== 0) return brandCmp;
         return a.description.localeCompare(b.description);
       });
-  }, [products, brandFilter, query, brandsById]);
+  }, [products, brandFilterSet, query, brandsById]);
 
   // APL — all active products, optional brand filter + search
   const aplProducts = useMemo(() => {
     return products
       .filter((p) => p.status === "active")
-      .filter((p) => !brandFilter || p.brand_id === brandFilter)
+      .filter((p) => brandFilterSet.size === 0 || brandFilterSet.has(p.brand_id))
       .filter((p) => {
         if (!aplSearch) return true;
         const q = aplSearch.toLowerCase();
@@ -490,24 +591,29 @@ export default function ProductsLibraryPage() {
         const bn = (brandsById[a.brand_id]?.name ?? "").localeCompare(brandsById[b.brand_id]?.name ?? "");
         return bn !== 0 ? bn : a.description.localeCompare(b.description);
       });
-  }, [products, brandFilter, aplSearch, brandsById]);
+  }, [products, brandFilterSet, aplSearch, brandsById]);
 
+  // Columns A–Z by the name shown in the header (banner, else name).
   const aplVisibleRetailers = useMemo(() => {
-    if (aplShowAll) return aplRetailers;
-    return aplRetailers.filter((r) =>
-      aplProducts.some((p) => p.retail_upc && aplAuthorized.has(`${p.retail_upc}|${r.id}`))
+    const list = aplShowAll
+      ? aplRetailers
+      : aplRetailers.filter((r) =>
+          aplProducts.some((p) => p.retail_upc && aplAuthorized.has(`${p.retail_upc}|${r.id}`))
+        );
+    return [...list].sort((x, y) =>
+      (x.banner ?? x.name ?? "").localeCompare(y.banner ?? y.name ?? "", undefined, { sensitivity: "base" })
     );
   }, [aplRetailers, aplShowAll, aplProducts, aplAuthorized]);
 
   // DC — active products, filtered by brand dropdown when set
   const dcProducts = useMemo(() => {
     return products
-      .filter((p) => p.status === "active" && (!brandFilter || p.brand_id === brandFilter))
+      .filter((p) => p.status === "active" && (brandFilterSet.size === 0 || brandFilterSet.has(p.brand_id)))
       .sort((a, b) => {
         const bn = (brandsById[a.brand_id]?.name ?? "").localeCompare(brandsById[b.brand_id]?.name ?? "");
         return bn !== 0 ? bn : a.description.localeCompare(b.description);
       });
-  }, [products, brandsById, brandFilter]);
+  }, [products, brandsById, brandFilterSet]);
 
   // Derived DC code lists for the Add DC Listing dropdown
   const unfiCodes = useMemo<DcCode[]>(() => {
@@ -547,12 +653,13 @@ export default function ProductsLibraryPage() {
   }
 
   // ── Excel export (active brands only) ──────────────────────────────────
-  // Active = brand not archived and brand_status != 'Inactive'. Ignores the
-  // search box and brand filter. Rows sorted by brand, then description.
+  // Active = brand not archived and brand_status != 'Inactive'. Follows the brand
+  // filter checklist (none ticked = all brands); ignores the search box.
+  // Rows sorted by brand, then description.
   async function activeBrandProducts() {
     const inactive = await fetchInactiveBrandIds(supabase);
     return products
-      .filter((p) => brandsById[p.brand_id] && !inactive.has(p.brand_id))
+      .filter((p) => brandsById[p.brand_id] && !inactive.has(p.brand_id) && inBrandFilter(p.brand_id))
       .sort((a, b) =>
         brandsById[a.brand_id].name.localeCompare(brandsById[b.brand_id].name) ||
         (a.description ?? "").localeCompare(b.description ?? ""));
@@ -598,27 +705,26 @@ export default function ProductsLibraryPage() {
     ], 2, [28, 40, 15]);
   }
 
-  // SKU × DC grid, "✓" where listed (same as the DC Assortment tab).
-  function dcSheet(rows: Product[], listings: DcFlatRow[]) {
-    const codes = new Map<string, { distributor: string; code: string; name: string }>();
+  // SKU × DC grid for one distributor, "✓" where listed — same layout as the
+  // DC Assortment tab's KeHE / UNFI tables (item # columns, DCs A–Z).
+  function dcDistSheet(rows: Product[], listings: DcFlatRow[], dist: "KeHE" | "UNFI") {
+    const codes = new Map<string, string>();
     for (const r of listings) {
-      const dist = (r.distributor ?? "").toUpperCase();
-      if (dist !== "KEHE" && dist !== "UNFI") continue;
-      const key = `${dist}|${r.dc_code}`;
-      if (!codes.has(key)) codes.set(key, { distributor: dist === "KEHE" ? "KeHE" : "UNFI", code: r.dc_code, name: r.dc_name ?? r.dc_code });
+      if ((r.distributor ?? "").toUpperCase() === dist.toUpperCase() && !codes.has(r.dc_code)) codes.set(r.dc_code, r.dc_name ?? r.dc_code);
     }
-    const cols = [...codes.entries()].sort(([a], [b]) => a.localeCompare(b));
     const listed = new Set(listings.filter((r) => r.listed).map((r) => `${r.brand_product_id}|${(r.distributor ?? "").toUpperCase()}|${r.dc_code}`));
-    return makeSheet([
-      ["Brand", "Description", "UPC", ...cols.map(([, c]) => `${c.distributor} ${c.code} — ${c.name}`)],
-      ...rows.map((p) => [
-        brandsById[p.brand_id].name, p.description ?? "", p.retail_upc ?? "",
-        ...cols.map(([key]) => (listed.has(`${p.id}|${key}`) ? "✓" : "")),
-      ]),
-    ], 2, [28, 40, 15]);
+    return dcSheet(
+      dist,
+      rows.map((p) => ({
+        id: p.id, brand: brandsById[p.brand_id].name, description: p.description ?? "", upc: p.retail_upc,
+        kehe_item: p.kehe_item, unfi_east_item: p.unfi_east_item, unfi_west_item: p.unfi_west_item,
+      })),
+      [...codes.entries()].map(([code, name]) => ({ code, name })),
+      (pid, d, code) => listed.has(`${pid}|${d}|${code}`),
+    );
   }
 
-  const today = () => new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD, local time
+
 
   // "Export" next to the Products Library heading — one workbook, one sheet per ticked section.
   async function exportLibrary() {
@@ -633,12 +739,15 @@ export default function ProductsLibraryPage() {
         if (!apl) { setLibExportError("APL is still loading — try again in a moment."); return; }
         XLSX.utils.book_append_sheet(wb, aplSheet(rows, apl.retailers, apl.auth), "APL");
       }
-      if (libExportSel.dc) {
+      if (libExportSel.dcKehe || libExportSel.dcUnfi) {
         const listings = dcLoaded ? dcRows : await loadDc();
         if (!listings) { setLibExportError("DC Assortment is still loading — try again in a moment."); return; }
-        XLSX.utils.book_append_sheet(wb, dcSheet(rows, listings), "DC Assortment");
+        if (libExportSel.dcKehe) XLSX.utils.book_append_sheet(wb, dcDistSheet(rows, listings, "KeHE"), "DC KeHE");
+        if (libExportSel.dcUnfi) XLSX.utils.book_append_sheet(wb, dcDistSheet(rows, listings, "UNFI"), "DC UNFI");
       }
-      XLSX.writeFile(wb, `products-library-${today()}.xlsx`);
+      const dcPart = libExportSel.dcKehe && libExportSel.dcUnfi ? "DC" : libExportSel.dcKehe ? "DC KeHE" : libExportSel.dcUnfi ? "DC UNFI" : "";
+      const what = [libExportSel.products && "Product", libExportSel.apl && "APL", dcPart].filter(Boolean).join("-");
+      XLSX.writeFile(wb, exportFileName(what, brandFilters.map((id) => brandsById[id]?.name ?? "").filter(Boolean)));
       setLibExportOpen(false);
     } finally {
       setExporting(false);
@@ -879,16 +988,26 @@ export default function ProductsLibraryPage() {
             </button>
             {libExportOpen && (
               <div className="absolute left-0 mt-1 z-30 w-64 rounded-lg border bg-background shadow-lg p-3 text-sm space-y-2">
-                <div className="text-xs text-muted-foreground">Export from active brands only. Choose what to include:</div>
+                <div className="text-xs text-muted-foreground">
+                  Exporting{" "}
+                  <span className="font-medium text-foreground">
+                    {brandFilters.length === 0
+                      ? "all brands"
+                      : brandFilters.length === 1
+                        ? (brandsById[brandFilters[0]]?.name ?? "1 brand")
+                        : `${brandFilters.length} brands`}
+                  </span>{" "}
+                  (from the brand filter; active brands only). Choose what to include:
+                </div>
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input
                     type="checkbox"
-                    checked={libExportSel.products && libExportSel.apl && libExportSel.dc}
-                    onChange={(e) => setLibExportSel({ products: e.target.checked, apl: e.target.checked, dc: e.target.checked })}
+                    checked={libExportSel.products && libExportSel.apl && libExportSel.dcKehe && libExportSel.dcUnfi}
+                    onChange={(e) => setLibExportSel({ products: e.target.checked, apl: e.target.checked, dcKehe: e.target.checked, dcUnfi: e.target.checked })}
                   />
                   <span className="font-medium">All</span>
                 </label>
-                {([["products", "Products"], ["apl", "APL"], ["dc", "DC Assortment"]] as const).map(([key, label]) => (
+                {([["products", "Products"], ["apl", "APL"], ["dcKehe", "DC Assortment — KeHE"], ["dcUnfi", "DC Assortment — UNFI"]] as const).map(([key, label]) => (
                   <label key={key} className="flex items-center gap-2 cursor-pointer pl-4">
                     <input
                       type="checkbox"
@@ -903,7 +1022,7 @@ export default function ProductsLibraryPage() {
                   <button
                     type="button"
                     onClick={exportLibrary}
-                    disabled={exporting || !(libExportSel.products || libExportSel.apl || libExportSel.dc)}
+                    disabled={exporting || !(libExportSel.products || libExportSel.apl || libExportSel.dcKehe || libExportSel.dcUnfi)}
                     className="px-3 py-1.5 rounded-lg text-sm font-medium disabled:opacity-50"
                     style={{ background: "var(--foreground)", color: "var(--background)" }}
                   >
@@ -925,14 +1044,17 @@ export default function ProductsLibraryPage() {
 
       {/* Brand filter + search (always visible) */}
       <div className="flex flex-wrap gap-3">
-        <select
-          value={brandFilter} onChange={(e) => setBrandFilter(e.target.value)}
-          className="rounded-lg px-3 py-2 text-sm focus:outline-none"
-          style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-        >
-          <option value="">All Brands</option>
-          {brands.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
-        </select>
+        <div className="w-64">
+          <MultiSelect
+            options={brands.map((b) => ({ value: b.id, label: b.name }))}
+            selected={brandFilters}
+            onChange={setBrandFilters}
+            placeholder="All Brands"
+            searchPlaceholder="Search brands…"
+            noun="brands"
+            allLabel="All Brands"
+          />
+        </div>
         {activeTab === "products" && (
           <input
             type="text" placeholder="Search description or UPC…" value={query}
@@ -1059,9 +1181,9 @@ export default function ProductsLibraryPage() {
 
       {/* Tab bar */}
       <div className="flex border-b border-border -mb-2">
-        <button onClick={() => switchTab("products")} className={tabCls("products")}>Products</button>
-        <button onClick={() => switchTab("apl")} className={tabCls("apl")}>APL</button>
-        <button onClick={() => switchTab("dc")} className={tabCls("dc")}>DC Assortment</button>
+        <button onClick={() => selectTab("products")} className={tabCls("products")}>Products</button>
+        <button onClick={() => selectTab("apl")} className={tabCls("apl")}>APL</button>
+        <button onClick={() => selectTab("dc")} className={tabCls("dc")}>DC Assortment</button>
       </div>
 
       {/* ─────────────── PRODUCTS TAB ─────────────── */}
@@ -1210,54 +1332,73 @@ export default function ProductsLibraryPage() {
             )}
             {isRepOrAdmin && !aplLoading && aplLoaded && (
               <button
-                onClick={() => { setAplAddOpen((v) => !v); setAplAddError(""); }}
-                className="ml-auto px-3 py-1.5 rounded-lg text-xs font-medium border border-border text-muted-foreground hover:text-foreground transition-colors"
+                onClick={() => { setAplAddOpen((v) => !v); setAplAddError(""); setAplAddResult(""); if (!aplAddOpen && !aplAddBrandId && brandFilters.length === 1) setAplAddBrandId(brandFilters[0]); }}
+                className="ml-auto flex items-center gap-2 pl-1 pr-3 py-1 rounded-lg text-xs font-medium border border-border text-foreground hover:bg-secondary transition-colors"
               >
-                + Add Authorization
+                <span className="flex h-6 w-6 items-center justify-center rounded" style={{ background: "#123b52", color: "#78f5cd" }} aria-hidden="true">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round"><path d="M12 5v14M5 12h14" /></svg>
+                </span>
+                Bulk Add Authorization
               </button>
             )}
           </div>
 
+          {aplAddResult && !aplAddOpen && <p className="text-xs" style={{ color: "#0F6E56" }}>{aplAddResult}</p>}
+
           {/* Add Authorization form */}
           {aplAddOpen && isRepOrAdmin && (
             <div className="rounded-xl border border-border bg-card p-4 space-y-3">
-              <div className="text-sm font-semibold text-foreground">Add Authorization</div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="text-sm font-semibold text-foreground">Bulk Add Authorization</div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs text-muted-foreground mb-1">Retailer</label>
-                  <select
-                    value={aplAddRetailerId} onChange={(e) => setAplAddRetailerId(e.target.value)}
-                    className="rounded-lg px-3 py-2 text-sm w-full"
-                    style={{ border: "1px solid var(--border)", background: "var(--secondary)", color: "var(--foreground)" }}
-                  >
-                    <option value="">— Select retailer —</option>
-                    {aplRetailers.map((r) => <option key={r.id} value={r.id}>{r.banner ?? r.name}</option>)}
-                  </select>
+                  <MultiSelect
+                    options={[...aplRetailers]
+                      .sort((x, y) => (x.banner ?? x.name ?? "").localeCompare(y.banner ?? y.name ?? "", undefined, { sensitivity: "base" }))
+                      .map((r) => ({ value: r.id, label: r.banner ?? r.name ?? "" }))}
+                    selected={aplAddRetailerIds}
+                    onChange={setAplAddRetailerIds}
+                    placeholder="— Select retailers —"
+                    searchPlaceholder="Search retailers…"
+                    noun="retailers"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-muted-foreground mb-1">Brand</label>
+                  <Combobox
+                    options={brands
+                      .filter((b) => aplProducts.filter((p) => p.retail_upc).some((p) => p.brand_id === b.id))
+                      .map((b) => ({ value: b.id, label: b.name }))}
+                    value={aplAddBrandId}
+                    onSelect={(v) => { setAplAddBrandId(v); setAplAddProductIds([]); }}
+                    placeholder="Search brands…"
+                  />
                 </div>
                 <div>
                   <label className="block text-xs text-muted-foreground mb-1">SKU</label>
-                  <input
-                    type="text" placeholder="Filter SKUs…" value={aplAddSkuSearch}
-                    onChange={(e) => setAplAddSkuSearch(e.target.value)}
-                    className="rounded-lg px-3 py-2 text-sm w-full mb-1.5"
-                    style={{ border: "1px solid var(--border)", background: "var(--secondary)", color: "var(--foreground)" }}
-                  />
-                  <select
-                    value={aplAddProductId} onChange={(e) => setAplAddProductId(e.target.value)}
-                    className="rounded-lg px-3 py-2 text-sm w-full"
-                    style={{ border: "1px solid var(--border)", background: "var(--secondary)", color: "var(--foreground)" }}
-                  >
-                    <option value="">— Select SKU —</option>
-                    {aplProducts
-                      .filter((p) => !aplAddSkuSearch ||
-                        p.description.toLowerCase().includes(aplAddSkuSearch.toLowerCase()) ||
-                        (p.retail_upc ?? "").includes(aplAddSkuSearch))
-                      .map((p) => (
-                        <option key={p.id} value={p.id}>{(brandsById[p.brand_id]?.name ? `[${brandsById[p.brand_id].name}] ` : "")}{p.description}{p.retail_upc ? ` (${p.retail_upc})` : ""}</option>
-                      ))}
-                  </select>
+                  {aplAddBrandId ? (
+                    <MultiSelect
+                      options={aplProducts.filter((p) => p.retail_upc)
+                        .filter((p) => p.brand_id === aplAddBrandId)
+                        .map((p) => ({ value: p.id, label: p.description, hint: p.retail_upc ?? undefined }))}
+                      selected={aplAddProductIds}
+                      onChange={setAplAddProductIds}
+                      placeholder="— Select SKUs —"
+                      searchPlaceholder="Search SKU or UPC…"
+                      noun="SKUs"
+                    />
+                  ) : (
+                    <div className="rounded-lg px-3 py-2 text-sm text-muted-foreground" style={{ border: "1px dashed var(--border)" }}>
+                      Pick a brand first
+                    </div>
+                  )}
                 </div>
               </div>
+              {aplAddRetailerIds.length > 0 && aplAddProductIds.length > 0 && (
+                <p className="text-xs text-muted-foreground">
+                  {aplAddRetailerIds.length} retailer{aplAddRetailerIds.length !== 1 ? "s" : ""} × {aplAddProductIds.length} SKU{aplAddProductIds.length !== 1 ? "s" : ""} = up to {aplAddRetailerIds.length * aplAddProductIds.length} authorization{aplAddRetailerIds.length * aplAddProductIds.length !== 1 ? "s" : ""}
+                </p>
+              )}
               {aplAddError && <p className="text-xs text-red-600">{aplAddError}</p>}
               <div className="flex gap-2">
                 <button onClick={addAplAuthorization} disabled={aplAddSaving}
@@ -1284,15 +1425,7 @@ export default function ProductsLibraryPage() {
                     <th style={{ ...mkHead(0, FROZEN_BRAND_W), padding: "8px 12px", fontWeight: 500, color: "rgba(255,255,255,0.8)", textAlign: "left" }}>Brand</th>
                     <th style={{ ...mkHead(FROZEN_DESC_LEFT, FROZEN_DESC_W), padding: "8px 12px", fontWeight: 500, color: "rgba(255,255,255,0.8)", textAlign: "left" }}>Description</th>
                     <th style={{ ...mkHead(FROZEN_UPC_LEFT, FROZEN_UPC_W, true), padding: "8px 12px", fontWeight: 500, color: "rgba(255,255,255,0.8)", textAlign: "left" }}>UPC</th>
-                    {aplVisibleRetailers.map((r) => (
-                      <th key={r.id} style={{
-                        position: "sticky", top: 0, zIndex: 1, background: "#1e3a4a",
-                        writingMode: "vertical-rl", textOrientation: "mixed", transform: "rotate(180deg)",
-                        height: 110, width: 30, whiteSpace: "nowrap", textAlign: "left", verticalAlign: "bottom",
-                        padding: "8px 4px", fontWeight: 400, color: "rgba(255,255,255,0.75)", fontSize: "0.7rem",
-                        borderLeft: "1px solid rgba(255,255,255,0.08)",
-                      }}>{r.banner ?? r.name}</th>
-                    ))}
+                    <RetailerHeaders retailers={aplVisibleRetailers.map((r) => ({ id: r.id, name: r.banner ?? r.name }))} />
                   </tr>
                 </thead>
                 <tbody>
@@ -1356,6 +1489,15 @@ export default function ProductsLibraryPage() {
                 <span className="text-xs text-muted-foreground">Click any cell to toggle listed status</span>
               )}
               <button
+                onClick={() => { setDcAddOpen((v) => !v); setDcAddError(""); setDcAddResult(""); if (!dcAddOpen && !dcAddBrandId && brandFilters.length === 1) setDcAddBrandId(brandFilters[0]); }}
+                className="flex items-center gap-2 pl-1 pr-3 py-1 rounded-lg text-xs font-medium border border-border text-foreground hover:bg-secondary transition-colors"
+              >
+                <span className="flex h-6 w-6 items-center justify-center rounded" style={{ background: "#123b52", color: "#78f5cd" }} aria-hidden="true">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round"><path d="M12 5v14M5 12h14" /></svg>
+                </span>
+                Bulk Add DC Listing
+              </button>
+              <button
                 onClick={() => setDcEditMode((v) => !v)}
                 className="px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors"
                 style={dcEditMode
@@ -1367,13 +1509,101 @@ export default function ProductsLibraryPage() {
             </div>
           )}
 
+          {dcAddResult && !dcAddOpen && <p className="text-xs" style={{ color: "#0F6E56" }}>{dcAddResult}</p>}
+
+          {/* Bulk Add DC Listing form */}
+          {dcAddOpen && isRepOrAdmin && (
+            <div className="rounded-xl border border-border bg-card p-4 space-y-3">
+              <div className="text-sm font-semibold text-foreground">Bulk Add {dcDist} DC Listing</div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs text-muted-foreground mb-1">DC</label>
+                  <MultiSelect
+                    options={(dcDist === "KeHE" ? keheCodes : unfiCodes)
+                      .map((dc) => ({ value: `${dcDist}|${dc.code}`, label: `${dc.code} — ${dc.name}` }))
+                      .sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }))}
+                    selected={dcAddTargets}
+                    onChange={setDcAddTargets}
+                    placeholder={`— Select ${dcDist} DCs —`}
+                    searchPlaceholder="Search DC code or name…"
+                    noun="DCs"
+                  />
+                  <div className="mt-1.5 flex items-center gap-1.5">
+                    <span className="text-xs text-muted-foreground whitespace-nowrap">New {dcDist} DC:</span>
+                    <input
+                      type="text" placeholder="code, e.g. DEN (optional)" value={dcAddCustomCode}
+                      onChange={(e) => setDcAddCustomCode(e.target.value.toUpperCase())}
+                      className="min-w-0 flex-1 rounded-md px-2 py-1 text-xs font-mono"
+                      style={{ border: "1px solid var(--border)", background: "var(--secondary)", color: "var(--foreground)" }}
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs text-muted-foreground mb-1">Brand</label>
+                  <Combobox
+                    options={brands
+                      .filter((b) => dcProducts.some((p) => p.brand_id === b.id))
+                      .map((b) => ({ value: b.id, label: b.name }))}
+                    value={dcAddBrandId}
+                    onSelect={(v) => { setDcAddBrandId(v); setDcAddProductIds([]); }}
+                    placeholder="Search brands…"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-muted-foreground mb-1">SKU</label>
+                  {dcAddBrandId ? (
+                    <MultiSelect
+                      options={dcProducts
+                        .filter((p) => p.brand_id === dcAddBrandId)
+                        .map((p) => ({ value: p.id, label: p.description, hint: p.retail_upc ?? undefined }))}
+                      selected={dcAddProductIds}
+                      onChange={setDcAddProductIds}
+                      placeholder="— Select SKUs —"
+                      searchPlaceholder="Search SKU or UPC…"
+                      noun="SKUs"
+                    />
+                  ) : (
+                    <div className="rounded-lg px-3 py-2 text-sm text-muted-foreground" style={{ border: "1px dashed var(--border)" }}>
+                      Pick a brand first
+                    </div>
+                  )}
+                </div>
+              </div>
+              {(() => {
+                const nDc = dcAddTargets.length + (dcAddCustomCode.trim() && !dcAddTargets.includes(`${dcAddDistributor}|${dcAddCustomCode.trim()}`) ? 1 : 0);
+                const nSku = dcAddProductIds.length;
+                return nDc > 0 && nSku > 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    {nDc} DC{nDc !== 1 ? "s" : ""} × {nSku} SKU{nSku !== 1 ? "s" : ""} = up to {nDc * nSku} listing{nDc * nSku !== 1 ? "s" : ""}
+                  </p>
+                ) : null;
+              })()}
+              {dcAddError && <p className="text-xs text-red-600">{dcAddError}</p>}
+              <div className="flex gap-2">
+                <button
+                  onClick={addDcListing} disabled={dcAddSaving}
+                  className="px-3 py-1.5 rounded text-xs font-medium disabled:opacity-50"
+                  style={{ background: "var(--foreground)", color: "var(--background)" }}
+                >
+                  {dcAddSaving ? "Saving…" : "Save"}
+                </button>
+                <button onClick={() => { setDcAddOpen(false); setDcAddError(""); }} className="text-xs text-muted-foreground hover:text-foreground">
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+
           {dcLoading && <p className="text-sm text-muted-foreground">Loading DC data…</p>}
 
           {!dcLoading && dcLoaded && (() => {
-            const allDcCodes = [
-              ...keheCodes.map((dc) => ({ ...dc, distributor: "KeHE" as const })),
-              ...unfiCodes.map((dc) => ({ ...dc, distributor: "UNFI" as const })),
-            ];
+            // KeHE group then UNFI group, each A–Z by the header text ("CODE — Name").
+            const byLabel = (a: DcCode, b: DcCode) =>
+              `${a.code} — ${a.name}`.localeCompare(`${b.code} — ${b.name}`, undefined, { sensitivity: "base" });
+            // Only the distributor picked in the KeHE / UNFI tabs.
+            const allDcCodes = dcDist === "KeHE"
+              ? [...keheCodes].sort(byLabel).map((dc) => ({ ...dc, distributor: "KeHE" as const }))
+              : [...unfiCodes].sort(byLabel).map((dc) => ({ ...dc, distributor: "UNFI" as const }));
             console.log("[DC render] dcRows:", dcRows.length, "keheCodes:", keheCodes.length, "unfiCodes:", unfiCodes.length, "allDcCodes:", allDcCodes.length, "dcProducts:", dcProducts.length);
             if (dcRows.length === 0) {
               return (
@@ -1394,8 +1624,36 @@ export default function ProductsLibraryPage() {
             }
             return (
               <>
-                <div className="text-sm text-muted-foreground">
-                  {dcProducts.length} SKU{dcProducts.length !== 1 ? "s" : ""} · {keheCodes.length} KeHE DC{keheCodes.length !== 1 ? "s" : ""} · {unfiCodes.length} UNFI DC{unfiCodes.length !== 1 ? "s" : ""}
+                {/* KeHE / UNFI tabs, right above the table */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex gap-1">
+                      {(["KeHE", "UNFI"] as const).map((d) => (
+                        <button
+                          key={d}
+                          type="button"
+                          onClick={() => { setDcDist(d); setDcAddTargets([]); setDcAddDistributor(d); }}
+                          className="rounded-lg px-4 py-1.5 text-sm font-medium transition"
+                          style={dcDist === d ? { background: "#123b52", color: "#78f5cd" } : { background: "#e2e8f0", color: "#334155" }}
+                        >
+                          {d} DCs ({d === "KeHE" ? keheCodes.length : unfiCodes.length})
+                        </button>
+                      ))}
+                    </div>
+                    <DcExportButton onExport={(choice) => exportDcAssortment({
+                      choice,
+                      brandNames: brandFilters.map((id) => brandsById[id]?.name ?? "").filter(Boolean),
+                      products: dcProducts.map((p) => ({
+                        id: p.id, brand: brandsById[p.brand_id]?.name ?? "", description: p.description, upc: p.retail_upc,
+                        kehe_item: p.kehe_item, unfi_east_item: p.unfi_east_item, unfi_west_item: p.unfi_west_item,
+                      })),
+                      keheCodes, unfiCodes,
+                      isListed: (pid, dist, code) => dcLookup.get(`${pid}|${dist}|${code}`) ?? false,
+                    })} />
+                  </div>
+                  <div className="text-sm text-muted-foreground">
+                    {dcProducts.length} SKU{dcProducts.length !== 1 ? "s" : ""} · {allDcCodes.length} {dcDist} DC{allDcCodes.length !== 1 ? "s" : ""}
+                  </div>
                 </div>
                 <div style={{ overflowX: "auto", overflowY: "auto", maxHeight: "72vh", borderRadius: "0.75rem", border: "1px solid var(--border)" }}>
                   <table style={{ borderCollapse: "separate", borderSpacing: 0, fontSize: "0.75rem" }}>
@@ -1404,21 +1662,11 @@ export default function ProductsLibraryPage() {
                         <th style={{ ...mkHead(0, FROZEN_BRAND_W), padding: "8px 12px", fontWeight: 500, color: "rgba(255,255,255,0.8)", textAlign: "left" }}>Brand</th>
                         <th style={{ ...mkHead(FROZEN_DESC_LEFT, FROZEN_DESC_W), padding: "8px 12px", fontWeight: 500, color: "rgba(255,255,255,0.8)", textAlign: "left" }}>Description</th>
                         <th style={{ ...mkHead(FROZEN_UPC_LEFT, FROZEN_UPC_W, true), padding: "8px 12px", fontWeight: 500, color: "rgba(255,255,255,0.8)", textAlign: "left" }}>UPC</th>
-                        {allDcCodes.map((dc, i) => {
-                          const isFirstUnfi = dc.distributor === "UNFI" && (i === 0 || allDcCodes[i - 1].distributor === "KeHE");
-                          return (
-                            <th key={`${dc.distributor}-${dc.code}`} style={{
-                              position: "sticky", top: 0, zIndex: 1, background: "#1e3a4a",
-                              writingMode: "vertical-rl", textOrientation: "mixed", transform: "rotate(180deg)",
-                              height: 110, width: 30, whiteSpace: "nowrap", textAlign: "left", verticalAlign: "bottom",
-                              padding: "8px 4px", fontWeight: 400, fontSize: "0.7rem",
-                              color: dc.distributor === "KeHE" ? "rgba(134,239,172,0.85)" : "rgba(147,197,253,0.85)",
-                              borderLeft: isFirstUnfi ? "2px solid rgba(59,130,246,0.4)" : "1px solid rgba(255,255,255,0.08)",
-                            }}>
-                              {dc.code} — {dc.name}
-                            </th>
-                          );
-                        })}
+                        <RetailerHeaders retailers={allDcCodes.map((dc) => ({
+                          id: `${dc.distributor}-${dc.code}`,
+                          name: `${dc.code} — ${dc.name}`,
+                          color: dc.distributor === "KeHE" ? "rgba(134,239,172,0.85)" : "rgba(147,197,253,0.85)",
+                                                }))} />
                       </tr>
                     </thead>
                     <tbody>
@@ -1434,11 +1682,10 @@ export default function ProductsLibraryPage() {
                               <div style={{ maxWidth: FROZEN_DESC_W - 24, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={p.description}>{p.description}</div>
                             </td>
                             <td style={{ ...mkBody(FROZEN_UPC_LEFT, FROZEN_UPC_W, rowBg, true), padding: "6px 12px", fontFamily: "monospace", color: "var(--muted-foreground)" }}>{p.retail_upc ?? "—"}</td>
-                            {allDcCodes.map((dc, i) => {
+                            {allDcCodes.map((dc) => {
                               const cellKey = `${p.id}|${dc.distributor.toUpperCase()}|${dc.code}`;
                               const isListed = dcLookup.get(cellKey) ?? false;
                               const isPending = dcPending.has(cellKey);
-                              const isFirstUnfi = dc.distributor === "UNFI" && (i === 0 || allDcCodes[i - 1].distributor === "KeHE");
                               const canClick = isRepOrAdmin && dcEditMode;
                               return (
                                 <td key={`${dc.distributor}-${dc.code}`}
@@ -1447,7 +1694,7 @@ export default function ProductsLibraryPage() {
                                     textAlign: "center", padding: "6px 4px",
                                     cursor: canClick ? "pointer" : "default",
                                     background: isPending ? "rgba(0,0,0,0.04)" : isListed ? "rgba(22,163,74,0.12)" : rowBg,
-                                    borderLeft: isFirstUnfi ? "2px solid rgba(59,130,246,0.2)" : "1px solid var(--border)",
+                                    borderLeft: "1px solid var(--border)",
                                     minWidth: 30, transition: "background 0.1s",
                                     opacity: isPending ? 0.5 : 1,
                                   }}

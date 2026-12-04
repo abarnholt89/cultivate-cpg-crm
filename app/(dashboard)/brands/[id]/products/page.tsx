@@ -5,6 +5,9 @@ import { useParams } from "next/navigation";
 import Link from "next/link";
 import { supabase } from "@/lib/supabaseClient";
 import AddProductsSheet from "@/components/products/AddProductsSheet";
+import RetailerHeaders from "@/components/products/RetailerHeader";
+import MultiSelect from "@/components/ui/multi-select";
+import { DcExportButton, exportDcAssortment } from "@/components/products/DcExport";
 
 type Role = "admin" | "rep" | "client" | null;
 
@@ -139,21 +142,22 @@ export default function BrandProductsPage() {
 
   // APL add-authorization form
   const [aplAddOpen, setAplAddOpen] = useState(false);
-  const [aplAddRetailerId, setAplAddRetailerId] = useState("");
-  const [aplAddProductId, setAplAddProductId] = useState("");
-  const [aplAddSkuSearch, setAplAddSkuSearch] = useState("");
+  const [aplAddRetailerIds, setAplAddRetailerIds] = useState<string[]>([]);
+  const [aplAddProductIds, setAplAddProductIds] = useState<string[]>([]);
   const [aplAddSaving, setAplAddSaving] = useState(false);
   const [aplAddError, setAplAddError] = useState("");
+  const [aplAddResult, setAplAddResult] = useState("");
 
   // DC add-listing form
   const [dcAddOpen, setDcAddOpen] = useState(false);
   const [dcAddDistributor, setDcAddDistributor] = useState<"UNFI" | "KeHE">("UNFI");
-  const [dcAddCode, setDcAddCode] = useState("");
+  const [dcAddTargets, setDcAddTargets] = useState<string[]>([]); // "DISTRIBUTOR|CODE"
+  const [dcDist, setDcDist] = useState<"KeHE" | "UNFI">("KeHE"); // DC Assortment sub-tab
   const [dcAddCustomCode, setDcAddCustomCode] = useState("");
-  const [dcAddProductId, setDcAddProductId] = useState("");
-  const [dcAddSkuSearch, setDcAddSkuSearch] = useState("");
+  const [dcAddProductIds, setDcAddProductIds] = useState<string[]>([]);
   const [dcAddSaving, setDcAddSaving] = useState(false);
   const [dcAddError, setDcAddError] = useState("");
+  const [dcAddResult, setDcAddResult] = useState("");
 
   // Inline item-number editing (DC grid)
   const [editItemNum, setEditItemNum] = useState<{ productId: string; field: "unfi_east_item" | "unfi_west_item" | "kehe_item" } | null>(null);
@@ -207,6 +211,11 @@ export default function BrandProductsPage() {
     }
 
     setLoading(false);
+
+    // Open a tab straight from the link, e.g. /brands/{id}/products?tab=apl or ?tab=dc
+    const tabParam = new URLSearchParams(window.location.search).get("tab");
+    if (tabParam === "apl") { setActiveTab("apl"); loadApl(); }
+    else if (tabParam === "dc") { setActiveTab("dc"); loadDc((productsRes.data as unknown as Product[]) ?? []); }
   }
 
   async function loadApl() {
@@ -338,43 +347,70 @@ export default function BrandProductsPage() {
     }
   }
 
+  // Adds every ticked retailer × ticked SKU pair; pairs already authorized are skipped.
   async function addAplAuthorization() {
-    if (!aplAddRetailerId || !aplAddProductId) { setAplAddError("Select both a retailer and a SKU"); return; }
-    const product = products.find((p) => p.id === aplAddProductId);
-    if (!product?.retail_upc) { setAplAddError("Selected SKU has no UPC"); return; }
-    const key = `${product.retail_upc}|${aplAddRetailerId}`;
-    if (aplAuthorized.has(key)) { setAplAddError("Already authorized"); return; }
+    if (aplAddRetailerIds.length === 0 || aplAddProductIds.length === 0) { setAplAddError("Tick at least one retailer and one SKU"); return; }
+    const picked = products.filter((p) => aplAddProductIds.includes(p.id) && p.retail_upc);
+    if (picked.length === 0) { setAplAddError("The selected SKUs have no UPC"); return; }
+    const rows: { brand_id: string; retailer_id: string; upc: string; client_name: string }[] = [];
+    const keys: string[] = [];
+    let skipped = 0;
+    for (const product of picked) {
+      for (const retailerId of aplAddRetailerIds) {
+        const key = `${product.retail_upc}|${retailerId}`;
+        if (aplAuthorized.has(key) || keys.includes(key)) { skipped++; continue; }
+        keys.push(key);
+        rows.push({ brand_id: brandId, retailer_id: retailerId, upc: product.retail_upc!, client_name: brand?.name ?? "" });
+      }
+    }
+    if (rows.length === 0) { setAplAddError("All selected pairs are already authorized"); return; }
     setAplAddSaving(true);
     setAplAddError("");
-    const { error } = await supabase.from("authorized_products")
-      .insert({ brand_id: brandId, retailer_id: aplAddRetailerId, upc: product.retail_upc, client_name: brand?.name ?? "" });
+    setAplAddResult("");
+    const { error } = await supabase.from("authorized_products").insert(rows);
     if (error) { setAplAddError(error.message); setAplAddSaving(false); return; }
-    setAplAuthorized((prev) => { const n = new Set(prev); n.add(key); return n; });
+    setAplAuthorized((prev) => { const n = new Set(prev); keys.forEach((k) => n.add(k)); return n; });
+    setAplAddResult(`Added ${rows.length} authorization${rows.length !== 1 ? "s" : ""}${skipped ? ` (${skipped} already authorized, skipped)` : ""}.`);
     setAplAddOpen(false);
-    setAplAddRetailerId(""); setAplAddProductId(""); setAplAddSkuSearch("");
+    setAplAddRetailerIds([]); setAplAddProductIds([]);
     setAplAddSaving(false);
   }
 
+  // Lists every ticked DC × ticked SKU pair (plus an optional new DC code); pairs already listed are skipped.
   async function addDcListing() {
-    if (!dcAddProductId) { setDcAddError("Select a SKU"); return; }
-    const finalCode = dcAddCode === "__custom__" ? dcAddCustomCode.trim().toUpperCase() : dcAddCode;
-    if (!finalCode) { setDcAddError("Select or enter a DC code"); return; }
+    const custom = dcAddCustomCode.trim().toUpperCase();
+    const targets = [...dcAddTargets];
+    if (custom && !targets.includes(`${dcAddDistributor}|${custom}`)) targets.push(`${dcAddDistributor}|${custom}`);
+    if (targets.length === 0 || dcAddProductIds.length === 0) { setDcAddError("Tick at least one DC and one SKU"); return; }
+    const rows: { brand_product_id: string; distributor: string; dc_code: string; listed: boolean }[] = [];
+    const keys: string[] = [];
+    let skipped = 0;
+    for (const productId of dcAddProductIds) {
+      for (const t of targets) {
+        const cut = t.indexOf("|");
+        const distributor = t.slice(0, cut);
+        const dcCode = t.slice(cut + 1);
+        const key = `${productId}|${distributor.toUpperCase()}|${dcCode}`;
+        if (dcListings.get(key) || keys.includes(key)) { skipped++; continue; }
+        keys.push(key);
+        rows.push({ brand_product_id: productId, distributor, dc_code: dcCode, listed: true });
+      }
+    }
+    if (rows.length === 0) { setDcAddError("All selected pairs are already listed"); return; }
     setDcAddSaving(true);
     setDcAddError("");
-    const key = `${dcAddProductId}|${dcAddDistributor}|${finalCode}`;
-    const { error } = await supabase.from("distributor_dc_listings").upsert(
-      { brand_product_id: dcAddProductId, distributor: dcAddDistributor, dc_code: finalCode, listed: true },
-      { onConflict: "brand_product_id,distributor,dc_code" }
-    );
+    setDcAddResult("");
+    const { error } = await supabase.from("distributor_dc_listings").upsert(rows, { onConflict: "brand_product_id,distributor,dc_code" });
     if (error) { setDcAddError(error.message); setDcAddSaving(false); return; }
-    setDcListings((prev) => { const n = new Map(prev); n.set(key, true); return n; });
-    if (dcAddDistributor === "UNFI" && !unfiCodes.find((c) => c.code === finalCode)) {
-      setUnfiCodes((prev) => [...prev, { code: finalCode, name: finalCode }].sort((a, b) => a.code.localeCompare(b.code)));
-    } else if (dcAddDistributor === "KeHE" && !keheCodes.find((c) => c.code === finalCode)) {
-      setKeheCodes((prev) => [...prev, { code: finalCode, name: finalCode }].sort((a, b) => a.code.localeCompare(b.code)));
+    setDcListings((prev) => { const n = new Map(prev); keys.forEach((k) => n.set(k, true)); return n; });
+    if (custom && dcAddDistributor === "UNFI" && !unfiCodes.find((c) => c.code === custom)) {
+      setUnfiCodes((prev) => [...prev, { code: custom, name: custom }].sort((a, b) => a.code.localeCompare(b.code)));
+    } else if (custom && dcAddDistributor === "KeHE" && !keheCodes.find((c) => c.code === custom)) {
+      setKeheCodes((prev) => [...prev, { code: custom, name: custom }].sort((a, b) => a.code.localeCompare(b.code)));
     }
+    setDcAddResult(`Added ${rows.length} DC listing${rows.length !== 1 ? "s" : ""}${skipped ? ` (${skipped} already listed, skipped)` : ""}.`);
     setDcAddOpen(false);
-    setDcAddProductId(""); setDcAddCode(""); setDcAddCustomCode(""); setDcAddSkuSearch("");
+    setDcAddTargets([]); setDcAddProductIds([]); setDcAddCustomCode("");
     setDcAddSaving(false);
   }
 
@@ -409,10 +445,15 @@ export default function BrandProductsPage() {
     });
   }, [products, aplSearch]);
 
+  // Columns A–Z by the name shown in the header (banner, else name).
   const aplVisibleRetailers = useMemo(() => {
-    if (aplShowAll) return aplRetailers;
-    return aplRetailers.filter((r) =>
-      aplProducts.some((p) => p.retail_upc && aplAuthorized.has(`${p.retail_upc}|${r.id}`))
+    const list = aplShowAll
+      ? aplRetailers
+      : aplRetailers.filter((r) =>
+          aplProducts.some((p) => p.retail_upc && aplAuthorized.has(`${p.retail_upc}|${r.id}`))
+        );
+    return [...list].sort((x, y) =>
+      (x.banner ?? x.name ?? "").localeCompare(y.banner ?? y.name ?? "", undefined, { sensitivity: "base" })
     );
   }, [aplRetailers, aplShowAll, aplProducts, aplAuthorized]);
 
@@ -1019,56 +1060,56 @@ export default function BrandProductsPage() {
             )}
             {isRepOrAdmin && aplLoaded && (
               <button
-                onClick={() => { setAplAddOpen((v) => !v); setAplAddError(""); }}
-                className="ml-auto px-3 py-1.5 rounded-lg text-xs font-medium border border-border text-muted-foreground hover:text-foreground transition-colors"
+                onClick={() => { setAplAddOpen((v) => !v); setAplAddError(""); setAplAddResult(""); }}
+                className="ml-auto flex items-center gap-2 pl-1 pr-3 py-1 rounded-lg text-xs font-medium border border-border text-foreground hover:bg-secondary transition-colors"
               >
-                + Add Authorization
+                <span className="flex h-6 w-6 items-center justify-center rounded" style={{ background: "#123b52", color: "#78f5cd" }} aria-hidden="true">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round"><path d="M12 5v14M5 12h14" /></svg>
+                </span>
+                Bulk Add Authorization
               </button>
             )}
           </div>
 
+          {aplAddResult && !aplAddOpen && <p className="text-xs" style={{ color: "#0F6E56" }}>{aplAddResult}</p>}
+
           {/* Add Authorization form */}
           {aplAddOpen && isRepOrAdmin && (
             <div className="rounded-xl border border-border bg-card p-4 space-y-3">
-              <div className="text-sm font-semibold text-foreground">Add Authorization</div>
+              <div className="text-sm font-semibold text-foreground">Bulk Add Authorization</div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs text-muted-foreground mb-1">Retailer</label>
-                  <select
-                    value={aplAddRetailerId} onChange={(e) => setAplAddRetailerId(e.target.value)}
-                    className="rounded-lg px-3 py-2 text-sm w-full"
-                    style={{ border: "1px solid var(--border)", background: "var(--secondary)", color: "var(--foreground)" }}
-                  >
-                    <option value="">— Select retailer —</option>
-                    {aplRetailers.map((r) => <option key={r.id} value={r.id}>{r.banner ?? r.name}</option>)}
-                  </select>
+                  <MultiSelect
+                    options={[...aplRetailers]
+                      .sort((x, y) => (x.banner ?? x.name ?? "").localeCompare(y.banner ?? y.name ?? "", undefined, { sensitivity: "base" }))
+                      .map((r) => ({ value: r.id, label: r.banner ?? r.name ?? "" }))}
+                    selected={aplAddRetailerIds}
+                    onChange={setAplAddRetailerIds}
+                    placeholder="— Select retailers —"
+                    searchPlaceholder="Search retailers…"
+                    noun="retailers"
+                  />
                 </div>
                 <div>
                   <label className="block text-xs text-muted-foreground mb-1">SKU</label>
-                  <input
-                    type="text" placeholder="Filter SKUs…" value={aplAddSkuSearch}
-                    onChange={(e) => setAplAddSkuSearch(e.target.value)}
-                    className="rounded-lg px-3 py-2 text-sm w-full mb-1.5"
-                    style={{ border: "1px solid var(--border)", background: "var(--secondary)", color: "var(--foreground)" }}
+                  <MultiSelect
+                    options={products
+                      .filter((p) => p.status === "active" && p.retail_upc)
+                      .map((p) => ({ value: p.id, label: p.description, hint: p.retail_upc ?? undefined }))}
+                    selected={aplAddProductIds}
+                    onChange={setAplAddProductIds}
+                    placeholder="— Select SKUs —"
+                    searchPlaceholder="Search SKU or UPC…"
+                    noun="SKUs"
                   />
-                  <select
-                    value={aplAddProductId} onChange={(e) => setAplAddProductId(e.target.value)}
-                    className="rounded-lg px-3 py-2 text-sm w-full"
-                    style={{ border: "1px solid var(--border)", background: "var(--secondary)", color: "var(--foreground)" }}
-                  >
-                    <option value="">— Select SKU —</option>
-                    {products
-                      .filter((p) => p.status === "active" && p.retail_upc && (
-                        !aplAddSkuSearch ||
-                        p.description.toLowerCase().includes(aplAddSkuSearch.toLowerCase()) ||
-                        (p.retail_upc ?? "").includes(aplAddSkuSearch)
-                      ))
-                      .map((p) => (
-                        <option key={p.id} value={p.id}>{p.description}{p.retail_upc ? ` (${p.retail_upc})` : ""}</option>
-                      ))}
-                  </select>
                 </div>
               </div>
+              {aplAddRetailerIds.length > 0 && aplAddProductIds.length > 0 && (
+                <p className="text-xs text-muted-foreground">
+                  {aplAddRetailerIds.length} retailer{aplAddRetailerIds.length !== 1 ? "s" : ""} × {aplAddProductIds.length} SKU{aplAddProductIds.length !== 1 ? "s" : ""} = up to {aplAddRetailerIds.length * aplAddProductIds.length} authorization{aplAddRetailerIds.length * aplAddProductIds.length !== 1 ? "s" : ""}
+                </p>
+              )}
               {aplAddError && <p className="text-xs text-red-600">{aplAddError}</p>}
               <div className="flex gap-2">
                 <button
@@ -1106,26 +1147,7 @@ export default function BrandProductsPage() {
                     <th style={{ ...stickyUpcHead, padding: "8px 12px", fontWeight: 500, color: "rgba(255,255,255,0.8)", textAlign: "left" }}>
                       UPC
                     </th>
-                    {aplVisibleRetailers.map((r) => (
-                      <th key={r.id} style={{
-                        position: "sticky", top: 0, zIndex: 1,
-                        background: "#1e3a4a",
-                        writingMode: "vertical-rl",
-                        textOrientation: "mixed",
-                        transform: "rotate(180deg)",
-                        height: 110, width: 30,
-                        whiteSpace: "nowrap",
-                        textAlign: "left",
-                        verticalAlign: "bottom",
-                        padding: "8px 4px",
-                        fontWeight: 400,
-                        color: "rgba(255,255,255,0.75)",
-                        fontSize: "0.7rem",
-                        borderLeft: "1px solid rgba(255,255,255,0.08)",
-                      }}>
-                        {r.banner ?? r.name}
-                      </th>
-                    ))}
+                    <RetailerHeaders retailers={aplVisibleRetailers.map((r) => ({ id: r.id, name: r.banner ?? r.name }))} />
                   </tr>
                 </thead>
                 <tbody>
@@ -1187,78 +1209,69 @@ export default function BrandProductsPage() {
           {isRepOrAdmin && dcLoaded && (
             <div className="flex justify-end">
               <button
-                onClick={() => { setDcAddOpen((v) => !v); setDcAddCode(""); setDcAddCustomCode(""); setDcAddProductId(""); setDcAddSkuSearch(""); setDcAddError(""); }}
-                className="px-3 py-1.5 rounded-lg text-xs font-medium border border-border text-muted-foreground hover:text-foreground transition-colors"
+                onClick={() => { setDcAddOpen((v) => !v); setDcAddError(""); setDcAddResult(""); }}
+                className="flex items-center gap-2 pl-1 pr-3 py-1 rounded-lg text-xs font-medium border border-border text-foreground hover:bg-secondary transition-colors"
               >
-                + Add DC Listing
+                <span className="flex h-6 w-6 items-center justify-center rounded" style={{ background: "#123b52", color: "#78f5cd" }} aria-hidden="true">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round"><path d="M12 5v14M5 12h14" /></svg>
+                </span>
+                Bulk Add DC Listing
               </button>
             </div>
           )}
 
-          {/* Add DC Listing form */}
+          {dcAddResult && !dcAddOpen && <p className="text-xs" style={{ color: "#0F6E56" }}>{dcAddResult}</p>}
+
+          {/* Bulk Add DC Listing form */}
           {dcAddOpen && isRepOrAdmin && (
             <div className="rounded-xl border border-border bg-card p-4 space-y-3">
-              <div className="text-sm font-semibold text-foreground">Add DC Listing</div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="text-sm font-semibold text-foreground">Bulk Add {dcDist} DC Listing</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs text-muted-foreground mb-1">Distributor</label>
-                  <select
-                    value={dcAddDistributor} onChange={(e) => { setDcAddDistributor(e.target.value as "UNFI" | "KeHE"); setDcAddCode(""); }}
-                    className="rounded-lg px-3 py-2 text-sm w-full"
-                    style={{ border: "1px solid var(--border)", background: "var(--secondary)", color: "var(--foreground)" }}
-                  >
-                    <option value="UNFI">UNFI</option>
-                    <option value="KeHE">KeHE</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs text-muted-foreground mb-1">DC Code</label>
-                  <select
-                    value={dcAddCode} onChange={(e) => setDcAddCode(e.target.value)}
-                    className="rounded-lg px-3 py-2 text-sm w-full"
-                    style={{ border: "1px solid var(--border)", background: "var(--secondary)", color: "var(--foreground)" }}
-                  >
-                    <option value="">— Select DC —</option>
-                    {(dcAddDistributor === "UNFI" ? unfiCodes : keheCodes).map((dc) => (
-                      <option key={dc.code} value={dc.code}>{dc.code} — {dc.name}</option>
-                    ))}
-                    <option value="__custom__">— Enter new code —</option>
-                  </select>
-                  {dcAddCode === "__custom__" && (
+                  <label className="block text-xs text-muted-foreground mb-1">DC</label>
+                  <MultiSelect
+                    options={(dcDist === "KeHE" ? keheCodes : unfiCodes)
+                      .map((dc) => ({ value: `${dcDist}|${dc.code}`, label: `${dc.code} — ${dc.name}` }))
+                      .sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }))}
+                    selected={dcAddTargets}
+                    onChange={setDcAddTargets}
+                    placeholder={`— Select ${dcDist} DCs —`}
+                    searchPlaceholder="Search DC code or name…"
+                    noun="DCs"
+                  />
+                  <div className="mt-1.5 flex items-center gap-1.5">
+                    <span className="text-xs text-muted-foreground whitespace-nowrap">New {dcDist} DC:</span>
                     <input
-                      type="text" placeholder="e.g. DEN" value={dcAddCustomCode}
+                      type="text" placeholder="code, e.g. DEN (optional)" value={dcAddCustomCode}
                       onChange={(e) => setDcAddCustomCode(e.target.value.toUpperCase())}
-                      className="rounded-lg px-3 py-2 text-sm w-full mt-1.5 font-mono"
+                      className="min-w-0 flex-1 rounded-md px-2 py-1 text-xs font-mono"
                       style={{ border: "1px solid var(--border)", background: "var(--secondary)", color: "var(--foreground)" }}
                     />
-                  )}
+                  </div>
                 </div>
                 <div>
                   <label className="block text-xs text-muted-foreground mb-1">SKU</label>
-                  <input
-                    type="text" placeholder="Filter SKUs…" value={dcAddSkuSearch}
-                    onChange={(e) => setDcAddSkuSearch(e.target.value)}
-                    className="rounded-lg px-3 py-2 text-sm w-full mb-1.5"
-                    style={{ border: "1px solid var(--border)", background: "var(--secondary)", color: "var(--foreground)" }}
+                  <MultiSelect
+                    options={products
+                      .filter((p) => p.status === "active")
+                      .map((p) => ({ value: p.id, label: p.description, hint: p.retail_upc ?? undefined }))}
+                    selected={dcAddProductIds}
+                    onChange={setDcAddProductIds}
+                    placeholder="— Select SKUs —"
+                    searchPlaceholder="Search SKU or UPC…"
+                    noun="SKUs"
                   />
-                  <select
-                    value={dcAddProductId} onChange={(e) => setDcAddProductId(e.target.value)}
-                    className="rounded-lg px-3 py-2 text-sm w-full"
-                    style={{ border: "1px solid var(--border)", background: "var(--secondary)", color: "var(--foreground)" }}
-                  >
-                    <option value="">— Select SKU —</option>
-                    {products
-                      .filter((p) => p.status === "active" && (
-                        !dcAddSkuSearch ||
-                        p.description.toLowerCase().includes(dcAddSkuSearch.toLowerCase()) ||
-                        (p.retail_upc ?? "").includes(dcAddSkuSearch)
-                      ))
-                      .map((p) => (
-                        <option key={p.id} value={p.id}>{p.description}{p.retail_upc ? ` (${p.retail_upc})` : ""}</option>
-                      ))}
-                  </select>
                 </div>
               </div>
+              {(() => {
+                const nDc = dcAddTargets.length + (dcAddCustomCode.trim() && !dcAddTargets.includes(`${dcAddDistributor}|${dcAddCustomCode.trim()}`) ? 1 : 0);
+                const nSku = dcAddProductIds.length;
+                return nDc > 0 && nSku > 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    {nDc} DC{nDc !== 1 ? "s" : ""} × {nSku} SKU{nSku !== 1 ? "s" : ""} = up to {nDc * nSku} listing{nDc * nSku !== 1 ? "s" : ""}
+                  </p>
+                ) : null;
+              })()}
               {dcAddError && <p className="text-xs text-red-600">{dcAddError}</p>}
               <div className="flex gap-2">
                 <button
@@ -1268,7 +1281,7 @@ export default function BrandProductsPage() {
                 >
                   {dcAddSaving ? "Saving…" : "Save"}
                 </button>
-                <button onClick={() => setDcAddOpen(false)} className="text-xs text-muted-foreground hover:text-foreground">
+                <button onClick={() => { setDcAddOpen(false); setDcAddError(""); }} className="text-xs text-muted-foreground hover:text-foreground">
                   Cancel
                 </button>
               </div>
@@ -1278,12 +1291,32 @@ export default function BrandProductsPage() {
           {dcLoading && <p className="text-sm text-muted-foreground">Loading DC data…</p>}
 
           {dcLoaded && (() => {
-            const allDcCodes = [
-              ...keheCodes.map((dc) => ({ ...dc, distributor: "KeHE" as const })),
-              ...unfiCodes.map((dc) => ({ ...dc, distributor: "UNFI" as const })),
-            ];
+            // KeHE group then UNFI group, each A–Z by the header text ("CODE — Name").
+            const byLabel = (a: DcCode, b: DcCode) =>
+              `${a.code} — ${a.name}`.localeCompare(`${b.code} — ${b.name}`, undefined, { sensitivity: "base" });
+            // Only the distributor picked in the KeHE / UNFI tabs.
+            const allDcCodes = dcDist === "KeHE"
+              ? [...keheCodes].sort(byLabel).map((dc) => ({ ...dc, distributor: "KeHE" as const }))
+              : [...unfiCodes].sort(byLabel).map((dc) => ({ ...dc, distributor: "UNFI" as const }));
             if (allDcCodes.length === 0) {
-              return <p className="text-sm text-muted-foreground">No DC listings found. Use &quot;+ Add DC Listing&quot; to add one.</p>;
+              return (
+                <div className="space-y-2">
+                  <div className="flex gap-1">
+                    {(["KeHE", "UNFI"] as const).map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        onClick={() => { setDcDist(d); setDcAddTargets([]); setDcAddDistributor(d); }}
+                        className="rounded-lg px-4 py-1.5 text-sm font-medium transition"
+                        style={dcDist === d ? { background: "#123b52", color: "#78f5cd" } : { background: "#e2e8f0", color: "#334155" }}
+                      >
+                        {d} DCs ({d === "KeHE" ? keheCodes.length : unfiCodes.length})
+                      </button>
+                    ))}
+                  </div>
+                  <p className="text-sm text-muted-foreground">No {dcDist} DC listings yet. Use &quot;Bulk Add DC Listing&quot; to add one.</p>
+                </div>
+              );
             }
 
             const itemNumStyle = (bg: string, editable: boolean) => ({
@@ -1294,9 +1327,37 @@ export default function BrandProductsPage() {
 
             return (
               <>
-                <div className="text-sm text-muted-foreground">
-                  {dcProducts.length} SKU{dcProducts.length !== 1 ? "s" : ""} · {keheCodes.length} KeHE DC{keheCodes.length !== 1 ? "s" : ""} · {unfiCodes.length} UNFI DC{unfiCodes.length !== 1 ? "s" : ""}
-                  {isRepOrAdmin && <span className="ml-2 text-xs">· Click item # cells to edit inline</span>}
+                {/* KeHE / UNFI tabs, right above the table */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex gap-1">
+                      {(["KeHE", "UNFI"] as const).map((d) => (
+                        <button
+                          key={d}
+                          type="button"
+                          onClick={() => { setDcDist(d); setDcAddTargets([]); setDcAddDistributor(d); }}
+                          className="rounded-lg px-4 py-1.5 text-sm font-medium transition"
+                          style={dcDist === d ? { background: "#123b52", color: "#78f5cd" } : { background: "#e2e8f0", color: "#334155" }}
+                        >
+                          {d} DCs ({d === "KeHE" ? keheCodes.length : unfiCodes.length})
+                        </button>
+                      ))}
+                    </div>
+                    <DcExportButton onExport={(choice) => exportDcAssortment({
+                      choice,
+                      brandNames: brand?.name ? [brand.name] : [],
+                      products: dcProducts.map((p) => ({
+                        id: p.id, description: p.description, upc: p.retail_upc,
+                        kehe_item: p.kehe_item, unfi_east_item: p.unfi_east_item, unfi_west_item: p.unfi_west_item,
+                      })),
+                      keheCodes, unfiCodes,
+                      isListed: (pid, dist, code) => dcListings.get(`${pid}|${dist}|${code}`) ?? false,
+                    })} />
+                  </div>
+                  <div className="text-sm text-muted-foreground">
+                    {dcProducts.length} SKU{dcProducts.length !== 1 ? "s" : ""} · {allDcCodes.length} {dcDist} DC{allDcCodes.length !== 1 ? "s" : ""}
+                    {isRepOrAdmin && <span className="ml-2 text-xs">· Click item # cells to edit inline</span>}
+                  </div>
                 </div>
                 <div style={{ overflowX: "auto", overflowY: "auto", maxHeight: "72vh", borderRadius: "0.75rem", border: "1px solid var(--border)" }}>
                   <table style={{ borderCollapse: "separate", borderSpacing: 0, fontSize: "0.75rem" }}>
@@ -1304,24 +1365,19 @@ export default function BrandProductsPage() {
                       <tr style={{ background: "#1e3a4a" }}>
                         <th style={{ ...stickyDescHead, padding: "8px 12px", fontWeight: 500, color: "rgba(255,255,255,0.8)", textAlign: "left" }}>Description</th>
                         <th style={{ ...stickyUpcHead, padding: "8px 12px", fontWeight: 500, color: "rgba(255,255,255,0.8)", textAlign: "left" }}>UPC</th>
-                        <th style={{ position: "sticky", top: 0, zIndex: 1, background: "#1e3a4a", padding: "8px 12px", fontWeight: 500, color: "rgba(255,255,255,0.8)", textAlign: "left", whiteSpace: "nowrap", minWidth: 100, borderLeft: "2px solid rgba(16,163,74,0.4)" }}>KeHE Item #</th>
-                        <th style={{ position: "sticky", top: 0, zIndex: 1, background: "#1e3a4a", padding: "8px 12px", fontWeight: 500, color: "rgba(255,255,255,0.8)", textAlign: "left", whiteSpace: "nowrap", minWidth: 100, borderLeft: "1px solid rgba(255,255,255,0.1)" }}>UNFI East #</th>
-                        <th style={{ position: "sticky", top: 0, zIndex: 1, background: "#1e3a4a", padding: "8px 12px", fontWeight: 500, color: "rgba(255,255,255,0.8)", textAlign: "left", whiteSpace: "nowrap", minWidth: 100, borderLeft: "1px solid rgba(255,255,255,0.1)" }}>UNFI West #</th>
-                        {allDcCodes.map((dc, i) => {
-                          const isFirstUnfi = dc.distributor === "UNFI" && (i === 0 || allDcCodes[i - 1].distributor === "KeHE");
-                          return (
-                            <th key={`${dc.distributor}-${dc.code}`} style={{
-                              position: "sticky", top: 0, zIndex: 1, background: "#1e3a4a",
-                              writingMode: "vertical-rl", textOrientation: "mixed", transform: "rotate(180deg)",
-                              height: 110, width: 30, whiteSpace: "nowrap", textAlign: "left", verticalAlign: "bottom",
-                              padding: "8px 4px", fontWeight: 400, fontSize: "0.7rem",
-                              color: dc.distributor === "KeHE" ? "rgba(134,239,172,0.85)" : "rgba(147,197,253,0.85)",
-                              borderLeft: isFirstUnfi ? "2px solid rgba(59,130,246,0.4)" : "1px solid rgba(255,255,255,0.08)",
-                            }}>
-                              {dc.code} — {dc.name}
-                            </th>
-                          );
-                        })}
+                        {dcDist === "KeHE" ? (
+                          <th style={{ position: "sticky", top: 0, zIndex: 1, background: "#1e3a4a", padding: "8px 12px", fontWeight: 500, color: "rgba(255,255,255,0.8)", textAlign: "left", whiteSpace: "nowrap", minWidth: 100, borderLeft: "2px solid rgba(16,163,74,0.4)" }}>KeHE Item #</th>
+                        ) : (
+                          <>
+                            <th style={{ position: "sticky", top: 0, zIndex: 1, background: "#1e3a4a", padding: "8px 12px", fontWeight: 500, color: "rgba(255,255,255,0.8)", textAlign: "left", whiteSpace: "nowrap", minWidth: 100, borderLeft: "2px solid rgba(59,130,246,0.4)" }}>UNFI East #</th>
+                            <th style={{ position: "sticky", top: 0, zIndex: 1, background: "#1e3a4a", padding: "8px 12px", fontWeight: 500, color: "rgba(255,255,255,0.8)", textAlign: "left", whiteSpace: "nowrap", minWidth: 100, borderLeft: "1px solid rgba(255,255,255,0.1)" }}>UNFI West #</th>
+                          </>
+                        )}
+                        <RetailerHeaders retailers={allDcCodes.map((dc) => ({
+                          id: `${dc.distributor}-${dc.code}`,
+                          name: `${dc.code} — ${dc.name}`,
+                          color: dc.distributor === "KeHE" ? "rgba(134,239,172,0.85)" : "rgba(147,197,253,0.85)",
+                                                }))} />
                       </tr>
                     </thead>
                     <tbody>
@@ -1356,17 +1412,21 @@ export default function BrandProductsPage() {
                               <div style={{ maxWidth: FROZEN_DESC_W - 24, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={p.description}>{p.description}</div>
                             </td>
                             <td style={{ ...stickyUpcBody(rowBg), padding: "6px 12px", fontFamily: "monospace", color: "var(--muted-foreground)" }}>{p.retail_upc ?? "—"}</td>
-                            <ItemNumCell field="kehe_item" value={p.kehe_item} />
-                            <ItemNumCell field="unfi_east_item" value={p.unfi_east_item} />
-                            <ItemNumCell field="unfi_west_item" value={p.unfi_west_item} />
-                            {allDcCodes.map((dc, i) => {
+                            {dcDist === "KeHE" ? (
+                              <ItemNumCell field="kehe_item" value={p.kehe_item} />
+                            ) : (
+                              <>
+                                <ItemNumCell field="unfi_east_item" value={p.unfi_east_item} />
+                                <ItemNumCell field="unfi_west_item" value={p.unfi_west_item} />
+                              </>
+                            )}
+                            {allDcCodes.map((dc) => {
                               const key = `${p.id}|${dc.distributor.toUpperCase()}|${dc.code}`;
                               const isListed = dcListings.get(key) ?? false;
-                              const isFirstUnfi = dc.distributor === "UNFI" && (i === 0 || allDcCodes[i - 1].distributor === "KeHE");
                               return (
                                 <td key={`${dc.distributor}-${dc.code}`}
                                   onClick={() => isRepOrAdmin && toggleDc(p.id, dc.distributor, dc.code)}
-                                  style={{ textAlign: "center", padding: "6px 4px", cursor: isRepOrAdmin ? "pointer" : "default", background: isListed ? "rgba(22,163,74,0.12)" : rowBg, borderLeft: isFirstUnfi ? "2px solid rgba(59,130,246,0.2)" : "1px solid var(--border)", minWidth: 30, transition: "background 0.1s" }}
+                                  style={{ textAlign: "center", padding: "6px 4px", cursor: isRepOrAdmin ? "pointer" : "default", background: isListed ? "rgba(22,163,74,0.12)" : rowBg, borderLeft: "1px solid var(--border)", minWidth: 30, transition: "background 0.1s" }}
                                   title={`[${dc.distributor}] ${dc.code} (${dc.name}) — ${isListed ? "Listed (click to remove)" : "Not listed (click to add)"}`}>
                                   {isListed
                                     ? <span style={{ color: "#16a34a", fontWeight: 700, fontSize: "0.85rem" }}>✓</span>
