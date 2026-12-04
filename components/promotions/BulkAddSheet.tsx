@@ -27,6 +27,7 @@ type SheetRow = {
   end_date: string;
   discount_percent: string;
   discount_amount: string;
+  promo_text_raw: string;
   notes: string;
 };
 
@@ -67,6 +68,7 @@ const COLUMNS: { key: string; label: string; width: number; required?: boolean }
   { key: "end", label: "End Date", width: 132 },
   { key: "pct", label: "Disc %", width: 72 },
   { key: "amt", label: "Disc $", width: 72 },
+  { key: "text", label: "Promo Text", width: 220 },
   { key: "notes", label: "Notes", width: 200 },
 ];
 
@@ -116,6 +118,7 @@ function blankRow(defaultYear: string): SheetRow {
     end_date: "",
     discount_percent: "",
     discount_amount: "",
+    promo_text_raw: "",
     notes: "",
   };
 }
@@ -315,6 +318,7 @@ export default function BulkAddSheet({
           end_date: r.end_date || `${year}-${mm}-${String(lastDay).padStart(2, "0")}`,
           discount_percent: r.discount_percent ? parseFloat(r.discount_percent) : null,
           discount_amount: r.discount_amount ? parseFloat(r.discount_amount) : null,
+          promo_text_raw: r.promo_text_raw.trim() || null,
           notes: r.notes.trim() || null,
         });
       }
@@ -342,7 +346,7 @@ export default function BulkAddSheet({
           <table className="w-full border-collapse text-[13px]">
             <thead className="sticky top-0 bg-muted">
               <tr className="text-left">
-                {["#", "Brand", "Retailer", "SKU", "Type", "Name", "Status", "Rep", "Month", "Dates", "Discount", "Notes"].map((h) => (
+                {["#", "Brand", "Retailer", "SKU", "Type", "Name", "Status", "Rep", "Month", "Dates", "Discount", "Promo Text", "Notes"].map((h) => (
                   <th key={h} className="border-b px-2 py-1.5 font-semibold whitespace-nowrap" style={{ borderColor: "var(--border)" }}>{h}</th>
                 ))}
               </tr>
@@ -369,6 +373,7 @@ export default function BulkAddSheet({
                       {r.start_date || r.end_date ? `${r.start_date || "month start"} → ${r.end_date || "month end"}` : <span className="text-muted-foreground">Whole month</span>}
                     </td>
                     <td className="border-b px-2 py-1 whitespace-nowrap" style={{ borderColor: "var(--border)" }}>{disc || dash}</td>
+                    <td className="border-b px-2 py-1" style={{ borderColor: "var(--border)" }}>{r.promo_text_raw || dash}</td>
                     <td className="border-b px-2 py-1" style={{ borderColor: "var(--border)" }}>{r.notes || dash}</td>
                   </tr>
                 );
@@ -485,6 +490,8 @@ export default function BulkAddSheet({
           {cell(missing, "amt",
             <input type="number" step="0.01" className={input} placeholder="1.50" value={r.discount_amount}
               onChange={(e) => update(r.id, { discount_amount: e.target.value })} />)}
+          {cell(missing, "text",
+            <input className={input} value={r.promo_text_raw} onChange={(e) => update(r.id, { promo_text_raw: e.target.value })} />)}
           {cell(missing, "notes",
             <input className={input} value={r.notes} onChange={(e) => update(r.id, { notes: e.target.value })} />)}
         </tr>

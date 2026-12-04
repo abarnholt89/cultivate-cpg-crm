@@ -1052,6 +1052,7 @@ function PromotionsInner() {
       cultivate_rep: firstRow.cultivate_rep || "",
       discount_percent: firstRow.discount_percent != null ? String(firstRow.discount_percent) : "",
       discount_amount: firstRow.discount_amount != null ? String(firstRow.discount_amount) : "",
+      promo_text_raw: firstRow.promo_text_raw || "",
       notes: firstRow.notes || "",
     });
   }
@@ -1068,6 +1069,7 @@ function PromotionsInner() {
       cultivate_rep: item.cultivate_rep || "",
       discount_percent: item.discount_percent != null ? String(item.discount_percent) : "",
       discount_amount: item.discount_amount != null ? String(item.discount_amount) : "",
+      promo_text_raw: item.promo_text_raw || "",
       notes: item.notes || "",
     });
   }
