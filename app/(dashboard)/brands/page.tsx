@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { supabase } from "@/lib/supabaseClient";
+import BrandQuickPanel from "@/components/brands/BrandQuickPanel";
 type Brand = { id: string; name: string };
 type Role = "admin" | "rep" | "client" | null;
 
@@ -120,6 +121,11 @@ export default function BrandsPage() {
     return brands.filter((b) => b.name.toLowerCase().includes(q));
   }, [brands, search]);
 
+  // Brand shown in the slide-in panel (kept while it slides closed).
+  const [panelBrand, setPanelBrand] = useState<Brand | null>(null);
+  const [panelOpen, setPanelOpen] = useState(false);
+  const closePanel = useCallback(() => setPanelOpen(false), []);
+
   return (
     <div className="space-y-6 p-6">
       <div className="flex items-start justify-between gap-4 flex-wrap">
@@ -174,10 +180,13 @@ export default function BrandsPage() {
             const lastActivityStr = prettyDate(summary?.lastActivity ?? null);
 
             return (
-              <Link
+              <div
                 key={b.id}
+                className="flex items-center gap-2 rounded-xl border border-border bg-card pr-3 transition-colors hover:bg-accent"
+              >
+              <Link
                 href={`/brands/${b.id}`}
-                className="group flex items-center gap-4 rounded-xl border border-border bg-card px-4 py-4 transition-colors hover:bg-accent"
+                className="flex min-w-0 flex-1 items-center gap-4 px-4 py-4"
               >
                 {/* Initials avatar */}
                 <div
@@ -200,15 +209,26 @@ export default function BrandsPage() {
                     </div>
                   )}
                 </div>
-
-                <div className="ml-2 text-sm font-medium text-muted-foreground transition-colors group-hover:text-foreground shrink-0">
-                  Open →
-                </div>
               </Link>
+
+                <button
+                  type="button"
+                  onClick={() => { setPanelBrand(b); setPanelOpen(true); }}
+                  title="Quick view"
+                  aria-label={`Quick view of ${b.name}`}
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition hover:bg-secondary hover:text-foreground"
+                >
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
+>
+                    <path d="M9 6l6 6-6 6" />
+                  </svg>
+                </button>
+              </div>
             );
           })}
         </div>
       )}
+      <BrandQuickPanel brand={panelBrand} open={panelOpen} onClose={closePanel} />
     </div>
   );
 }
