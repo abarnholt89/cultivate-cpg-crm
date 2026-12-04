@@ -2430,6 +2430,27 @@ function BrandRetailersInner() {
                                         Edit
                                       </button>
                                     )}
+                                    {isRepOrAdmin && (
+                                      <button
+                                        type="button"
+                                        title={l.target.kind === "calendar" ? "Remove this review from this brand" : "Delete this review"}
+                                        aria-label={`Delete ${l.name}`}
+                                        className="shrink-0 flex h-6 w-6 items-center justify-center rounded-md transition hover:opacity-80"
+                                        style={{ border: "1px solid var(--border)", color: "var(--foreground)" }}
+                                        onClick={() => {
+                                          if (l.target.kind === "calendar") {
+                                            // Shared-calendar reviews are hidden for this brand only (can be restored).
+                                            if (window.confirm(`Remove "${l.name}" from this brand's timing? Other brands keep it, and you can restore it later.`)) dismissReview(l.target.review);
+                                          } else if (window.confirm(`Delete "${l.name}"? This can't be undone.`)) {
+                                            deleteManualReview(r.id, l.target.row.id);
+                                          }
+                                        }}
+                                      >
+                                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                          <path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6" />
+                                        </svg>
+                                      </button>
+                                    )}
                                   </div>
                                 </div>
                                 <div className="text-xs text-right whitespace-nowrap" style={{ color: "var(--muted-foreground)" }}>
