@@ -17,6 +17,7 @@ export default function BrandCategoryTags({
   onChange,
   canEdit,
   className = "mt-2",
+  onDark = false,
 }: {
   brandId: string;
   brandName: string;
@@ -24,6 +25,8 @@ export default function BrandCategoryTags({
   onChange: (next: string[]) => void;
   canEdit: boolean;
   className?: string;
+  /** Colours for a dark (teal) background, e.g. the side panel header: mint tags and buttons. */
+  onDark?: boolean;
 }) {
   const [catAddOpen, setCatAddOpen] = useState(false);
   const [catAddSelected, setCatAddSelected] = useState<Set<string>>(new Set());
@@ -46,7 +49,7 @@ export default function BrandCategoryTags({
         <span
           key={cat}
           className="text-xs px-2 py-0.5 rounded-md font-medium"
-          style={{ background: "var(--sidebar)", color: "var(--sidebar-foreground)" }}
+          style={onDark ? { background: "#78f5cd", color: "#123b52" } : { background: "var(--sidebar)", color: "var(--sidebar-foreground)" }}
         >
           {cat}
         </span>
@@ -58,7 +61,7 @@ export default function BrandCategoryTags({
           title="Add category"
           aria-label="Add category"
           className="text-xs w-6 h-[22px] rounded-md font-bold leading-none border hover:bg-secondary"
-          style={{ borderColor: "var(--sidebar)", color: "var(--sidebar)" }}
+          style={onDark ? { borderColor: "#78f5cd", color: "#78f5cd" } : { borderColor: "var(--sidebar)", color: "var(--sidebar)" }}
         >
           +
         </button>
@@ -70,7 +73,7 @@ export default function BrandCategoryTags({
           title="Remove categories"
           aria-label="Remove categories"
           className="text-xs w-6 h-[22px] rounded-md border hover:bg-red-50 flex items-center justify-center"
-          style={{ borderColor: "var(--sidebar)" }}
+          style={{ borderColor: onDark ? "#78f5cd" : "var(--sidebar)" }}
         >
           🗑
         </button>
