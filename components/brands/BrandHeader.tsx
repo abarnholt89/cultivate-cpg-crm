@@ -140,7 +140,8 @@ export function BrandCard({
             compact
           />
           {/* Internal-only status — never visible to client role */}
-          {isTeam && (brand?.brand_status || brand?.cultivate_lead || brand?.tier) && (
+          {/* On the All Brands admin list (hideSummary) the Active tag is hidden; Inactive still shows. */}
+          {isTeam && (brand?.brand_status === "Inactive" || (brand?.brand_status && !hideSummary) || brand?.cultivate_lead || brand?.tier) && (
             <div className="flex items-center gap-2 flex-wrap text-xs">
               <span className="font-medium" style={{ color: "#78f5cd" }}>Cultivate:</span>
               {brand?.cultivate_lead && <span style={{ color: "#fff" }}>{brand.cultivate_lead}</span>}
@@ -149,7 +150,7 @@ export function BrandCard({
               )}
               {brand?.brand_status === "Inactive" ? (
                 <span className="px-2 py-0.5 rounded font-bold uppercase" style={{ background: "#fecaca", color: "#991b1b" }}>Inactive</span>
-              ) : brand?.brand_status === "Active" ? (
+              ) : brand?.brand_status === "Active" && !hideSummary ? (
                 <span className="px-1.5 py-0.5 rounded" style={{ background: "#dcfce7", color: "#15803d" }}>Active</span>
               ) : null}
             </div>
