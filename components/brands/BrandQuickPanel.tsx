@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { supabase } from "@/lib/supabaseClient";
 import BrandCategoryTags from "@/components/brands/BrandCategoryTags";
+import BrandNameEditor from "@/components/brands/BrandNameEditor";
 
 // Slide-in panel (from the right) on the All Brands page: a compact, vertical
 // version of the brand Overview, plus buttons to jump to the other sections.
@@ -257,7 +258,14 @@ async function loadPanelData(brandId: string): Promise<PanelData> {
   };
 }
 
-export default function BrandQuickPanel({ brand, open, onClose, canEdit = false }: { brand: Brand | null; open: boolean; onClose: () => void; canEdit?: boolean }) {
+export default function BrandQuickPanel({ brand, open, onClose, canEdit = false, isAdmin = false, onRenamed }: {
+  brand: Brand | null;
+  open: boolean;
+  onClose: () => void;
+  canEdit?: boolean;
+  isAdmin?: boolean; // admins can rename the brand
+  onRenamed?: (brandId: string, name: string) => void;
+}) {
   // Loaded data is tagged with its brand id, so switching brands shows "loading" until it arrives.
   const [loaded, setLoaded] = useState<{ brandId: string; data: PanelData } | null>(null);
   const data = brand && loaded?.brandId === brand.id ? loaded.data : null;
@@ -335,7 +343,17 @@ export default function BrandQuickPanel({ brand, open, onClose, canEdit = false 
             <div className="text-[11px] font-medium uppercase tracking-wide" style={{ color: "#78f5cd" }}>Overview</div>
             {/* Brand name with its category tags (+ / 🗑 for admins and reps) right next to it */}
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <span className="text-lg font-semibold text-white">{brand?.name}</span>
+              {brand && (
+                <BrandNameEditor
+                  key={brand.id}
+                  brandId={brand.id}
+                  name={brand.name}
+                  canEdit={isAdmin}
+                  onSaved={(name) => onRenamed?.(brand.id, name)}
+                  className="text-lg font-semibold"
+                  onDark
+                />
+              )}
               {brand && data && (
                 <BrandCategoryTags
                   key={brand.id}

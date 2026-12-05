@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { supabase } from "@/lib/supabaseClient";
 import BrandCategoryTags from "@/components/brands/BrandCategoryTags";
+import BrandNameEditor from "@/components/brands/BrandNameEditor";
 
 type Role = "admin" | "rep" | "client" | null;
 
@@ -761,7 +762,19 @@ export default function BrandDashboardPage() {
       {/* ── header ─────────────────────────────────────────────────────── */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-3xl font-bold mt-2">{brand?.name ?? "Brand"}</h1>
+          <div className="mt-2">
+            {brand ? (
+              <BrandNameEditor
+                brandId={brandId}
+                name={brand.name}
+                canEdit={role === "admin"}
+                onSaved={(name) => setBrand((b) => (b ? { ...b, name } : b))}
+                className="text-3xl font-bold"
+              />
+            ) : (
+              <h1 className="text-3xl font-bold">Brand</h1>
+            )}
+          </div>
           <BrandCategoryTags
             brandId={brandId}
             brandName={brand?.name ?? ""}

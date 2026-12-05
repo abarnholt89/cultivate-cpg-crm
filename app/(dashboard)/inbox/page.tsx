@@ -5,6 +5,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabaseClient";
 import StatusBadge from "@/components/StatusBadge";
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { logActivity } from "@/lib/logActivity";
 import { fetchInactiveBrandIds, notInBrandIdsFilter } from "@/lib/activeBrands";
 
 type Role = "admin" | "rep" | "client" | null;
@@ -95,6 +97,8 @@ type CalendarViewRow = {
   review_date: string | null;
   category_review_id: string;
 };
+
+type SentReply = { id: string; body: string; created_at: string; sender_name: string; file_name?: string };
 
 type ClientMessageInboxRow = {
   id: string;
@@ -206,6 +210,19 @@ function prettyDateLong(value: string | null) {
   return d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 }
 
+const DARK_TEAL = "#123b52";
+const MINT = "#78f5cd";
+type InboxTab = "messages" | "tasks" | "review" | "submissions" | "aging";
+const INBOX_TABS: { key: InboxTab; label: string }[] = [
+  { key: "messages", label: "Client Messages" },
+  { key: "tasks", label: "Tasks" },
+  { key: "review", label: "Review Activity" },
+  { key: "submissions", label: "Submissions" },
+  { key: "aging", label: "Aging Accounts" },
+];
+// Dark teal header bar on each Rep Inbox section.
+const SECTION_HEAD: React.CSSProperties = { background: DARK_TEAL, borderBottom: `3px solid ${MINT}` };
+
 export default function RepInboxPage() {
   const router = useRouter();
 
@@ -223,6 +240,21 @@ export default function RepInboxPage() {
   const [upcoming, setUpcoming] = useState<UpcomingItem[]>([]);
   const [dismissedInboxIds, setDismissedInboxIds] = useState<Set<string>>(new Set());
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const [userFullName, setUserFullName] = useState("");
+  const [inboxTab, setInboxTab] = useState<InboxTab>("messages");
+  // Review Activity: collapsed shows the 3 latest (nearest) reviews; expanded shows them all.
+  const [reviewCollapsed, setReviewCollapsed] = useState(true);
+  const [messagesExpanded, setMessagesExpanded] = useState(false);
+  // Replying to a client message from the inbox (no need to open the retailer card).
+  const [replyOpenFor, setReplyOpenFor] = useState<string | null>(null);
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+  const [replySending, setReplySending] = useState<string | null>(null);
+  const [replyFiles, setReplyFiles] = useState<Record<string, File | null>>({});
+  // Replies sent from here this session, keyed by brand|retailer, newest last.
+  const [sentReplies, setSentReplies] = useState<Record<string, SentReply[]>>({});
+  const [openMessageId, setOpenMessageId] = useState<string | null>(null); // Client Message shown in the side panel
+  // Admins only: see the inbox as a rep sees it. null = your own view (reps always get their own).
+  const [viewAs, setViewAs] = useState<string | null>(null);
   const [clientMessages, setClientMessages] = useState<ClientMessageInboxRow[]>([]);
   const [doneMessageIds, setDoneMessageIds] = useState<Set<string>>(new Set());
   const [hideDoneMessages, setHideDoneMessages] = useState(false);
@@ -246,7 +278,13 @@ export default function RepInboxPage() {
   // Submissions section
   const ownedRetailerIdsRef = useRef<string[]>([]);
   const [submissionRows, setSubmissionRows] = useState<SubmissionRow[]>([]);
+  // Submissions default to the logged-in person's retailers; "All Reps" or another rep is a choice.
   const [submissionsRepFilter, setSubmissionsRepFilter] = useState("");
+  const submissionsFilterInit = useRef(false);
+  // Submissions filter (funnel icon): by brand and retailer.
+  const [subFilterOpen, setSubFilterOpen] = useState(false);
+  const [subBrandFilter, setSubBrandFilter] = useState("");
+  const [subRetailerFilter, setSubRetailerFilter] = useState("");
   const [submissionsDateRange, setSubmissionsDateRange] = useState<"this_month" | "last_30" | "last_90">("last_30");
   const [submissionsVisible, setSubmissionsVisible] = useState(25);
   const [submissionsLoading, setSubmissionsLoading] = useState(false);
@@ -265,10 +303,14 @@ export default function RepInboxPage() {
       }
 
       setCurrentUserId(userId);
+      if (!submissionsFilterInit.current) {
+        submissionsFilterInit.current = true;
+        setSubmissionsRepFilter(userId);
+      }
 
       const { data: profile, error: profileError } = await supabase
         .from("profiles")
-        .select("role")
+        .select("role,full_name")
         .eq("id", userId)
         .single();
 
@@ -280,6 +322,10 @@ export default function RepInboxPage() {
 
       const nextRole = (profile?.role as Role) ?? null;
       setRole(nextRole);
+      setUserFullName((profile as { full_name?: string | null } | null)?.full_name ?? "");
+      // Whose inbox to load: an admin viewing as a rep gets that rep's scoping; everyone else their own.
+      const scopeId = nextRole === "admin" && viewAs ? viewAs : userId;
+      const scopeRole: Role = nextRole === "admin" && viewAs ? "rep" : nextRole;
 
       if (nextRole === "client") {
         router.replace("/brands");
@@ -305,7 +351,7 @@ export default function RepInboxPage() {
   const { data: ownedRetailers, error: ownedRetailersError } = await supabase
     .from("retailers")
     .select("id")
-    .eq("rep_owner_user_id", userId);
+    .eq("rep_owner_user_id", scopeId);
 
   if (ownedRetailersError) {
     setStatus(ownedRetailersError.message);
@@ -324,7 +370,7 @@ const inactiveBrandIds = await fetchInactiveBrandIds(supabase);
 const inactiveBrandFilter = notInBrandIdsFilter(inactiveBrandIds);
 
 const followUpCountPromise =
-  nextRole === "rep"
+  scopeRole === "rep"
     ? ownedRetailerIds.length === 0
       ? Promise.resolve({ count: 0, error: null })
       : (() => {
@@ -367,7 +413,7 @@ const clientMessagesPromise =
         .select("id,brand_id,retailer_id,sender_id,sender_name,body,created_at")
         .eq("visibility", "client")
         .in("retailer_id", ownedRetailerIds)
-        .neq("sender_id", userId)
+        .neq("sender_id", scopeId)
         .or("source.is.null,source.neq.gmail_addon")
         .order("created_at", { ascending: false })
         .limit(50);
@@ -409,9 +455,9 @@ const catTimingPromise =
         .order("due_date", { ascending: true, nullsFirst: false })
         .limit(50);
 
-      const tasksQuery = nextRole === "admin"
+      const tasksQuery = scopeRole === "admin"
         ? tasksBaseQuery
-        : tasksBaseQuery.eq("assigned_to", userId);
+        : tasksBaseQuery.eq("assigned_to", scopeId);
 
       const [
         followUpCountResult,
@@ -533,7 +579,7 @@ if (clientMessagesResult.error) {
       const calendarBrandIds = [...new Set(calendarRows.map((r) => r.brand_id))];
 
       const subMonthQueryPromise = (() => {
-        if (nextRole === "rep" && ownedRetailerIds.length === 0) {
+        if (scopeRole === "rep" && ownedRetailerIds.length === 0) {
           return Promise.resolve({ data: [] as { brand_id: string; retailer_id: string }[], error: null });
         }
         const q = supabase
@@ -541,17 +587,17 @@ if (clientMessagesResult.error) {
           .select("brand_id,retailer_id")
           .gte("submitted_at", monthStartISO)
           .lte("submitted_at", today);
-        return nextRole === "rep" ? q.in("retailer_id", ownedRetailerIds) : q;
+        return scopeRole === "rep" ? q.in("retailer_id", ownedRetailerIds) : q;
       })();
 
       const submittedPairsQueryPromise = (() => {
-        if (nextRole === "rep" && ownedRetailerIds.length === 0) {
+        if (scopeRole === "rep" && ownedRetailerIds.length === 0) {
           return Promise.resolve({ data: [] as { brand_id: string; retailer_id: string }[], error: null });
         }
         const q = supabase
           .from("submissions")
           .select("brand_id,retailer_id");
-        return nextRole === "rep" ? q.in("retailer_id", ownedRetailerIds) : q;
+        return scopeRole === "rep" ? q.in("retailer_id", ownedRetailerIds) : q;
       })();
 
       const [brandsResult, retailersResult, repProfilesResult, dismissalsResult, subMonthResult, submittedPairsResult] = await Promise.all([
@@ -795,7 +841,9 @@ if (clientMessagesResult.error) {
 
       setPulse({
         followUps,
-        stalled: agingRows.length,
+        stalled: scopeId !== userId
+          ? agingRows.filter((a) => nextRetailersById[a.retailer_id]?.rep_owner_user_id === scopeId).length
+          : agingRows.length,
         upcoming: upcomingItems.length,
         reminders: taskRows.length,
         submissionsThisMonth: subMonthPairs.size,
@@ -805,7 +853,7 @@ if (clientMessagesResult.error) {
     }
 
     load();
-  }, [router]);
+  }, [router, viewAs]);
 
   const filteredAgingAccounts = useMemo(() => {
     if (!agingRepFilter) return agingAccounts;
@@ -813,6 +861,16 @@ if (clientMessagesResult.error) {
       (item) => retailersById[item.retailer_id]?.rep_owner_user_id === agingRepFilter
     );
   }, [agingAccounts, agingRepFilter, retailersById]);
+
+  // The 3 "latest" reviews: the soonest upcoming ones first, then the most recent past ones.
+  const latestReviews = useMemo(() => {
+    const today = todayISO();
+    const next = upcoming.filter((i) => i.milestone_date >= today);
+    const past = upcoming.filter((i) => i.milestone_date < today).reverse();
+    return [...next, ...past].slice(0, 3);
+  }, [upcoming]);
+
+  const openMessage = clientMessages.find((m) => m.id === openMessageId) ?? null;
 
   const filteredTasks = useMemo(() => {
     if (!taskRepFilter) return tasks;
@@ -843,6 +901,168 @@ if (clientMessagesResult.error) {
       });
       setStatus(error.message);
     }
+  }
+
+  // Sends a client-visible message on the same brand + retailer thread, the same way
+  // the retailer card does: saves it, logs activity, stamps date worked and emails the
+  // brand's clients when the brand has message notifications on.
+  async function sendReply(m: ClientMessageInboxRow) {
+    const text = (replyDrafts[m.id] ?? "").trim();
+    const file = replyFiles[m.id] ?? null;
+    if ((!text && !file) || !currentUserId) return;
+    setReplySending(m.id);
+    const senderName = userFullName || "Cultivate";
+    const { data: inserted, error } = await supabase
+      .from("brand_retailer_messages")
+      .insert({
+        brand_id: m.brand_id,
+        retailer_id: m.retailer_id,
+        visibility: "client",
+        sender_id: currentUserId,
+        sender_name: senderName,
+        body: text || "[Attachment]",
+      })
+      .select("id,created_at")
+      .single();
+    if (error || !inserted) {
+      setStatus(error?.message || "Unable to send reply.");
+      setReplySending(null);
+      return;
+    }
+    // Attach the file to the message, the same way the retailer card does.
+    if (file) {
+      const fileExt = file.name.split(".").pop() || "file";
+      const filePath = `${m.brand_id}/${m.retailer_id}/${Date.now()}-${Math.random().toString(36).slice(2)}.${fileExt}`;
+      const { error: storageError } = await supabase.storage.from("brand-message-attachments").upload(filePath, file);
+      if (storageError) {
+        setStatus(`Reply sent, but the file didn't upload: ${storageError.message}`);
+      } else {
+        await supabase.from("brand_retailer_attachments").insert({
+          brand_id: m.brand_id,
+          retailer_id: m.retailer_id,
+          message_id: inserted.id,
+          visibility: "client",
+          bucket_name: "brand-message-attachments",
+          storage_path: filePath,
+          file_name: file.name,
+          mime_type: file.type || null,
+          file_size: file.size,
+          uploaded_by_user_id: currentUserId,
+        });
+      }
+    }
+    const key = `${m.brand_id}|${m.retailer_id}`;
+    setSentReplies((prev) => ({
+      ...prev,
+      [key]: [...(prev[key] ?? []), { id: inserted.id as string, body: text, created_at: inserted.created_at as string, sender_name: senderName, file_name: file?.name }],
+    }));
+    setReplyDrafts((prev) => ({ ...prev, [m.id]: "" }));
+    setReplyFiles((prev) => ({ ...prev, [m.id]: null }));
+    setReplySending(null);
+
+    try {
+      await logActivity({ userId: currentUserId, brandId: m.brand_id, retailerId: m.retailer_id, type: "note", description: "Client message" });
+    } catch { /* non-fatal */ }
+    void supabase.from("brand_date_worked").insert({
+      brand_id: m.brand_id,
+      rep_id: currentUserId,
+      retailer_id: m.retailer_id,
+      worked_at: new Date().toISOString().split("T")[0],
+    });
+    try {
+      const { data: b } = await supabase.from("brands").select("name,message_notifications_enabled").eq("id", m.brand_id).maybeSingle();
+      if (b?.message_notifications_enabled) {
+        const { data: emails } = await supabase.rpc("get_brand_client_emails", { p_brand_id: m.brand_id });
+        const recipients = ((emails as Array<{ email: string }>) ?? []).map((r) => r.email).filter(Boolean);
+        if (recipients.length > 0) {
+          const retailer = retailersById[m.retailer_id];
+          const retailerName = retailer?.banner?.trim() ? retailer.banner : retailer?.name ?? "Retailer";
+          await fetch("/api/send-client-email", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              brand_name: b.name,
+              retailer_name: retailerName,
+              message_body: text || "New attachment added.",
+              recipients,
+              actor_name: senderName,
+              event_type: "message",
+              brand_id: m.brand_id,
+              retailer_id: m.retailer_id,
+            }),
+          });
+        }
+      }
+    } catch (emailErr) {
+      console.error("Email notification failed", emailErr);
+    }
+  }
+
+  // The reply box, used on the message card and in the side panel.
+  function replyBox(m: ClientMessageInboxRow, autoFocus = false) {
+    const sending = replySending === m.id;
+    const draft = replyDrafts[m.id] ?? "";
+    const file = replyFiles[m.id] ?? null;
+    return (
+      <div className="rounded-xl border p-2" style={{ borderColor: "rgba(18,59,82,0.25)", background: "var(--card)" }}>
+        <textarea
+          autoFocus={autoFocus}
+          rows={2}
+          value={draft}
+          placeholder={`Reply to ${m.sender_name ?? "client"}… (client can see this)`}
+          onChange={(e) => setReplyDrafts((prev) => ({ ...prev, [m.id]: e.target.value }))}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void sendReply(m); }
+          }}
+          className="w-full resize-y bg-transparent px-1.5 py-1 text-sm outline-none"
+          style={{ color: "var(--foreground)" }}
+        />
+        <div className="flex items-center justify-end gap-2 pt-1">
+          <label className="flex min-w-0 cursor-pointer items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
+            <input
+              type="file"
+              className="hidden"
+              onChange={(e) => { const f = e.target.files?.[0] ?? null; setReplyFiles((prev) => ({ ...prev, [m.id]: f })); e.target.value = ""; }}
+            />
+            📎 <span className="truncate max-w-[180px]">{file ? file.name : "Attach file"}</span>
+          </label>
+          {file && (
+            <button type="button" className="text-xs text-muted-foreground hover:text-foreground"
+              onClick={() => setReplyFiles((prev) => ({ ...prev, [m.id]: null }))}>
+              ✕ Remove
+            </button>
+          )}
+          <span className="ml-auto hidden text-[11px] text-muted-foreground sm:inline">⌘ + Enter to send</span>
+          <button
+            type="button"
+            disabled={sending || (!draft.trim() && !file)}
+            onClick={() => void sendReply(m)}
+            className="rounded-md px-3 py-1 text-xs font-semibold transition hover:opacity-85 disabled:opacity-50"
+            style={{ background: DARK_TEAL, color: MINT }}
+          >
+            {sending ? "Sending…" : "Send reply"}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // A reply you sent, as a right-hand chat bubble.
+  function sentBubble(x: SentReply) {
+    return (
+      <div key={x.id} className="flex justify-end">
+        <div className="max-w-[85%] space-y-1 text-right">
+          <div className="text-xs text-muted-foreground">
+            <span className="font-semibold text-foreground">{x.sender_name}</span> · {prettyDateTime(x.created_at)}
+          </div>
+          <div className="rounded-2xl rounded-tr-sm px-3.5 py-2 text-left text-sm leading-relaxed whitespace-pre-wrap shadow-sm"
+            style={{ background: DARK_TEAL, color: "#fff" }}>
+            {x.body && <div>{x.body}</div>}
+            {x.file_name && <div className={`text-xs ${x.body ? "mt-1.5" : ""}`} style={{ color: MINT }}>📄 {x.file_name}</div>}
+          </div>
+        </div>
+      </div>
+    );
   }
 
   async function markMessageDone(messageId: string) {
@@ -979,12 +1199,32 @@ if (clientMessagesResult.error) {
     fetchAndSetSubmissions(role, submissionsDateRange);
   }, [authorized, submissionsDateRange]);
 
-  const filteredSubmissions = useMemo(() => {
+  // Rows for the chosen rep; the brand and retailer choices come from these.
+  const repSubmissions = useMemo(() => {
     if (!submissionsRepFilter) return submissionRows;
     return submissionRows.filter(
       (row) => row.retailer?.rep_owner_user_id === submissionsRepFilter
     );
   }, [submissionRows, submissionsRepFilter]);
+  const subBrandOptions = useMemo(() => {
+    const m = new Map<string, string>();
+    repSubmissions.forEach((r) => m.set(r.brand_id, r.brand?.name ?? "Brand"));
+    return [...m.entries()].sort((a, b) => a[1].localeCompare(b[1]));
+  }, [repSubmissions]);
+  const subRetailerOptions = useMemo(() => {
+    const m = new Map<string, string>();
+    repSubmissions
+      .filter((r) => !subBrandFilter || r.brand_id === subBrandFilter)
+      .forEach((r) => m.set(r.retailer_id, r.retailer?.banner?.trim() || r.retailer?.name || "Retailer"));
+    return [...m.entries()].sort((a, b) => a[1].localeCompare(b[1]));
+  }, [repSubmissions, subBrandFilter]);
+  const filteredSubmissions = useMemo(
+    () => repSubmissions.filter(
+      (r) => (!subBrandFilter || r.brand_id === subBrandFilter) && (!subRetailerFilter || r.retailer_id === subRetailerFilter)
+    ),
+    [repSubmissions, subBrandFilter, subRetailerFilter]
+  );
+  const subFilterCount = (subBrandFilter ? 1 : 0) + (subRetailerFilter ? 1 : 0);
 
   const counts = useMemo(
     () => ({
@@ -1017,442 +1257,715 @@ if (clientMessagesResult.error) {
         <p className="mt-1 text-muted-foreground">
           Client messages, open tasks, upcoming milestones, and aging accounts.
         </p>
+        {role === "admin" && (
+          <label className="mt-3 flex flex-wrap items-center gap-2 text-sm">
+            <span className="font-semibold" style={{ color: DARK_TEAL }}>Choose view</span>
+            <select
+              value={viewAs ?? ""}
+              onChange={(e) => {
+                const id = e.target.value || null;
+                setViewAs(id);
+                // Narrow the per-section rep filters to the same person (or back to everyone).
+                setTaskRepFilter(id ?? "");
+                setAgingRepFilter(id ?? "");
+                setSubmissionsRepFilter(id ?? currentUserId ?? "");
+              }}
+              className="rounded-md px-2 py-1.5 text-sm min-w-[220px]"
+              style={{ background: "var(--card)", color: DARK_TEAL, border: `1px solid ${DARK_TEAL}` }}
+            >
+              <option value="">Me ({userFullName || "admin"})</option>
+              {repProfiles.filter((p) => p.id !== currentUserId).map((p) => (
+                <option key={p.id} value={p.id}>{p.full_name}</option>
+              ))}
+            </select>
+            {loading && <span className="text-xs text-muted-foreground">Loading…</span>}
+          </label>
+        )}
         {status ? <p className="mt-2 text-sm text-red-600">{status}</p> : null}
       </div>
 
-      <div className="rounded-xl border border-primary/20 bg-primary/5 p-4">
-        <div className="mb-3 text-sm font-semibold text-foreground">
-          Rep Performance Pulse
-        </div>
-
-        <div className="grid grid-cols-2 gap-4 md:grid-cols-5">
-          <PulseMetric label="Needs Follow Up" value={pulse.followUps} />
-          <PulseMetric label="Stalled Accounts" value={pulse.stalled} />
-          <PulseMetric label="Review Activity" value={pulse.upcoming} />
-          <PulseMetric label="Open Tasks" value={pulse.reminders} />
-          <PulseMetric label="Submissions This Month" value={pulse.submissionsThisMonth} />
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
-        <SummaryCard label="Client Messages" value={counts.messages} highlight />
-        <SummaryCard label="Tasks" value={counts.nudges} />
-        <SummaryCard label="Review Activity" value={counts.upcoming} />
-        <SummaryCard label="Aging Accounts" value={counts.aging} />
-      </div>
-
-      <div className="grid grid-cols-1 gap-6 xl:grid-cols-5">
-        <section className="space-y-4 rounded-xl border border-border bg-card p-4">
-          <div className="flex items-center justify-between gap-3">
-            <h2 className="text-lg font-semibold text-foreground">Client Messages</h2>
-            <div className="flex items-center gap-3">
-              {doneMessageIds.size > 0 && (
-                <button
-                  onClick={() => setHideDoneMessages((v) => !v)}
-                  className="text-sm text-muted-foreground hover:text-foreground transition-colors whitespace-nowrap"
-                >
-                  {hideDoneMessages ? "Show done" : "Hide done"}
-                </button>
-              )}
-              {clientMessages.some((m) => doneMessageIds.has(m.id) && m.created_at < twoWeeksAgoISO) && (
-                <button
-                  onClick={() => setShowOlderMessages((v) => !v)}
-                  className="text-sm text-muted-foreground hover:text-foreground transition-colors whitespace-nowrap"
-                >
-                  {showOlderMessages ? "Hide older items" : "Show older items"}
-                </button>
-              )}
+      {/* Top card: you + Performance Pulse on the left; Client Messages, Tasks, Review Activity
+          and Aging Accounts as file tabs on the right. */}
+      <div className="grid grid-cols-1 lg:grid-cols-[300px_minmax(0,1fr)] gap-5 items-start">
+        <div className="rounded-xl p-4 space-y-4" style={{ background: DARK_TEAL, color: "#fff", borderLeft: `5px solid ${MINT}` }}>
+          <div className="flex items-center gap-3">
+            <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full" style={{ background: MINT, color: DARK_TEAL }}>
+              <svg width="30" height="30" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <circle cx="12" cy="8" r="4" />
+                <path d="M4 20c0-4 3.6-6.5 8-6.5s8 2.5 8 6.5z" />
+              </svg>
             </div>
-          </div>
-
-          {clientMessages.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No recent client messages.</p>
-          ) : (
-            <div className="space-y-3">
-              {clientMessages.map((message) => {
-                const isDone = doneMessageIds.has(message.id);
-                if (hideDoneMessages && isDone) return null;
-                if (isDone && message.created_at < twoWeeksAgoISO && !showOlderMessages) return null;
-
-                const brandName = brandsById[message.brand_id]?.name ?? "Brand";
-                const retailer = retailersById[message.retailer_id];
-                const retailerHeadline =
-                  retailer?.banner?.trim()
-                    ? retailer.banner
-                    : retailer?.name ?? "Retailer";
-
-                return (
-                  <div
-                    key={message.id}
-                    className="relative rounded-lg border p-3 transition-colors"
-                    style={{
-                      borderColor: isDone ? "var(--border)" : "var(--border)",
-                      background: isDone ? "var(--muted)" : "var(--card)",
-                      opacity: isDone ? 0.7 : 1,
-                    }}
-                  >
-                    <button
-                      onClick={() => isDone ? unmarkMessageDone(message.id) : markMessageDone(message.id)}
-                      title={isDone ? "Mark as unread" : "Mark as done"}
-                      className="absolute top-2.5 right-2.5 flex h-5 w-5 items-center justify-center rounded-full border transition-colors"
-                      style={{
-                        borderColor: isDone ? "#16a34a" : "var(--border)",
-                        background: isDone ? "#16a34a" : "transparent",
-                        color: isDone ? "#fff" : "var(--muted-foreground)",
-                        fontSize: "0.65rem",
-                        lineHeight: 1,
-                      }}
-                    >
-                      {isDone ? "✓" : ""}
-                    </button>
-                    <Link
-                      href={`/brands/${message.brand_id}/retailers#retailer-${message.retailer_id}`}
-                      className="block pr-7 hover:underline"
-                    >
-                      <div
-                        className="font-medium text-foreground"
-                        style={{ textDecoration: isDone ? "line-through" : "none" }}
-                      >
-                        {retailerHeadline}
-                      </div>
-                      <div className="mt-1 text-sm text-muted-foreground">{brandName}</div>
-                      <div className="mt-2 text-xs text-muted-foreground">
-                        {message.sender_name ?? "Unknown"} • {prettyDateTime(message.created_at)}
-                      </div>
-                      <div
-                        className="mt-2 line-clamp-3 text-sm"
-                        style={{ color: isDone ? "var(--muted-foreground)" : "var(--foreground)" }}
-                      >
-                        {message.body}
-                      </div>
-                    </Link>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
-
-        <section className="space-y-4 rounded-xl border border-border bg-card p-4">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-            <h2 className="text-lg font-semibold text-foreground mr-auto">Tasks</h2>
-            {role === "admin" && repProfiles.length > 0 && (
-              <select
-                value={taskRepFilter}
-                onChange={(e) => setTaskRepFilter(e.target.value)}
-                className="text-sm border border-border rounded px-2 py-1 bg-card text-foreground"
-              >
-                <option value="">All</option>
-                {repProfiles.map((rep) => (
-                  <option key={rep.id} value={rep.id}>{rep.full_name}</option>
-                ))}
-              </select>
-            )}
-            <button
-              onClick={toggleShowCompleted}
-              className="text-sm text-muted-foreground hover:text-foreground transition-colors whitespace-nowrap"
-            >
-              {showCompleted ? "Hide completed" : "Show completed"}
-            </button>
-            <button
-              onClick={() => setNewTaskOpen((prev) => !prev)}
-              className="text-sm text-muted-foreground hover:text-foreground transition-colors whitespace-nowrap"
-            >
-              + New Task
-            </button>
-          </div>
-
-          {newTaskOpen && (
-            <div className="rounded-lg border border-border bg-secondary p-3 space-y-3">
-              <input
-                type="text"
-                placeholder="Task title"
-                value={newTaskForm.title}
-                onChange={(e) => setNewTaskForm((prev) => ({ ...prev, title: e.target.value }))}
-                className="border rounded-lg px-3 py-2 w-full text-sm bg-card text-foreground border-border focus:outline-none focus:ring-1 focus:ring-primary"
-              />
-              <textarea
-                placeholder="Notes (optional)"
-                value={newTaskForm.notes}
-                onChange={(e) => setNewTaskForm((prev) => ({ ...prev, notes: e.target.value }))}
-                rows={2}
-                className="border rounded-lg px-3 py-2 w-full text-sm bg-card text-foreground border-border focus:outline-none resize-none"
-              />
-              <div className="flex gap-3 flex-wrap">
-                <div className="flex-1 min-w-0">
-                  <label className="block text-xs text-muted-foreground mb-1">Due Date</label>
-                  <input
-                    type="date"
-                    value={newTaskForm.due_date}
-                    onChange={(e) => setNewTaskForm((prev) => ({ ...prev, due_date: e.target.value }))}
-                    className="border rounded-lg px-3 py-2 w-full text-sm bg-card text-foreground border-border focus:outline-none"
-                  />
-                </div>
-                <div className="flex-1 min-w-0">
-                  <label className="block text-xs text-muted-foreground mb-1">Assign To</label>
-                  <select
-                    value={newTaskForm.assigned_to}
-                    onChange={(e) => setNewTaskForm((prev) => ({ ...prev, assigned_to: e.target.value }))}
-                    className="border rounded-lg px-3 py-2 w-full text-sm bg-card text-foreground border-border focus:outline-none"
-                  >
-                    <option value="">Me</option>
-                    {repProfiles.filter((p) => p.id !== currentUserId).map((p) => (
-                      <option key={p.id} value={p.id}>{p.full_name}</option>
-                    ))}
-                  </select>
-                </div>
+            <div className="min-w-0">
+              <div className="text-xl font-bold leading-tight truncate" style={{ color: "#fff" }}>
+                {viewAs ? repProfiles.find((p) => p.id === viewAs)?.full_name ?? "Rep" : userFullName || "Me"}
               </div>
-              <div className="flex gap-2">
-                <button
-                  onClick={saveNewTask}
-                  disabled={!newTaskForm.title.trim() || newTaskSaving}
-                  className="px-3 py-1.5 rounded-lg text-sm font-medium disabled:opacity-50"
-                  style={{ background: "var(--foreground)", color: "var(--background)" }}
-                >
-                  {newTaskSaving ? "Saving…" : "Save Task"}
-                </button>
-                <button
-                  onClick={() => { setNewTaskOpen(false); setNewTaskForm({ title: "", notes: "", due_date: "", assigned_to: "" }); }}
-                  className="px-3 py-1.5 rounded-lg text-sm text-muted-foreground hover:text-foreground transition-colors"
-                >
-                  Cancel
-                </button>
+              <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: MINT }}>
+                {viewAs ? "Rep view (as admin)" : role ?? ""}
               </div>
             </div>
-          )}
-
-          {filteredTasks.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No open tasks.</p>
-          ) : (
-            <div className="space-y-3">
-              {filteredTasks.map((task) => <TaskTile key={task.id} task={task} onDone={markTaskDone} />)}
-            </div>
-          )}
-
-          {showCompleted && (
-            <div className="mt-4 border-t border-border pt-4 space-y-2">
-              <div className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Completed</div>
-              {loadingCompleted ? (
-                <p className="text-sm text-muted-foreground">Loading…</p>
-              ) : completedTasks.length === 0 ? (
-                <p className="text-sm text-muted-foreground">No completed tasks.</p>
-              ) : (
-                <>
-                  <div className="space-y-2">
-                    {completedTasks
-                      .filter((task) => task.created_at >= twoWeeksAgoISO)
-                      .map((task) => <TaskTile key={task.id} task={task} done />)}
-                  </div>
-                  {completedTasks.some((task) => task.created_at < twoWeeksAgoISO) && (
-                    <>
-                      <button
-                        onClick={() => setShowOlderCompletedTasks((v) => !v)}
-                        className="text-sm text-muted-foreground hover:text-foreground transition-colors"
-                      >
-                        {showOlderCompletedTasks ? "Hide older items" : "Show older items"}
-                      </button>
-                      {showOlderCompletedTasks && (
-                        <div className="space-y-2">
-                          {completedTasks
-                            .filter((task) => task.created_at < twoWeeksAgoISO)
-                            .map((task) => <TaskTile key={task.id} task={task} done />)}
-                        </div>
-                      )}
-                    </>
-                  )}
-                </>
-              )}
-            </div>
-          )}
-        </section>
-
-        <section className="space-y-4 rounded-xl border border-border bg-card p-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-lg font-semibold text-foreground">Review Activity</h2>
           </div>
-
-          {upcoming.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              No review activity in the past or next 30 days.
-            </p>
-          ) : (
-            <div className="space-y-3">
-              {upcoming.map((item) => (
-                <div
-                  key={item.id}
-                  className="rounded-lg border border-border bg-card p-3"
-                >
-                  <div className="flex items-center justify-between gap-3">
-                    <Link
-                      href={`/brands/${item.brand_id}/retailers#retailer-${item.retailer_id}`}
-                      className="font-medium text-foreground hover:underline"
-                    >
-                      {item.retailer_headline}
-                    </Link>
-                    <div className="flex items-center gap-3 shrink-0">
-                      <span className="text-sm font-medium text-foreground">
-                        {prettyDate(item.milestone_date)}
-                      </span>
-                      {item.milestone_type === "Category Review" && (
+          <div>
+            <div className="mb-2 text-xs font-semibold uppercase tracking-wider" style={{ color: MINT }}>Rep Performance Pulse</div>
+            <div className="grid grid-cols-2 gap-2">
+              <PulseMetric label="Needs Follow Up" value={pulse.followUps} />
+              <PulseMetric label="Stalled Accounts" value={pulse.stalled} />
+              <PulseMetric label="Review Activity" value={pulse.upcoming} />
+              <PulseMetric label="Open Tasks" value={pulse.reminders} />
+              <PulseMetric label="Submissions This Month" value={pulse.submissionsThisMonth} />
+            </div>
+          </div>
+        </div>
+        <div className="min-w-0">
+          {/* File tabs */}
+          <div role="tablist" aria-label="Inbox" className="flex flex-wrap items-end gap-1">
+            {INBOX_TABS.map((t) => {
+              const on = inboxTab === t.key;
+              const n = t.key === "messages" ? counts.messages : t.key === "tasks" ? counts.nudges : t.key === "review" ? counts.upcoming
+              : t.key === "submissions" ? filteredSubmissions.length : counts.aging;
+              return (
+                <button key={t.key} type="button" role="tab" aria-selected={on} onClick={() => setInboxTab(t.key)}
+                  className="inline-flex items-center gap-2 rounded-t-[6px] px-4 text-sm font-semibold transition"
+                  style={on
+                    ? { background: DARK_TEAL, color: "#fff", borderTop: `3px solid ${MINT}`, paddingTop: 9, paddingBottom: 10 }
+                    : { background: "#2f5f78", color: "#d3ebe6", borderTop: "3px solid transparent", paddingTop: 7, paddingBottom: 7 }}>
+                  {t.label}
+                  <span className="rounded px-1.5 text-[11px] font-bold"
+                    style={on ? { background: MINT, color: DARK_TEAL } : { background: "rgba(255,255,255,0.15)", color: "#fff" }}>{n}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="[&>section]:rounded-tl-none [&>section]:rounded-tr-xl">
+            {inboxTab === "messages" && (
+                <section className="space-y-4 rounded-xl border border-border bg-card p-4 overflow-hidden">
+                  <div style={SECTION_HEAD} className="-mx-4 -mt-4 px-4 py-2.5 [&_h2]:!text-white [&_button.text-muted-foreground]:!text-[#78f5cd] flex items-center justify-between gap-3">
+                    <h2 className="text-lg font-semibold text-foreground">Client Messages</h2>
+                    <div className="flex items-center gap-3">
+                      {doneMessageIds.size > 0 && (
                         <button
-                          onClick={() => dismissInboxReview(item)}
-                          className="text-xs"
-                          style={{ color: "var(--muted-foreground)" }}
-                          title="Dismiss this review"
+                          onClick={() => setHideDoneMessages((v) => !v)}
+                          className="text-sm text-muted-foreground hover:text-foreground transition-colors whitespace-nowrap"
                         >
-                          Dismiss
+                          {hideDoneMessages ? "Show done" : "Hide done"}
+                        </button>
+                      )}
+                      {clientMessages.some((m) => doneMessageIds.has(m.id) && m.created_at < twoWeeksAgoISO) && (
+                        <button
+                          onClick={() => setShowOlderMessages((v) => !v)}
+                          className="text-sm text-muted-foreground hover:text-foreground transition-colors whitespace-nowrap"
+                        >
+                          {showOlderMessages ? "Hide older items" : "Show older items"}
                         </button>
                       )}
                     </div>
                   </div>
-                  <div className="mt-1 text-sm text-muted-foreground">{item.brand_name}</div>
-                  <div className="mt-2 flex items-center gap-2 flex-wrap">
-                    <span className="text-sm text-foreground/85">{item.milestone_type}</span>
-                    <StatusBadge status={item.account_status} />
+
+                  {clientMessages.length === 0 ? (
+                    <p className="text-sm text-muted-foreground">No recent client messages.</p>
+                  ) : (
+                    <div className="space-y-2">
+                      {(() => {
+                        // Compact list: the latest 3, with "See more" to show the rest.
+                        const visible = clientMessages.filter((message) => {
+                          const isDone = doneMessageIds.has(message.id);
+                          if (hideDoneMessages && isDone) return false;
+                          if (isDone && message.created_at < twoWeeksAgoISO && !showOlderMessages) return false;
+                          return true;
+                        });
+                        const shown = messagesExpanded ? visible : visible.slice(0, 3);
+                        return (
+                          <>
+                      {shown.map((message) => {
+                        const isDone = doneMessageIds.has(message.id);
+
+                        const brandName = brandsById[message.brand_id]?.name ?? "Brand";
+                        const retailer = retailersById[message.retailer_id];
+                        const retailerHeadline =
+                          retailer?.banner?.trim()
+                            ? retailer.banner
+                            : retailer?.name ?? "Retailer";
+
+                        return (
+                          <div
+                            key={message.id}
+                            className="flex items-start gap-3 rounded-lg border px-3 py-2.5 transition-colors"
+                            style={{
+                              borderColor: "var(--border)",
+                              background: isDone ? "var(--muted)" : "var(--card)",
+                              opacity: isDone ? 0.7 : 1,
+                            }}
+                          >
+                            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-bold"
+                              style={{ background: DARK_TEAL, color: MINT }} aria-hidden="true">
+                              {(message.sender_name ?? "?").trim().charAt(0).toUpperCase() || "?"}
+                            </div>
+                            <div className="min-w-0 flex-1 space-y-1.5">
+                              <div className="flex items-baseline justify-between gap-3">
+                                <div className="min-w-0 truncate text-sm">
+                                  <span className="font-semibold text-foreground" style={{ textDecoration: isDone ? "line-through" : "none" }}>
+                                    {message.sender_name ?? "Unknown"}
+                                  </span>
+                                  <span className="text-muted-foreground"> · {brandName} · {retailerHeadline}</span>
+                                </div>
+                                <div className="shrink-0 text-xs text-muted-foreground">{prettyDateTime(message.created_at)}</div>
+                              </div>
+                              {/* The message as a chat bubble from the sender; click to open the side panel */}
+                              <button
+                                type="button"
+                                onClick={() => setOpenMessageId(message.id)}
+                                title="Open this message and other recent ones"
+                                className="block max-w-[90%] text-left transition hover:opacity-85"
+                              >
+                                <div className="rounded-2xl rounded-tl-sm px-3.5 py-2 text-sm leading-relaxed line-clamp-2 shadow-sm"
+                                  style={{ background: "#eef2f5", color: isDone ? "var(--muted-foreground)" : "#1f2937", border: "1px solid #dde4e9" }}>
+                                  {message.body}
+                                </div>
+                              </button>
+                              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                                <button type="button" onClick={() => setReplyOpenFor((v) => (v === message.id ? null : message.id))}
+                                  aria-expanded={replyOpenFor === message.id}
+                                  className="rounded-md px-2.5 py-1 text-xs font-medium transition hover:opacity-85"
+                                  style={{ background: MINT, color: DARK_TEAL }}>
+                                  Reply
+                                </button>
+                                <button type="button" onClick={() => (isDone ? unmarkMessageDone(message.id) : markMessageDone(message.id))}
+                                  className="rounded-md px-2.5 py-1 text-xs font-medium transition hover:opacity-85"
+                                  style={isDone ? { border: "1px solid var(--border)", color: "var(--foreground)", background: "var(--card)" } : { background: "#16a34a", color: "#fff" }}>
+                                  {isDone ? "Mark as unread" : "✓ Mark as done"}
+                                </button>
+                                <Link href={`/brands/${message.brand_id}/retailers#retailer-${message.retailer_id}`}
+                                  className="rounded-md px-2.5 py-1 text-xs font-medium transition hover:opacity-85"
+                                  style={{ background: DARK_TEAL, color: "#fff" }}>
+                                  Open retailer card →
+                                </Link>
+                                {(() => {
+                                  const otherCount = clientMessages.filter((x) => x.id !== message.id && x.brand_id === message.brand_id && x.retailer_id === message.retailer_id).length;
+                                  return otherCount > 0 ? (
+                                    <button type="button" onClick={() => setOpenMessageId(message.id)}
+                                      className="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition hover:opacity-85"
+                                      style={{ borderColor: DARK_TEAL, color: DARK_TEAL, background: "var(--card)" }}>
+                                      Other recent messages
+                                      <span className="rounded-full px-1.5 text-[10px] font-semibold" style={{ background: MINT, color: DARK_TEAL }}>{otherCount}</span>
+                                    </button>
+                                  ) : null;
+                                })()}
+                                {(sentReplies[`${message.brand_id}|${message.retailer_id}`]?.length ?? 0) > 0 && (
+                                  <span className="text-xs font-medium" style={{ color: "#15803d" }}>✓ Replied</span>
+                                )}
+                              </div>
+                              {replyOpenFor === message.id && replyBox(message, true)}
+                            </div>
+                          </div>
+                        );
+                      })}
+                      {visible.length > 3 && (
+                        <button
+                          type="button"
+                          onClick={() => setMessagesExpanded((v) => !v)}
+                          aria-expanded={messagesExpanded}
+                          className="inline-flex items-center gap-1 text-sm font-medium hover:underline"
+                          style={{ color: DARK_TEAL }}
+                        >
+                          {messagesExpanded ? "See less" : `See more (${visible.length - 3})`}
+                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"
+                            aria-hidden="true" style={{ transform: messagesExpanded ? "rotate(180deg)" : undefined, transition: "transform .15s" }}>
+                            <path d="m6 9 6 6 6-6" />
+                          </svg>
+                        </button>
+                      )}
+                          </>
+                        );
+                      })()}
+                    </div>
+                  )}
+                </section>
+            )}
+            {inboxTab === "tasks" && (
+                <section className="space-y-4 rounded-xl border border-border bg-card p-4 overflow-hidden">
+                  <div style={SECTION_HEAD} className="-mx-4 -mt-4 px-4 py-2.5 [&_h2]:!text-white [&_button.text-muted-foreground]:!text-[#78f5cd] flex flex-wrap items-center gap-x-3 gap-y-2">
+                    <h2 className="text-lg font-semibold text-foreground mr-auto">Tasks</h2>
+                    {role === "admin" && repProfiles.length > 0 && (
+                      <select
+                        value={taskRepFilter}
+                        onChange={(e) => setTaskRepFilter(e.target.value)}
+                        className="text-sm border border-border rounded px-2 py-1 bg-card text-foreground"
+                      >
+                        <option value="">All</option>
+                        {repProfiles.map((rep) => (
+                          <option key={rep.id} value={rep.id}>{rep.full_name}</option>
+                        ))}
+                      </select>
+                    )}
+                    <button
+                      onClick={toggleShowCompleted}
+                      className="text-sm text-muted-foreground hover:text-foreground transition-colors whitespace-nowrap"
+                    >
+                      {showCompleted ? "Hide completed" : "Show completed"}
+                    </button>
+                    <button
+                      onClick={() => setNewTaskOpen((prev) => !prev)}
+                      className="text-sm text-muted-foreground hover:text-foreground transition-colors whitespace-nowrap"
+                    >
+                      + New Task
+                    </button>
+                  </div>
+
+                  {newTaskOpen && (
+                    <div className="rounded-lg border border-border bg-secondary p-3 space-y-3">
+                      <input
+                        type="text"
+                        placeholder="Task title"
+                        value={newTaskForm.title}
+                        onChange={(e) => setNewTaskForm((prev) => ({ ...prev, title: e.target.value }))}
+                        className="border rounded-lg px-3 py-2 w-full text-sm bg-card text-foreground border-border focus:outline-none focus:ring-1 focus:ring-primary"
+                      />
+                      <textarea
+                        placeholder="Notes (optional)"
+                        value={newTaskForm.notes}
+                        onChange={(e) => setNewTaskForm((prev) => ({ ...prev, notes: e.target.value }))}
+                        rows={2}
+                        className="border rounded-lg px-3 py-2 w-full text-sm bg-card text-foreground border-border focus:outline-none resize-none"
+                      />
+                      <div className="flex gap-3 flex-wrap">
+                        <div className="flex-1 min-w-0">
+                          <label className="block text-xs text-muted-foreground mb-1">Due Date</label>
+                          <input
+                            type="date"
+                            value={newTaskForm.due_date}
+                            onChange={(e) => setNewTaskForm((prev) => ({ ...prev, due_date: e.target.value }))}
+                            className="border rounded-lg px-3 py-2 w-full text-sm bg-card text-foreground border-border focus:outline-none"
+                          />
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <label className="block text-xs text-muted-foreground mb-1">Assign To</label>
+                          <select
+                            value={newTaskForm.assigned_to}
+                            onChange={(e) => setNewTaskForm((prev) => ({ ...prev, assigned_to: e.target.value }))}
+                            className="border rounded-lg px-3 py-2 w-full text-sm bg-card text-foreground border-border focus:outline-none"
+                          >
+                            <option value="">Me</option>
+                            {repProfiles.filter((p) => p.id !== currentUserId).map((p) => (
+                              <option key={p.id} value={p.id}>{p.full_name}</option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+                      <div className="flex gap-2">
+                        <button
+                          onClick={saveNewTask}
+                          disabled={!newTaskForm.title.trim() || newTaskSaving}
+                          className="px-3 py-1.5 rounded-lg text-sm font-medium disabled:opacity-50"
+                          style={{ background: "var(--foreground)", color: "var(--background)" }}
+                        >
+                          {newTaskSaving ? "Saving…" : "Save Task"}
+                        </button>
+                        <button
+                          onClick={() => { setNewTaskOpen(false); setNewTaskForm({ title: "", notes: "", due_date: "", assigned_to: "" }); }}
+                          className="px-3 py-1.5 rounded-lg text-sm text-muted-foreground hover:text-foreground transition-colors"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {filteredTasks.length === 0 ? (
+                    <p className="text-sm text-muted-foreground">No open tasks.</p>
+                  ) : (
+                    <div className="space-y-3">
+                      {filteredTasks.map((task) => <TaskTile key={task.id} task={task} onDone={markTaskDone} />)}
+                    </div>
+                  )}
+
+                  {showCompleted && (
+                    <div className="mt-4 border-t border-border pt-4 space-y-2">
+                      <div className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Completed</div>
+                      {loadingCompleted ? (
+                        <p className="text-sm text-muted-foreground">Loading…</p>
+                      ) : completedTasks.length === 0 ? (
+                        <p className="text-sm text-muted-foreground">No completed tasks.</p>
+                      ) : (
+                        <>
+                          <div className="space-y-2">
+                            {completedTasks
+                              .filter((task) => task.created_at >= twoWeeksAgoISO)
+                              .map((task) => <TaskTile key={task.id} task={task} done />)}
+                          </div>
+                          {completedTasks.some((task) => task.created_at < twoWeeksAgoISO) && (
+                            <>
+                              <button
+                                onClick={() => setShowOlderCompletedTasks((v) => !v)}
+                                className="text-sm text-muted-foreground hover:text-foreground transition-colors"
+                              >
+                                {showOlderCompletedTasks ? "Hide older items" : "Show older items"}
+                              </button>
+                              {showOlderCompletedTasks && (
+                                <div className="space-y-2">
+                                  {completedTasks
+                                    .filter((task) => task.created_at < twoWeeksAgoISO)
+                                    .map((task) => <TaskTile key={task.id} task={task} done />)}
+                                </div>
+                              )}
+                            </>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  )}
+                </section>
+            )}
+            {inboxTab === "review" && (
+                <section className="space-y-4 rounded-xl border border-border bg-card p-4 overflow-hidden">
+                  <div style={SECTION_HEAD} className="-mx-4 -mt-4 px-4 py-2.5 [&_h2]:!text-white [&_button.text-muted-foreground]:!text-[#78f5cd] flex items-center justify-between">
+                    <h2 className="text-lg font-semibold text-foreground">Review Activity</h2>
+                    {upcoming.length > 3 && (
+                      <button type="button" onClick={() => setReviewCollapsed((c) => !c)} aria-expanded={!reviewCollapsed}
+                        title={reviewCollapsed ? `Show all ${upcoming.length}` : "Show the latest 3"}
+                        aria-label={reviewCollapsed ? `Show all ${upcoming.length} reviews` : "Collapse to the latest 3"}
+                        className="text-muted-foreground inline-flex items-center gap-1.5 text-sm font-medium">
+                        {reviewCollapsed && <span>All {upcoming.length}</span>}
+                        {/* ⌄ to expand, ^ (upside-down chevron) to collapse */}
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round"
+                          aria-hidden="true" style={{ transform: reviewCollapsed ? undefined : "rotate(180deg)", transition: "transform .15s" }}>
+                          <path d="m6 9 6 6 6-6" />
+                        </svg>
+                      </button>
+                    )}
+                  </div>
+
+                  {upcoming.length === 0 ? (
+                    <p className="text-sm text-muted-foreground">
+                      No review activity in the past or next 30 days.
+                    </p>
+                  ) : (
+                    <div className="space-y-3">
+                      {(reviewCollapsed ? latestReviews : upcoming).map((item) => (
+                        <div
+                          key={item.id}
+                          className="rounded-lg border border-border bg-card p-3"
+                        >
+                          <div className="flex items-center justify-between gap-3">
+                            <Link
+                              href={`/brands/${item.brand_id}/retailers#retailer-${item.retailer_id}`}
+                              className="font-medium text-foreground hover:underline"
+                            >
+                              {item.retailer_headline}
+                            </Link>
+                            <div className="flex items-center gap-3 shrink-0">
+                              <span className="text-sm font-medium text-foreground">
+                                {prettyDate(item.milestone_date)}
+                              </span>
+                              {item.milestone_type === "Category Review" && (
+                                <button
+                                  onClick={() => dismissInboxReview(item)}
+                                  className="text-xs"
+                                  style={{ color: "var(--muted-foreground)" }}
+                                  title="Dismiss this review"
+                                >
+                                  Dismiss
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          <div className="mt-1 text-sm text-muted-foreground">{item.brand_name}</div>
+                          <div className="mt-2 flex items-center gap-2 flex-wrap">
+                            <span className="text-sm text-foreground/85">{item.milestone_type}</span>
+                            <StatusBadge status={item.account_status} />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+            )}
+            {inboxTab === "submissions" && (
+              <section className="space-y-4 rounded-xl border border-border bg-card p-4">
+                {/* No overflow-hidden here, so the filter dropdown isn't cut off; the header rounds its own corners. */}
+                <div style={SECTION_HEAD} className="-mx-4 -mt-4 rounded-t-xl px-4 py-2.5 [&_h2]:!text-white [&_button.text-muted-foreground]:!text-[#78f5cd] flex flex-wrap items-center gap-x-3 gap-y-2">
+                  <h2 className="text-lg font-semibold text-foreground mr-auto">Submissions</h2>
+                  {role === "admin" && repProfiles.length > 0 && (
+                    <select
+                      value={submissionsRepFilter}
+                      onChange={(e) => setSubmissionsRepFilter(e.target.value)}
+                      className="text-sm border border-border rounded px-2 py-1 bg-card text-foreground"
+                    >
+                      {currentUserId && !repProfiles.some((p) => p.id === currentUserId) && (
+                        <option value={currentUserId}>Me ({userFullName || "admin"})</option>
+                      )}
+                      <option value="">All Reps</option>
+                      {repProfiles.map((rep) => (
+                        <option key={rep.id} value={rep.id}>{rep.full_name}</option>
+                      ))}
+                    </select>
+                  )}
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setSubFilterOpen((v) => !v)}
+                      aria-expanded={subFilterOpen}
+                      aria-label="Filter submissions by brand and retailer"
+                      title="Filter by brand and retailer"
+                      className="relative flex h-7 items-center gap-1 rounded-md px-2 transition hover:opacity-85"
+                      style={{ background: subFilterCount ? MINT : "#fff", color: DARK_TEAL }}
+                    >
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M3 5h18l-7 8.5V19l-4 2v-7.5L3 5z" />
+                      </svg>
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
+                        style={{ transform: subFilterOpen ? "rotate(180deg)" : undefined, transition: "transform .15s" }}>
+                        <path d="m6 9 6 6 6-6" />
+                      </svg>
+                      {subFilterCount > 0 && (
+                        <span className="absolute -right-1.5 -top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-bold"
+                          style={{ background: DARK_TEAL, color: MINT, border: `1px solid ${MINT}` }}>
+                          {subFilterCount}
+                        </span>
+                      )}
+                    </button>
+                    {subFilterOpen && (
+                      <>
+                        <div className="fixed inset-0 z-30" onClick={() => setSubFilterOpen(false)} aria-hidden="true" />
+                        <div className="absolute right-0 top-full z-40 mt-2 w-64 space-y-3 rounded-lg border bg-card p-3 shadow-lg"
+                          style={{ borderColor: "var(--border)", borderTop: `3px solid ${MINT}` }}>
+                          <label className="block space-y-1">
+                            <span className="text-xs font-semibold uppercase tracking-wider" style={{ color: DARK_TEAL }}>Brand</span>
+                            <select
+                              value={subBrandFilter}
+                              onChange={(e) => { setSubBrandFilter(e.target.value); setSubRetailerFilter(""); }}
+                              className="w-full rounded border border-border bg-card px-2 py-1.5 text-sm text-foreground"
+                            >
+                              <option value="">All brands</option>
+                              {subBrandOptions.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+                            </select>
+                          </label>
+                          <label className="block space-y-1">
+                            <span className="text-xs font-semibold uppercase tracking-wider" style={{ color: DARK_TEAL }}>Retailer</span>
+                            <select
+                              value={subRetailerFilter}
+                              onChange={(e) => setSubRetailerFilter(e.target.value)}
+                              className="w-full rounded border border-border bg-card px-2 py-1.5 text-sm text-foreground"
+                            >
+                              <option value="">All retailers</option>
+                              {subRetailerOptions.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+                            </select>
+                          </label>
+                          <div className="flex justify-between pt-1">
+                            <button type="button" disabled={!subFilterCount}
+                              onClick={() => { setSubBrandFilter(""); setSubRetailerFilter(""); }}
+                              className="text-xs font-semibold hover:underline disabled:opacity-40"
+                              style={{ color: DARK_TEAL }}>
+                              Clear
+                            </button>
+                            <button type="button" onClick={() => setSubFilterOpen(false)}
+                              className="rounded-md px-3 py-1 text-xs font-semibold" style={{ background: DARK_TEAL, color: MINT }}>
+                              Done
+                            </button>
+                          </div>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                  <div className="flex gap-1">
+                    {(["this_month", "last_30", "last_90"] as const).map((r) => (
+                      <button
+                        key={r}
+                        onClick={() => setSubmissionsDateRange(r)}
+                        className="text-xs px-2.5 py-1 rounded-full border transition-colors"
+                        style={{
+                          // On the dark teal header: selected = teal, others = white; dark text on both.
+                          background: submissionsDateRange === r ? MINT : "#fff",
+                          color: DARK_TEAL,
+                          borderColor: submissionsDateRange === r ? MINT : "#fff",
+                          fontWeight: submissionsDateRange === r ? 700 : 500,
+                        }}
+                      >
+                        {r === "this_month" ? "This Month" : r === "last_30" ? "Last 30 Days" : "Last 90 Days"}
+                      </button>
+                    ))}
                   </div>
                 </div>
-              ))}
-            </div>
-          )}
-        </section>
 
-        <section className="space-y-4 rounded-xl border border-border bg-card p-4">
-          <div className="flex items-center justify-between gap-3">
-            <h2 className="text-lg font-semibold text-foreground">Aging Accounts</h2>
-            {role === "admin" && repProfiles.length > 0 && (
-              <select
-                value={agingRepFilter}
-                onChange={(e) => setAgingRepFilter(e.target.value)}
-                className="text-sm border border-border rounded px-2 py-1 bg-card text-foreground"
-              >
-                <option value="">All Reps</option>
-                {repProfiles.map((rep) => (
-                  <option key={rep.id} value={rep.id}>{rep.full_name}</option>
-                ))}
-              </select>
+                {submissionsLoading ? (
+                  <p className="text-sm text-muted-foreground">Loading…</p>
+                ) : filteredSubmissions.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">No submissions in this period.</p>
+                ) : (
+                  <>
+                    <div className="space-y-3">
+                      {filteredSubmissions.slice(0, submissionsVisible).map((row) => {
+                        const repName = row.retailer?.rep_owner_user_id
+                          ? (repProfiles.find((p) => p.id === row.retailer?.rep_owner_user_id)?.full_name ?? null)
+                          : null;
+                        const headline = row.retailer?.banner?.trim()
+                          ? row.retailer.banner
+                          : row.retailer?.name ?? "Retailer";
+                        return (
+                          <Link
+                            key={`${row.brand_id}__${row.retailer_id}`}
+                            href={`/brands/${row.brand_id}/retailers#retailer-${row.retailer_id}`}
+                            className="block rounded-lg border border-border bg-card p-3 transition-colors hover:bg-accent"
+                          >
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="min-w-0">
+                                <span className="font-medium text-foreground">{row.brand?.name ?? "Brand"}</span>
+                                <span className="text-muted-foreground"> · {headline}</span>
+                              </div>
+                              {repName && (
+                                <span className="text-xs text-muted-foreground shrink-0">{repName}</span>
+                              )}
+                            </div>
+                            <div className="mt-1 text-sm font-medium" style={{ color: "#0F6E56" }}>
+                              Submitted {prettyDateLong(row.submitted_at)}
+                            </div>
+                            {row.notes && (
+                              <div className="mt-1 text-xs text-muted-foreground">{row.notes}</div>
+                            )}
+                          </Link>
+                        );
+                      })}
+                    </div>
+                    {filteredSubmissions.length > submissionsVisible && (
+                      <button
+                        onClick={() => setSubmissionsVisible((v) => v + 25)}
+                        className="text-sm text-muted-foreground hover:text-foreground transition-colors"
+                      >
+                        Load more ({filteredSubmissions.length - submissionsVisible} remaining)
+                      </button>
+                    )}
+                  </>
+                )}
+              </section>
+          )}
+          {inboxTab === "aging" && (
+                <section className="space-y-4 rounded-xl border border-border bg-card p-4 overflow-hidden">
+                  <div style={SECTION_HEAD} className="-mx-4 -mt-4 px-4 py-2.5 [&_h2]:!text-white [&_button.text-muted-foreground]:!text-[#78f5cd] flex items-center justify-between gap-3">
+                    <h2 className="text-lg font-semibold text-foreground">Aging Accounts</h2>
+                    {role === "admin" && repProfiles.length > 0 && (
+                      <select
+                        value={agingRepFilter}
+                        onChange={(e) => setAgingRepFilter(e.target.value)}
+                        className="text-sm border border-border rounded px-2 py-1 bg-card text-foreground"
+                      >
+                        <option value="">All Reps</option>
+                        {repProfiles.map((rep) => (
+                          <option key={rep.id} value={rep.id}>{rep.full_name}</option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+
+                  {filteredAgingAccounts.length === 0 ? (
+                    <p className="text-sm text-muted-foreground">No aging accounts right now.</p>
+                  ) : (
+                    <div className="space-y-3">
+                      {filteredAgingAccounts.map((item) => {
+                        const brandName = brandsById[item.brand_id]?.name ?? "Brand";
+                        const retailer = retailersById[item.retailer_id];
+                        const retailerHeadline =
+                          retailer?.banner?.trim()
+                            ? retailer.banner
+                            : retailer?.name ?? item.retailer_name ?? "Retailer";
+
+                        return (
+                          <Link
+                            key={item.brand_retailer_timing_id}
+                            href={`/brands/${item.brand_id}/retailers#retailer-${item.retailer_id}`}
+                            className="block rounded-lg border border-border bg-card p-3 transition-colors hover:bg-accent"
+                          >
+                            <div className="flex items-center justify-between gap-3">
+                              <div className="font-medium text-foreground">{retailerHeadline}</div>
+                              <AgingBadge aging={item.aging_bucket} />
+                            </div>
+                            <div className="mt-1 text-sm text-muted-foreground">{brandName}</div>
+                            <div className="mt-2">
+                              <StatusBadge status={item.account_status} />
+                            </div>
+                            <div className="mt-2 text-xs text-muted-foreground">
+                              Last activity: {prettyDate(item.last_activity_at)}
+                            </div>
+                          </Link>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
             )}
           </div>
-
-          {filteredAgingAccounts.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No aging accounts right now.</p>
-          ) : (
-            <div className="space-y-3">
-              {filteredAgingAccounts.map((item) => {
-                const brandName = brandsById[item.brand_id]?.name ?? "Brand";
-                const retailer = retailersById[item.retailer_id];
-                const retailerHeadline =
-                  retailer?.banner?.trim()
-                    ? retailer.banner
-                    : retailer?.name ?? item.retailer_name ?? "Retailer";
-
-                return (
-                  <Link
-                    key={item.brand_retailer_timing_id}
-                    href={`/brands/${item.brand_id}/retailers#retailer-${item.retailer_id}`}
-                    className="block rounded-lg border border-border bg-card p-3 transition-colors hover:bg-accent"
-                  >
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="font-medium text-foreground">{retailerHeadline}</div>
-                      <AgingBadge aging={item.aging_bucket} />
-                    </div>
-                    <div className="mt-1 text-sm text-muted-foreground">{brandName}</div>
-                    <div className="mt-2">
-                      <StatusBadge status={item.account_status} />
-                    </div>
-                    <div className="mt-2 text-xs text-muted-foreground">
-                      Last activity: {prettyDate(item.last_activity_at)}
-                    </div>
-                  </Link>
-                );
-              })}
-            </div>
-          )}
-        </section>
-
-        <section className="space-y-4 rounded-xl border border-border bg-card p-4">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-            <h2 className="text-lg font-semibold text-foreground mr-auto">Submissions</h2>
-            {role === "admin" && repProfiles.length > 0 && (
-              <select
-                value={submissionsRepFilter}
-                onChange={(e) => setSubmissionsRepFilter(e.target.value)}
-                className="text-sm border border-border rounded px-2 py-1 bg-card text-foreground"
-              >
-                <option value="">All Reps</option>
-                {repProfiles.map((rep) => (
-                  <option key={rep.id} value={rep.id}>{rep.full_name}</option>
-                ))}
-              </select>
-            )}
-            <div className="flex gap-1">
-              {(["this_month", "last_30", "last_90"] as const).map((r) => (
-                <button
-                  key={r}
-                  onClick={() => setSubmissionsDateRange(r)}
-                  className="text-xs px-2.5 py-1 rounded-full border transition-colors"
-                  style={{
-                    background: submissionsDateRange === r ? "var(--foreground)" : "var(--card)",
-                    color: submissionsDateRange === r ? "var(--background)" : "var(--muted-foreground)",
-                    borderColor: submissionsDateRange === r ? "var(--foreground)" : "var(--border)",
-                  }}
-                >
-                  {r === "this_month" ? "This Month" : r === "last_30" ? "Last 30 Days" : "Last 90 Days"}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {submissionsLoading ? (
-            <p className="text-sm text-muted-foreground">Loading…</p>
-          ) : filteredSubmissions.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No submissions in this period.</p>
-          ) : (
-            <>
-              <div className="space-y-3">
-                {filteredSubmissions.slice(0, submissionsVisible).map((row) => {
-                  const repName = row.retailer?.rep_owner_user_id
-                    ? (repProfiles.find((p) => p.id === row.retailer?.rep_owner_user_id)?.full_name ?? null)
-                    : null;
-                  const headline = row.retailer?.banner?.trim()
-                    ? row.retailer.banner
-                    : row.retailer?.name ?? "Retailer";
-                  return (
-                    <Link
-                      key={`${row.brand_id}__${row.retailer_id}`}
-                      href={`/brands/${row.brand_id}/retailers#retailer-${row.retailer_id}`}
-                      className="block rounded-lg border border-border bg-card p-3 transition-colors hover:bg-accent"
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0">
-                          <span className="font-medium text-foreground">{row.brand?.name ?? "Brand"}</span>
-                          <span className="text-muted-foreground"> · {headline}</span>
-                        </div>
-                        {repName && (
-                          <span className="text-xs text-muted-foreground shrink-0">{repName}</span>
-                        )}
-                      </div>
-                      <div className="mt-1 text-sm font-medium" style={{ color: "#0F6E56" }}>
-                        Submitted {prettyDateLong(row.submitted_at)}
-                      </div>
-                      {row.notes && (
-                        <div className="mt-1 text-xs text-muted-foreground">{row.notes}</div>
-                      )}
-                    </Link>
-                  );
-                })}
-              </div>
-              {filteredSubmissions.length > submissionsVisible && (
-                <button
-                  onClick={() => setSubmissionsVisible((v) => v + 25)}
-                  className="text-sm text-muted-foreground hover:text-foreground transition-colors"
-                >
-                  Load more ({filteredSubmissions.length - submissionsVisible} remaining)
-                </button>
-              )}
-            </>
-          )}
-        </section>
+        </div>
       </div>
+
+
+
+      {/* Client Message side panel */}
+      <Sheet open={!!openMessage} onOpenChange={(o) => { if (!o) setOpenMessageId(null); }}>
+        <SheetContent side="right" className="w-full sm:max-w-lg gap-0 p-0">
+          {openMessage && (() => {
+            const m = openMessage;
+            const retailer = retailersById[m.retailer_id];
+            const headline = retailer?.banner?.trim() ? retailer.banner : retailer?.name ?? "Retailer";
+            const brandName = brandsById[m.brand_id]?.name ?? "Brand";
+            // Other client messages already loaded for the same brand + retailer, newest first.
+            const others = clientMessages.filter((x) => x.id !== m.id && x.brand_id === m.brand_id && x.retailer_id === m.retailer_id);
+            return (
+              <>
+                <SheetHeader className="px-5 py-4 pr-12 gap-1" style={{ background: DARK_TEAL, color: "#fff", borderBottom: `3px solid ${MINT}` }}>
+                  <SheetTitle className="text-lg" style={{ color: "#fff" }}>{headline}</SheetTitle>
+                  <SheetDescription className="text-sm" style={{ color: MINT }}>{brandName}</SheetDescription>
+                </SheetHeader>
+                <div className="flex-1 overflow-y-auto p-5 space-y-5">
+                  {/* The message as a chat bubble from the sender */}
+                  <div className="flex items-start gap-2.5">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-bold"
+                      style={{ background: DARK_TEAL, color: MINT }} aria-hidden="true">
+                      {(m.sender_name ?? "?").trim().charAt(0).toUpperCase() || "?"}
+                    </div>
+                    <div className="min-w-0 max-w-[85%] space-y-1">
+                      <div className="text-xs text-muted-foreground">
+                        <span className="font-semibold text-foreground">{m.sender_name ?? "Unknown"}</span> · {prettyDateTime(m.created_at)}
+                      </div>
+                      <div className="relative rounded-2xl rounded-tl-sm px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap shadow-sm"
+                        style={{ background: "#eef2f5", color: "#1f2937", border: "1px solid #dde4e9" }}>
+                        {m.body}
+                      </div>
+                    </div>
+                  </div>
+                  {(sentReplies[`${m.brand_id}|${m.retailer_id}`] ?? []).map((x) => sentBubble(x))}
+                  {replyBox(m)}
+                  {others.length === 0 && (
+                    <p className="text-sm text-muted-foreground">No other recent messages for this retailer.</p>
+                  )}
+                  {others.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="text-xs font-semibold uppercase tracking-wider" style={{ color: DARK_TEAL }}>
+                        Other recent messages ({others.length})
+                      </div>
+                      {others.map((x) => (
+                        <button key={x.id} type="button" onClick={() => setOpenMessageId(x.id)}
+                          title="Open this message"
+                          className="flex w-full items-start gap-2.5 text-left transition hover:opacity-85">
+                          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-bold"
+                            style={{ background: MINT, color: DARK_TEAL }} aria-hidden="true">
+                            {(x.sender_name ?? "?").trim().charAt(0).toUpperCase() || "?"}
+                          </div>
+                          <div className="min-w-0 max-w-[85%] space-y-1">
+                            <div className="text-xs text-muted-foreground">
+                              <span className="font-semibold text-foreground">{x.sender_name ?? "Unknown"}</span> · {prettyDateTime(x.created_at)}
+                            </div>
+                            <div className="rounded-2xl rounded-tl-sm px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap line-clamp-4 shadow-sm"
+                              style={{ background: "rgba(120,245,205,0.18)", color: "#1f2937", border: "1px solid rgba(18,59,82,0.12)" }}>
+                              {x.body}
+                            </div>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </>
+            );
+          })()}
+        </SheetContent>
+      </Sheet>
     </div>
   );
 }
@@ -1475,6 +1988,8 @@ function TaskTile({
       ? "flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3"
       : "flex items-start gap-3 rounded-lg border border-border bg-card p-3";
 
+  const href = taskHref(task);
+
   const dueDateClass =
     urgency === "overdue"
       ? "mt-2 text-xs text-red-600 font-medium"
@@ -1482,28 +1997,26 @@ function TaskTile({
       ? "mt-2 text-xs text-amber-600 font-medium"
       : "mt-2 text-xs text-muted-foreground";
 
-  const href =
-    task.brand_id && task.retailer_id
-      ? `/brands/${task.brand_id}/retailers#retailer-${task.retailer_id}`
-      : task.brand_id
-      ? `/brands/${task.brand_id}/retailers`
-      : "/inbox";
-
   return (
     <div className={tileClass}>
       {!done && onDone && (
         <button
+          type="button"
           onClick={() => onDone(task.id)}
-          className="mt-0.5 flex-shrink-0 w-4 h-4 rounded border border-border hover:border-primary hover:bg-primary/10 transition-colors"
-          title="Mark done"
-        />
+          className="group mt-0.5 flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-[5px] border-2 bg-white transition-colors hover:bg-[#d6f9ee]"
+          style={{ borderColor: DARK_TEAL }}
+          title="Mark as done"
+          aria-label="Mark as done"
+        >
+          <span className="text-xs font-bold leading-none opacity-0 transition-opacity group-hover:opacity-100" style={{ color: DARK_TEAL }}>✓</span>
+        </button>
       )}
       {done && (
-        <div className="mt-0.5 flex-shrink-0 w-4 h-4 rounded border border-border bg-muted flex items-center justify-center">
-          <span className="text-[10px] text-muted-foreground">✓</span>
+        <div className="mt-0.5 flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-[5px] border-2" style={{ borderColor: "#16a34a", background: "#16a34a" }}>
+          <span className="text-xs font-bold leading-none text-white">✓</span>
         </div>
       )}
-      <Link href={href} className="min-w-0 flex-1 hover:opacity-80 transition-opacity">
+      <div className="min-w-0 flex-1">
         <div className={`font-medium ${done ? "line-through text-muted-foreground" : "text-foreground"}`}>
           {task.title}
         </div>
@@ -1521,32 +2034,27 @@ function TaskTile({
             {urgency === "overdue" ? " · Overdue" : ""}
           </div>
         )}
-      </Link>
+      </div>
+      {/* Actions on the far right */}
+      <div className="flex shrink-0 items-center self-center">
+        {href && (
+          <Link href={href}
+            className="whitespace-nowrap rounded-md px-2.5 py-1 text-center text-xs font-medium transition hover:opacity-85"
+            style={{ background: DARK_TEAL, color: "#fff" }}>
+            {task.retailer_id ? "Open retailer card →" : "Open brand →"}
+          </Link>
+        )}
+      </div>
     </div>
   );
 }
 
-function SummaryCard({
-  label,
-  value,
-  highlight = false,
-}: {
-  label: string;
-  value: number;
-  highlight?: boolean;
-}) {
-  return (
-    <div
-      className={
-        highlight
-          ? "rounded-lg border border-primary/30 bg-primary/10 p-4"
-          : "rounded-lg border border-border bg-card p-4"
-      }
-    >
-      <div className="text-2xl font-bold text-foreground">{value}</div>
-      <div className="mt-1 text-sm text-muted-foreground">{label}</div>
-    </div>
-  );
+function taskHref(task: Task) {
+  return task.brand_id && task.retailer_id
+    ? `/brands/${task.brand_id}/retailers#retailer-${task.retailer_id}`
+    : task.brand_id
+    ? `/brands/${task.brand_id}/retailers`
+    : null;
 }
 
 function AgingBadge({ aging }: { aging: "30+ days" | "60+ days" | string }) {
