@@ -6,6 +6,7 @@ import Link from "next/link";
 import { supabase } from "@/lib/supabaseClient";
 import { logActivity } from "@/lib/logActivity";
 import { Combobox } from "@/components/ui/combobox";
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { loadCategoryOptions } from "@/components/brands/CategoryPicker";
 
 type Brand = { id: string; name: string; message_notifications_enabled: boolean };
@@ -74,6 +75,7 @@ type MessageRow = {
   id: string;
   retailer_id: string;
   brand_id: string;
+  sender_id?: string | null;
   sender_name: string | null;
   body: string;
   created_at: string;
@@ -174,18 +176,6 @@ function prettyDate(value: string | null) {
   });
 }
 
-function timeAgo(iso: string): string {
-  const diff = Date.now() - new Date(iso).getTime();
-  const mins = Math.floor(diff / 60_000);
-  if (mins < 1) return "just now";
-  if (mins < 60) return `${mins}m ago`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.floor(hours / 24);
-  if (days < 7) return `${days}d ago`;
-  return prettyDate(iso);
-}
-
 function accountStatusLabel(status: AccountStatus | undefined) {
   switch (status) {
     case "active_maintain_and_grow":       return "Active - Maintain & Grow";
@@ -232,30 +222,36 @@ function workedBadgeStyle(workedAt: string | null): { bg: string; fg: string } {
   return { bg: "#ef4444", fg: "#fff" };
 }
 
-function statusLeftBorderColor(status: string | undefined): string {
+// Account status colours: strong (card left edge, tile edge, dot and text) and light (tile background).
+function statusColors(status: string | undefined): { strong: string; light: string } {
   switch (status) {
     case "active_maintain_and_grow":
-      return "#16a34a"; // green
+      return { strong: "#0D9488", light: "#CCFBF1" }; // teal
     case "awaiting_submission_opportunity":
     // legacy
     case "active_account":
     case "upcoming_review":
     case "waiting_for_retailer_to_publish_review":
-      return "#f59e0b"; // amber
+      return { strong: "#D97706", light: "#FEF3C7" }; // amber
     case "in_process":
+    case "working_to_secure_anchor_account":
     // legacy
     case "open_review":
     case "under_review":
-    case "working_to_secure_anchor_account":
-      return "#3b82f6"; // blue
+      return { strong: "#1E40AF", light: "#DBEAFE" }; // navy blue
     case "retailer_declined":
-      return "#f43f5e"; // rose
+      return { strong: "#E5484D", light: "#FFE4E6" }; // coral
     case "not_a_target_account":
+    // legacy
     case "cultivate_does_not_rep":
-      return "#94a3b8"; // slate
+      return { strong: "#64748B", light: "#F1F5F9" }; // slate gray
     default:
-      return "#e2e8f0"; // light gray
+      return { strong: "#CBD5E1", light: "#F8FAFC" }; // no status yet
   }
+}
+
+function statusLeftBorderColor(status: string | undefined): string {
+  return statusColors(status).strong;
 }
 
 function Badge({
@@ -317,6 +313,8 @@ function BrandRetailersInner() {
   const [query, setQuery] = useState("");
   const [selectedFilter, setSelectedFilter] = useState(filterFromUrl);
   const [selectedRep, setSelectedRep] = useState("all");
+  // Retailer picked in the "My Retailers" top card (reps and admins).
+  const [myRetailerId, setMyRetailerId] = useState("");
 
   // Per-retailer card state
   const [cardTab, setCardTab] = useState<Record<string, "client" | "internal">>({});
@@ -346,18 +344,15 @@ function BrandRetailersInner() {
   // Retailer whose Messages popup is open (null = closed).
   const [messagesPopupFor, setMessagesPopupFor] = useState<string | null>(null);
   // Retailers whose card shows all messages inline ("See more").
-  const [messagesExpanded, setMessagesExpanded] = useState<Record<string, boolean>>({});
   // Activity feed filter per retailer card ("All Activity" dropdown).
   const [activityFilter, setActivityFilter] = useState<Record<string, ActivityFilter>>({});
-  // Right panel per card: the activity feed, or the "Add New Details" buttons.
-  const [rightPanel, setRightPanel] = useState<Record<string, "activity" | "add">>({});
-  // Branded "Saved" popup after Save Calendar Changes (retailer id, auto-closes).
+  // Branded "Saved" popup after Save Calendar Changes (retailer id, auto-closes after two seconds).
   const [savedPopupFor, setSavedPopupFor] = useState<string | null>(null);
   const savedPopupTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   function showSavedPopup(retailerId: string) {
     setSavedPopupFor(retailerId);
     if (savedPopupTimer.current) clearTimeout(savedPopupTimer.current);
-    savedPopupTimer.current = setTimeout(() => setSavedPopupFor(null), 2200);
+    savedPopupTimer.current = setTimeout(() => setSavedPopupFor(null), 2000);
   }
   // Per Account Status box: "saving" | "saved" | error message (shown next to its Save button).
   const [rowSaveState, setRowSaveState] = useState<Record<string, string>>({});
@@ -412,7 +407,39 @@ function BrandRetailersInner() {
   const [taskSaving, setTaskSaving] = useState<Record<string, boolean>>({});
   const [retailerTasksMap, setRetailerTasksMap] = useState<Record<string, RetailerTask[]>>({});
 
-  const isRepOrAdmin = role === "admin" || role === "rep";
+  // Admins can preview the page as the brand's client sees it. isStaff is the real
+  // role (used when saving); isRepOrAdmin drives what is shown, so it is off in the preview.
+  // "" = admin view; "__client__" = a client with no one picked; otherwise a client's user id.
+  // Every client of a brand sees the same page, so the pick only names whose view it is.
+  const [clientPreviewId, setClientPreviewId] = useState("");
+  const [brandClients, setBrandClients] = useState<{ id: string; name: string }[]>([]);
+  const clientPreview = clientPreviewId !== "";
+  const isStaff = role === "admin" || role === "rep";
+  const isRepOrAdmin = isStaff && !(role === "admin" && clientPreview);
+
+  // Admins: this brand's client accounts, for the View as picker.
+  useEffect(() => {
+    if (role !== "admin" || !brandId) return;
+    let cancelled = false;
+    (async () => {
+      // Read on the server: in the browser, brand_users rows are only visible to their own user.
+      const { data: sess } = await supabase.auth.getSession();
+      try {
+        const res = await fetch(`/api/brand-users/clients?brandId=${encodeURIComponent(brandId)}`, {
+          headers: { Authorization: `Bearer ${sess.session?.access_token ?? ""}` },
+        });
+        const json = (await res.json().catch(() => ({}))) as { clients?: { id: string; name: string }[] };
+        if (!cancelled) setBrandClients(res.ok ? json.clients ?? [] : []);
+      } catch {
+        if (!cancelled) setBrandClients([]);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [role, brandId]);
+  const previewClientName = brandClients.find((c) => c.id === clientPreviewId)?.name ?? "";
+
+  // Message sender → role, for the client chat box (team on the right, client on the left).
+  const [senderRoles, setSenderRoles] = useState<Record<string, string>>({});
 
   const didHashScrollRef = useRef(false);
   const didHashFilterRef = useRef(false);
@@ -664,7 +691,7 @@ function BrandRetailersInner() {
       const isAdminOrRep = resolvedRole === "admin" || resolvedRole === "rep";
       let msgsQuery = supabase
         .from("brand_retailer_messages")
-        .select("id,brand_id,retailer_id,sender_name,body,created_at,visibility")
+        .select("id,brand_id,retailer_id,sender_id,sender_name,body,created_at,visibility")
         .eq("brand_id", brandId)
         .order("created_at", { ascending: false });
 
@@ -799,7 +826,7 @@ function BrandRetailersInner() {
 
   // Fetch rep profiles for task assignment (admin/rep only)
   useEffect(() => {
-    if (!isRepOrAdmin) return;
+    if (!isStaff) return;
     supabase
       .from("profiles")
       .select("id,full_name")
@@ -808,7 +835,7 @@ function BrandRetailersInner() {
       .then(({ data }) => {
         setRepProfilesList((data as { id: string; full_name: string }[]) ?? []);
       });
-  }, [isRepOrAdmin]);
+  }, [isStaff]);
 
   // Generate signed URLs for all image attachments whenever cardAttachments loads
   useEffect(() => {
@@ -850,6 +877,23 @@ function BrandRetailersInner() {
         setReactions(map);
       });
   }, [inlineMessages]);
+
+  useEffect(() => {
+    const ids = [...new Set(Object.values(inlineMessages).flatMap((t) => t.client.map((m) => m.sender_id)).filter((v): v is string => !!v))]
+      .filter((id) => !(id in senderRoles));
+    if (!ids.length) return;
+    let cancelled = false;
+    (async () => {
+      const { data } = await supabase.from("profiles").select("id,role").in("id", ids);
+      if (cancelled || !data) return;
+      setSenderRoles((prev) => {
+        const next = { ...prev };
+        for (const p of data as { id: string; role: string | null }[]) next[p.id] = (p.role ?? "").toLowerCase();
+        return next;
+      });
+    })();
+    return () => { cancelled = true; };
+  }, [inlineMessages, senderRoles]);
 
   // Dropdown options: derived from rep_owner_user_id values that appear on the
   // loaded retailers, resolved to profile full_name via repNameById. Values are
@@ -1531,7 +1575,7 @@ function BrandRetailersInner() {
   }
 
   async function sendMessage(retailerId: string) {
-    const activeTab: "client" | "internal" = cardTab[retailerId] ?? "client";
+    const activeTab: "client" | "internal" = isRepOrAdmin ? cardTab[retailerId] ?? "client" : "client";
     const text = (cardCompose[retailerId] ?? "").trim();
     const file = cardFile[retailerId] ?? null;
     if (!text && !file) return;
@@ -1549,7 +1593,7 @@ function BrandRetailersInner() {
         sender_name: senderName,
         body: text || "[Attachment]",
       })
-      .select("id,brand_id,retailer_id,sender_name,body,created_at,visibility")
+      .select("id,brand_id,retailer_id,sender_id,sender_name,body,created_at,visibility")
       .single();
 
     if (msgError || !insertedMsg) {
@@ -1583,7 +1627,7 @@ function BrandRetailersInner() {
     } catch { /* non-fatal */ }
 
     // Auto-stamp date worked (silent — no extra UI feedback)
-    if (isRepOrAdmin) {
+    if (isStaff) {
       const today = new Date().toISOString().split("T")[0];
       supabase.from("brand_date_worked").insert({
         brand_id: brandId,
@@ -1593,7 +1637,7 @@ function BrandRetailersInner() {
       }); // fire and forget
     }
 
-    if (isRepOrAdmin && activeTab === "client" && brand?.message_notifications_enabled) {
+    if (isStaff && activeTab === "client" && brand?.message_notifications_enabled) {
       try {
         const r = retailers.find((ret) => ret.id === retailerId);
         const retailerName = r?.banner?.trim() ? r.banner : r?.name ?? "Retailer";
@@ -1623,7 +1667,7 @@ function BrandRetailersInner() {
     // notify the rep assigned to this retailer. Rep email + opt-out are
     // resolved server-side by /api/send-client-email (auth.users is not
     // readable client-side).
-    if (!isRepOrAdmin && activeTab === "client" && brand?.message_notifications_enabled) {
+    if (!isStaff && activeTab === "client" && brand?.message_notifications_enabled) {
       try {
         const r = retailers.find((ret) => ret.id === retailerId);
         const retailerName = r?.banner?.trim() ? r.banner : r?.name ?? "Retailer";
@@ -1649,7 +1693,6 @@ function BrandRetailersInner() {
     }
 
     setCardSending((prev) => ({ ...prev, [retailerId]: false }));
-    setStatus("Sent ✅");
   }
 
   async function toggleReaction(messageId: string) {
@@ -1794,107 +1837,9 @@ function BrandRetailersInner() {
     return () => { stopped = true; };
   }, [filteredRetailers]);
 
-  return (
-    <div className="p-6 space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <Link className="underline text-sm" href={`/brands/${brandId}`} style={{ color: "var(--muted-foreground)" }}>
-            ← Back to Brand
-          </Link>
-          <h1 className="text-3xl font-bold mt-2" style={{ color: "var(--foreground)" }}>{brandName} — Retailers</h1>
-          <div className="text-sm mt-1" style={{ color: "var(--muted-foreground)" }}>
-            Showing <span className="font-semibold">{filteredRetailers.length}</span> of{" "}
-            <span className="font-semibold">{retailers.length}</span> retailers
-          </div>
-          {status && <p className="mt-2 text-sm text-red-600">{status}</p>}
-        </div>
-
-        <div className="flex gap-2 text-sm flex-wrap">
-          <Link href={`/brands/${brandId}`} className="px-3 py-1.5 rounded border hover:bg-gray-50">
-            Overview
-          </Link>
-          <span className="px-3 py-1.5 rounded border text-white" style={{ background: "var(--foreground)" }}>
-            Retailers
-          </span>
-          <Link href={`/brands/${brandId}/products`} className="px-3 py-1.5 rounded border hover:bg-gray-50">
-            Products
-          </Link>
-          <Link href={`/brands/${brandId}/category-review`} className="px-3 py-1.5 rounded border hover:bg-gray-50">
-            Category Review
-          </Link>
-          <Link href={`/promotions?brand=${brandId}`} className="px-3 py-1.5 rounded border hover:bg-gray-50">
-            Promotions
-          </Link>
-        </div>
-      </div>
-
-      <div
-        style={{
-          position: "sticky",
-          top: 0,
-          zIndex: 20,
-          background: "var(--background)",
-          marginLeft: "-24px",
-          marginRight: "-24px",
-          padding: "12px 24px",
-          borderBottom: "1px solid var(--border)",
-        }}
-      >
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          <div className="relative">
-            <input
-              className="rounded-lg px-3 py-2 pr-8 w-full text-sm focus:outline-none focus:ring-2"
-              style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-              placeholder="Search retailers…"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-            {query && (
-              <button
-                type="button"
-                onClick={() => setQuery("")}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground text-base leading-none"
-                aria-label="Clear search"
-              >
-                ×
-              </button>
-            )}
-          </div>
-
-          <select
-            className="rounded-lg px-3 py-2 w-full text-sm"
-            style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-            value={selectedFilter}
-            onChange={(e) => setSelectedFilter(e.target.value)}
-          >
-            {STATUS_FILTERS.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </select>
-
-          <select
-            className="rounded-lg px-3 py-2 w-full text-sm"
-            style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-            value={selectedRep}
-            onChange={(e) => setSelectedRep(e.target.value)}
-          >
-            <option value="all">All Reps</option>
-            {repOptions.map((opt) => (
-              <option key={opt.id} value={opt.id}>
-                {opt.name}
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
-
-      {filteredRetailers.length === 0 ? (
-        <p className="text-sm" style={{ color: "var(--muted-foreground)" }}>No retailers match your search or filter.</p>
-      ) : (
-        <div className="space-y-4">
-          {filteredRetailers.map((r) => {
+  // One retailer card. Used by the "My Retailers" top card and the list below it.
+  // inTop: shown in the "My Retailers" top card, where the Rep Owner is already on the left.
+  const renderRetailerCard = (r: Retailer, inTop = false) => {
             const pipelineRows = pipelineMap[r.id] ?? [defaultPipelineRow(r.id)];
             const row = pipelineRows[0]; // primary row — used for header badge, border, legacy fields
             const isMultiCategory = pipelineRows.length > 1;
@@ -1908,10 +1853,248 @@ function BrandRetailersInner() {
               : [];
             const authorized = authorizedMap[r.id];
             const hasLegacyNotes = !!row.notes?.trim();
-            const activeTab: "client" | "internal" = cardTab[r.id] ?? "client";
+            const activeTab: "client" | "internal" = isRepOrAdmin ? cardTab[r.id] ?? "client" : "client";
             const clientMsgs = inlineMessages[r.id]?.client ?? [];
             const internalMsgs = inlineMessages[r.id]?.internal ?? [];
-            const currentMsgs = activeTab === "client" ? clientMsgs : internalMsgs;
+            // Chat box for the card's messages. Clients: the client-visible thread only.
+            // Team: Client-visible / Internal tabs. Team on the right (light), client on the left (dark).
+            const renderChat = (inPanel = false) => {
+                    const stream: "client" | "internal" = isRepOrAdmin ? cardTab[r.id] ?? "client" : "client";
+                    const isInternal = stream === "internal";
+                    const msgTools = (m: MessageRow, align: "start" | "end") => {
+                      if (!inPanel || !isRepOrAdmin) return null;
+                      const isEditing = editingMessages[m.id] !== undefined;
+                      const isDeleting = deletingMessageId === m.id;
+                      const myReaction = reactions[m.id]?.includes(userId ?? "");
+                      const count = reactions[m.id]?.length ?? 0;
+                      if (isEditing) {
+                        return (
+                          <div className="w-full space-y-1.5 pt-1">
+                            <textarea
+                              className="border rounded-lg px-3 py-2 w-full text-sm"
+                              style={{ borderColor: "#c9d4dc", background: "var(--card)", color: "var(--foreground)" }}
+                              rows={3}
+                              value={editingMessages[m.id]}
+                              onChange={(e) => setEditingMessages((prev) => ({ ...prev, [m.id]: e.target.value }))}
+                            />
+                            <div className={`flex gap-2 ${align === "end" ? "justify-end" : ""}`}>
+                              <button type="button" className="text-xs px-2 py-1 rounded font-medium" style={{ background: "#123b52", color: "#fff" }}
+                                onClick={() => editMessage(m.id, r.id, m.visibility, editingMessages[m.id])}>Save</button>
+                              <button type="button" className="text-xs px-2 py-1 rounded" style={{ border: "1px solid #c9d4dc", color: "var(--muted-foreground)" }}
+                                onClick={() => setEditingMessages((prev) => { const next = { ...prev }; delete next[m.id]; return next; })}>Cancel</button>
+                            </div>
+                          </div>
+                        );
+                      }
+                      if (isDeleting) {
+                        return (
+                          <div className={`flex items-center gap-2 pt-1 ${align === "end" ? "justify-end" : ""}`}>
+                            <span className="text-xs" style={{ color: "var(--muted-foreground)" }}>Delete this message?</span>
+                            <button type="button" className="text-xs px-2 py-0.5 rounded font-medium" style={{ background: "#dc2626", color: "#fff" }}
+                              onClick={() => deleteMessage(m.id, r.id, m.visibility)}>Delete</button>
+                            <button type="button" className="text-xs px-2 py-0.5 rounded" style={{ border: "1px solid #c9d4dc", color: "var(--muted-foreground)" }}
+                              onClick={() => setDeletingMessageId(null)}>Cancel</button>
+                          </div>
+                        );
+                      }
+                      return (
+                        <div className={`flex items-center gap-2.5 pt-0.5 px-1 ${align === "end" ? "justify-end" : ""}`}>
+                          <button
+                            type="button"
+                            onClick={() => toggleReaction(m.id)}
+                            className="inline-flex items-center gap-1 text-xs font-semibold rounded-full px-2.5 py-0.5 transition-all hover:scale-105"
+                            style={myReaction
+                              ? { background: "#fde68a", border: "1px solid #f59e0b", color: "#92400e" }
+                              : { background: "#fff", border: "1px solid #c9d4dc", color: "#123b52" }}
+                            title={myReaction ? "Remove reaction" : "React with 👍"}
+                          >
+                            👍{count > 0 ? ` ${count}` : ""}
+                          </button>
+                          <button type="button" className="text-[11px] opacity-60 hover:opacity-100" style={{ color: "var(--muted-foreground)" }}
+                            onClick={() => setEditingMessages((prev) => ({ ...prev, [m.id]: m.body }))}>Edit</button>
+                          <button type="button" className="text-[11px] opacity-60 hover:opacity-100" style={{ color: "var(--muted-foreground)" }}
+                            onClick={() => setDeletingMessageId(m.id)}>Delete</button>
+                        </div>
+                      );
+                    };
+                    const me = !isRepOrAdmin && clientPreview ? clientPreviewId : userId;
+                    const thread = [...(isInternal ? internalMsgs : clientMsgs)].sort((a, b) => (a.created_at ?? "").localeCompare(b.created_at ?? ""));
+                    const fmtWhen = (v: string) => {
+                      const d = new Date(v);
+                      return Number.isNaN(d.getTime()) ? "" : d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+                    };
+                    return (
+                      <div className="flex flex-col rounded-xl overflow-hidden" style={{ border: "1px solid #c9d4dc", background: isInternal ? "#e9edf0" : "#f3f6f8" }}>
+                        {isRepOrAdmin && !inPanel && (
+                          <div className="flex items-center gap-1 px-2 pt-2" style={{ background: "#123b52" }}>
+                            {([["client", "Client-visible", clientMsgs.length], ["internal", "Internal", internalMsgs.length]] as const).map(([tab, label, count]) => (
+                              <button
+                                key={tab}
+                                type="button"
+                                className="flex items-center gap-1.5 rounded-t-[6px] px-3 py-1.5 text-xs font-medium transition-colors"
+                                style={stream === tab
+                                  ? { background: isInternal ? "#e9edf0" : "#f3f6f8", color: "#123b52", borderTop: "2px solid #78f5cd" }
+                                  : { background: "#2f5f78", color: "#fff", borderTop: "2px solid transparent" }}
+                                onClick={() => setCardTab((prev) => ({ ...prev, [r.id]: tab }))}
+                              >
+                                {label}
+                                <span className="rounded-full px-1.5 text-[10px] font-semibold" style={{ background: "#78f5cd", color: "#123b52" }}>{count}</span>
+                              </button>
+                            ))}
+                            <button
+                              type="button"
+                              className="ml-auto mb-1 px-2 py-1 text-xs underline"
+                              style={{ color: "#78f5cd" }}
+                              title="Edit or delete messages"
+                              onClick={() => setMessagesPopupFor(r.id)}
+                            >
+                              Edit messages
+                            </button>
+                          </div>
+                        )}
+                        {isInternal && (
+                          <div className="px-3 pt-2 text-xs font-medium" style={{ color: "var(--muted-foreground)" }}>Internal: not visible to the client</div>
+                        )}
+                        <div
+                          className={`flex flex-col p-3 overflow-y-auto ${isInternal ? "gap-0" : "gap-2"}`}
+                          style={inPanel ? { maxHeight: "calc(100vh - 300px)", minHeight: 240 } : { maxHeight: 320, minHeight: 140 }}
+                          ref={(el) => { const k = `${stream}:${thread.length}`; if (el && el.dataset.n !== k) { el.dataset.n = k; el.scrollTop = el.scrollHeight; } }}
+                        >
+                          {thread.length === 0 ? (
+                            <div className="m-auto text-sm text-center" style={{ color: "var(--muted-foreground)" }}>
+                              {isRepOrAdmin ? (isInternal ? "No internal notes yet." : "No client-visible messages yet.") : "No messages yet. Send the Cultivate team a message below."}
+                            </div>
+                          ) : (
+                            thread.map((m) => {
+                              // Team (rep/admin) on the right in a light bubble; the client on the left in a dark one.
+                              const mine = !!me && m.sender_id === me;
+                              const senderRole = m.sender_id ? senderRoles[m.sender_id] : undefined;
+                              const fromClient = (!isRepOrAdmin && mine)
+                                || (!!m.sender_id && brandClients.some((c) => c.id === m.sender_id))
+                                || (senderRole !== undefined && senderRole !== "" && senderRole !== "admin" && senderRole !== "rep");
+                              const right = !fromClient;
+                              const attachments = cardAttachments[r.id]?.[m.id] ?? [];
+                              const hideBody = m.body === "[Attachment]" && attachments.length > 0;
+                              if (isInternal) {
+                                // Internal notes read as a comment thread: avatar, name, time, note. Full width, no bubbles.
+                                const who = mine ? "You" : m.sender_name ?? "Cultivate";
+                                const initials = (m.sender_name ?? "C").split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join("");
+                                return (
+                                  <div key={m.id} className="flex items-start gap-2.5 py-2 first:pt-0" style={{ borderBottom: "1px solid #d5dde3" }}>
+                                    <div className="w-7 h-7 rounded-full shrink-0 flex items-center justify-center text-[11px] font-semibold"
+                                      style={mine ? { background: "#123b52", color: "#78f5cd" } : { background: "#c9d4dc", color: "#123b52" }}>
+                                      {initials}
+                                    </div>
+                                    <div className="min-w-0 flex-1">
+                                      <div className="flex items-baseline gap-2">
+                                        <span className="text-sm font-semibold" style={{ color: "#123b52" }}>{who}</span>
+                                        <span className="text-[11px]" style={{ color: "var(--muted-foreground)" }}>{fmtWhen(m.created_at)}</span>
+                                      </div>
+                                      {!hideBody && <div className="text-sm whitespace-pre-wrap break-words" style={{ color: "var(--foreground)" }}>{m.body}</div>}
+                                      {attachments.map((a) => (
+                                        <div key={a.id}>
+                                          {isImageMime(a.mime_type) && signedImageUrls[a.id] && (
+                                            // eslint-disable-next-line @next/next/no-img-element
+                                            <img src={signedImageUrls[a.id]} alt={a.file_name} className="rounded-md mb-1 cursor-pointer" style={{ maxWidth: 260, display: "block" }}
+                                              onClick={() => openAttachment(a.storage_path)} />
+                                          )}
+                                        <button
+                                          key={a.id}
+                                          type="button"
+                                          onClick={() => openAttachment(a.storage_path)}
+                                          className="flex items-center gap-1 text-xs underline text-left mt-0.5"
+                                          style={{ color: "#123b52" }}
+                                        >
+                                          📎 {a.file_name}{a.file_size ? ` (${formatFileSize(a.file_size)})` : ""}
+                                        </button>
+                                        </div>
+                                      ))}
+                                      {msgTools(m, "start")}
+                                    </div>
+                                  </div>
+                                );
+                              }
+                              return (
+                                <div key={m.id} className={`flex flex-col max-w-[80%] ${right ? "self-end items-end" : "self-start items-start"}`}>
+                                  <div className="text-[11px] mb-0.5 px-1" style={{ color: "var(--muted-foreground)" }}>
+                                    {mine ? "You" : m.sender_name ?? "Cultivate"} · {fmtWhen(m.created_at)}
+                                  </div>
+                                  <div
+                                    className={`px-3 py-2 text-sm whitespace-pre-wrap break-words space-y-1.5 ${right ? "rounded-2xl rounded-br-md" : "rounded-2xl rounded-bl-md"}`}
+                                    style={right
+                                      ? { background: "#e3f8f0", color: "#123b52", border: "1px solid #b8ead8" }
+                                      : { background: "#123b52", color: "#fff" }}
+                                  >
+                                    {!hideBody && <div>{m.body}</div>}
+                                    {attachments.map((a) => (
+                                      <div key={a.id}>
+                                        {isImageMime(a.mime_type) && signedImageUrls[a.id] && (
+                                          // eslint-disable-next-line @next/next/no-img-element
+                                          <img src={signedImageUrls[a.id]} alt={a.file_name} className="rounded-md mb-1 cursor-pointer" style={{ maxWidth: 260, display: "block" }}
+                                            onClick={() => openAttachment(a.storage_path)} />
+                                        )}
+                                      <button
+                                        key={a.id}
+                                        type="button"
+                                        onClick={() => openAttachment(a.storage_path)}
+                                        className="flex items-center gap-1 text-xs underline text-left"
+                                        style={{ color: right ? "#123b52" : "#78f5cd" }}
+                                      >
+                                        📎 {a.file_name}{a.file_size ? ` (${formatFileSize(a.file_size)})` : ""}
+                                      </button>
+                                      </div>
+                                    ))}
+                                  </div>
+                                  {msgTools(m, right ? "end" : "start")}
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                        <div className="flex items-end gap-2 p-2" style={{ borderTop: "1px solid #c9d4dc", background: "#fff" }}>
+                          <label className="shrink-0 cursor-pointer px-1.5 py-2 text-sm" title={cardFile[r.id] ? cardFile[r.id]!.name : "Attach file"} style={{ color: cardFile[r.id] ? "#123b52" : "var(--muted-foreground)" }}>
+                            <input
+                              type="file"
+                              className="hidden"
+                              onChange={(e) => setCardFile((prev) => ({ ...prev, [r.id]: e.target.files?.[0] ?? null }))}
+                            />
+                            📎
+                          </label>
+                          <div className="flex-1 min-w-0">
+                            {cardFile[r.id] && (
+                              <div className="flex items-center gap-1.5 text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>
+                                <span className="truncate">{cardFile[r.id]!.name}</span>
+                                <button type="button" onClick={() => setCardFile((prev) => ({ ...prev, [r.id]: null }))}>✕</button>
+                              </div>
+                            )}
+                            <textarea
+                              rows={1}
+                              className="w-full resize-none rounded-lg px-3 py-2 text-sm focus:outline-none"
+                              style={{ border: "1px solid #c9d4dc", background: "var(--card)", color: "var(--foreground)", maxHeight: 120 }}
+                              placeholder={!isRepOrAdmin ? "Message the Cultivate team…" : isInternal ? "Add an internal comment (not visible to the client)…" : "Message the client…"}
+                              value={cardCompose[r.id] ?? ""}
+                              onChange={(e) => setCardCompose((prev) => ({ ...prev, [r.id]: e.target.value }))}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" && !e.shiftKey) {
+                                  e.preventDefault();
+                                  if (!cardSending[r.id]) { sendMessage(r.id); }
+                                }
+                              }}
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            className="shrink-0 rounded-lg px-4 py-2 text-sm font-semibold disabled:opacity-50"
+                            style={{ background: "#123b52", color: "#78f5cd" }}
+                            disabled={!!cardSending[r.id] || (!(cardCompose[r.id] ?? "").trim() && !cardFile[r.id])}
+                            onClick={() => { sendMessage(r.id); }}
+                          >
+                            {cardSending[r.id] ? "Sending…" : isInternal ? "Comment" : "Send"}
+                          </button>
+                        </div>
+                      </div>
+                    );
+            };
 
             return (
               <div
@@ -1930,7 +2113,18 @@ function BrandRetailersInner() {
                   <div className="min-w-0 flex flex-col gap-3.5">
                     <div>
                       <div className="flex items-start justify-between gap-3">
-                        <h2 className="text-2xl font-bold leading-tight tracking-tight" style={{ color: "var(--foreground)" }}>{headline}</h2>
+                        <div className="flex flex-wrap items-end gap-x-5 gap-y-1 min-w-0">
+                          <h2 className="text-2xl font-bold leading-tight tracking-tight" style={{ color: "var(--foreground)" }}>{headline}</h2>
+                          {/* The rep owner right next to the retailer name (the My Retailers card already shows it on its left). */}
+                          {!inTop && (
+                            <div className="min-w-0 pb-0.5 pl-4" style={{ borderLeft: "2px solid #c9d4dc" }}>
+                              <div className="text-[10px] font-semibold uppercase tracking-wider leading-none" style={{ color: "var(--muted-foreground)" }}>Rep Owner</div>
+                              <div className="text-base font-semibold leading-tight mt-0.5" style={{ color: "#123b52" }}>
+                                {repNameById[r.rep_owner_user_id ?? ""] || r.team_owner || "Unassigned"}
+                              </div>
+                            </div>
+                          )}
+                        </div>
                         <div className="flex flex-col items-end gap-1.5 shrink-0 pt-1.5">
                           {pendingReviewsByRetailer[r.id] > 0 ? (
                             <Link
@@ -1994,20 +2188,6 @@ function BrandRetailersInner() {
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-3">
-                      <div className="w-8 h-8 rounded-full flex items-center justify-center shrink-0" style={{ background: "var(--sidebar)" }}>
-                        <svg width="15" height="15" viewBox="0 0 24 24" fill="white" aria-hidden="true">
-                          <circle cx="12" cy="8" r="4" />
-                          <path d="M4 20c0-4 3.6-6 8-6s8 2 8 6" />
-                        </svg>
-                      </div>
-                      <div className="min-w-0">
-                        <div className="text-sm font-semibold leading-tight" style={{ color: "var(--foreground)" }}>
-                          {repNameById[r.rep_owner_user_id ?? ""] || r.team_owner || "Unassigned"}
-                        </div>
-                        <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: "var(--muted-foreground)" }}>Rep Owner</div>
-                      </div>
-                    </div>
 
                     <div className="text-xs" style={{ color: "var(--muted-foreground)" }}>
                       {[
@@ -2017,27 +2197,34 @@ function BrandRetailersInner() {
                       ].filter(Boolean).join("  |  ")}
                     </div>
 
-                    {/* Account Status and Authorized Items notes side by side */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-stretch">
+                    {/* Account Status (two per line), then Authorized Items notes below it (team only) */}
+                    <div className="grid grid-cols-1 gap-3">
                       <div className="rounded-xl p-3 space-y-2 min-w-0 h-full" style={{ border: "1px solid var(--border)" }}>
                         <div className="text-sm font-semibold" style={{ color: "var(--foreground)" }}>Account Status</div>
                         {!isRepOrAdmin && pipelineRows.length > 0 && (
-                          <div className={"grid gap-2 grid-cols-1"}>
+                          <div className="grid gap-2 grid-cols-1 sm:grid-cols-2">
                             {pipelineRows.map((pRow) => {
                               const pRowKey = pRow.id ?? `default-${r.id}-${pRow.universal_category ?? "none"}`;
                               return (
                                 <div
                                   key={pRowKey}
                                   className="rounded-lg p-2.5 space-y-1"
-                                  style={{ border: "1px solid var(--border)", background: "var(--muted)" }}
+                                  style={{
+                                    border: `1px solid ${statusColors(pRow.account_status).strong}55`,
+                                    borderLeft: `4px solid ${statusColors(pRow.account_status).strong}`,
+                                    background: statusColors(pRow.account_status).light,
+                                    color: statusColors(pRow.account_status).strong,
+                                  }}
                                 >
                                   {isMultiCategory && (
-                                    <div className="text-xs font-semibold truncate" style={{ color: "var(--foreground)" }}>
+                                    <div className="text-xs font-semibold truncate">
                                       {pRow.universal_category ?? "Primary"}
                                     </div>
                                   )}
-                                  <div className="text-xs" style={{ color: "var(--muted-foreground)" }}>
-                                    {accountStatusLabel(pRow.account_status) || "—"}
+                                  {/* Colour-coded status: same colours as the card's left edge. */}
+                                  <div className="flex items-center gap-1.5 text-xs font-semibold">
+                                    <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: statusColors(pRow.account_status).strong }} />
+                                    {accountStatusLabel(pRow.account_status) || "No status yet"}
                                   </div>
                                 </div>
                               );
@@ -2045,7 +2232,7 @@ function BrandRetailersInner() {
                           </div>
                         )}
                         {isRepOrAdmin && (
-                          <div className={"grid gap-2 grid-cols-1"}>
+                          <div className="grid gap-2 grid-cols-1 sm:grid-cols-2">
                             {pipelineRows.map((pRow) => {
                               const pRowKey = pRow.id ?? `default-${r.id}-${pRow.universal_category ?? "none"}`;
                               const moreOpen = rowMoreOpen[pRowKey] ?? false;
@@ -2140,6 +2327,7 @@ function BrandRetailersInner() {
                           </div>
                         )}
                       </div>
+                      {isRepOrAdmin && (
                       <div className="rounded-xl p-3 space-y-1.5 min-w-0 h-full" style={{ border: "1px solid var(--border)", background: "var(--muted)" }}>
                         <div className="text-sm font-semibold" style={{ color: "var(--foreground)" }}>Authorized Items (notes)</div>
                         {isRepOrAdmin ? (
@@ -2157,6 +2345,7 @@ function BrandRetailersInner() {
                           </div>
                         )}
                       </div>
+                      )}
                     </div>
 
                     {hasLegacyNotes ? (
@@ -2187,118 +2376,73 @@ function BrandRetailersInner() {
 
                   {/* ── Right: activity ───────────────────────────────── */}
                   <div className="min-w-0 flex flex-col gap-4">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <div className="inline-flex gap-1 rounded-full p-0.5">
-                        {([
-                          { key: "activity", label: "All Activity" },
-                          { key: "add", label: "Add New Details" },
-                        ] as const).map((t) => {
-                          const active = (rightPanel[r.id] ?? "activity") === t.key;
-                          return (
-                            <button
-                              key={t.key}
-                              type="button"
-                              className="px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-colors"
-                              style={active ? { background: "var(--sidebar)", color: "var(--sidebar-foreground)" } : { background: "#e2e8f0", color: "#334155" }}
-                              onClick={() => setRightPanel((prev) => ({ ...prev, [r.id]: t.key }))}
-                            >
-                              {t.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                      {(rightPanel[r.id] ?? "activity") === "activity" && (
-                        <label className="ml-auto inline-flex items-center gap-1.5 text-xs" style={{ color: "var(--muted-foreground)" }}>
-                          Show
-                          <select
-                            aria-label="Filter activity"
-                            className="rounded-md px-2 py-1 text-xs font-medium cursor-pointer focus:outline-none"
-                            style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                            value={activityFilter[r.id] ?? "all"}
-                            onChange={(e) => setActivityFilter((prev) => ({ ...prev, [r.id]: e.target.value as ActivityFilter }))}
-                          >
-                            <option value="all">All</option>
-                            <option value="timing">Category Timing</option>
-                            <option value="messages">Messages</option>
-                            {isRepOrAdmin && <option value="tasks">Tasks</option>}
-                            {isRepOrAdmin && <option value="submissions">Submissions</option>}
-                          </select>
-                        </label>
-                      )}
-                    </div>
-
-                    {(rightPanel[r.id] ?? "activity") === "add" ? (
-
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                          <button
-                            type="button"
-                            className="flex items-center gap-3 rounded-xl px-4 py-4 text-sm font-semibold text-left w-full hover:opacity-95"
-                            style={{ background: "var(--sidebar)", color: "var(--sidebar-foreground)" }}
-                            onClick={() => setMessagesPopupFor(r.id)}
-                          >
-                            <span className="w-10 h-10 rounded-lg flex items-center justify-center shrink-0" style={{ background: "rgba(255,255,255,0.15)" }}>
-                              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                <rect x="3" y="5" width="18" height="14" rx="2" />
-                                <path d="m3 7 9 6 9-6" />
+                    {(() => {
+                      // One row: "All Activity" with a chevron to filter, then small add buttons (team only).
+                      const filterLabels: Record<ActivityFilter, string> = {
+                        all: "All Activity", timing: "Category Timing", messages: "Messages", tasks: "Tasks", submissions: "Submissions",
+                      };
+                      const filter = activityFilter[r.id] ?? "all";
+                      const actionBtn = (label: string, icon: React.ReactNode, onClick: () => void, count?: number) => (
+                        <button
+                          type="button"
+                          onClick={onClick}
+                          className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-semibold whitespace-nowrap transition hover:opacity-90"
+                          style={{ background: "#123b52", color: "#fff" }}
+                        >
+                          {icon}
+                          {label}
+                          {count ? <span className="rounded-full px-1 text-[10px] font-semibold" style={{ background: "#78f5cd", color: "#123b52" }}>{count}</span> : null}
+                        </button>
+                      );
+                      const svg = (children: React.ReactNode) => (
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{children}</svg>
+                      );
+                      return (
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                          {isRepOrAdmin ? (
+                            <label className="relative inline-flex items-center gap-1 cursor-pointer text-sm font-semibold" style={{ color: "#123b52" }} title="Filter activity">
+                              {filterLabels[filter]}
+                              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                <path d="m6 9 6 6 6-6" />
                               </svg>
-                            </span>
-                            <span className="flex flex-col leading-tight"><span>Messages</span><span className="text-xs font-normal opacity-75 mt-0.5">Write a client-visible or internal message</span></span>
-                          </button>
+                              {/* Native select laid over the label: the chevron opens the filter list. */}
+                              <select
+                                aria-label="Filter activity"
+                                className="absolute inset-0 opacity-0 cursor-pointer"
+                                value={filter}
+                                onChange={(e) => setActivityFilter((prev) => ({ ...prev, [r.id]: e.target.value as ActivityFilter }))}
+                              >
+                                <option value="all">All Activity</option>
+                                <option value="timing">Category Timing</option>
+                                <option value="messages">Messages</option>
+                                <option value="tasks">Tasks</option>
+                                <option value="submissions">Submissions</option>
+                              </select>
+                            </label>
+                          ) : (
+                            <div className="text-sm font-semibold" style={{ color: "#123b52" }}>All Activity</div>
+                          )}
                           {isRepOrAdmin && (
-                            <button
-                              type="button"
-                              className="flex items-center gap-3 rounded-xl px-4 py-4 text-sm font-semibold text-left w-full hover:opacity-95"
-                              style={{ background: "var(--sidebar)", color: "var(--sidebar-foreground)" }}
-                              onClick={() => {
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {actionBtn("Message", svg(<><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3 7 9 6 9-6" /></>), () => setMessagesPopupFor(r.id))}
+                              {actionBtn("Task", svg(<path d="M5 12.5 10 17.5 19 7" />), () => {
                                 if (!taskForms[r.id]?.length) setTaskForms((prev) => ({ ...prev, [r.id]: [emptyTaskDraft()] }));
                                 setTasksPopupFor(r.id);
-                              }}
-                            >
-                              <span className="w-10 h-10 rounded-lg flex items-center justify-center shrink-0" style={{ background: "rgba(255,255,255,0.15)" }}>
-                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                  <path d="M5 12.5 10 17.5 19 7" />
-                                </svg>
-                              </span>
-                              <span className="flex flex-col leading-tight"><span>Tasks</span><span className="text-xs font-normal opacity-75 mt-0.5">Add one or more tasks</span></span>
-                            </button>
-                          )}
-                          {isRepOrAdmin && (
-                            <button
-                              type="button"
-                              className="flex items-center gap-3 rounded-xl px-4 py-4 text-sm font-semibold text-left w-full hover:opacity-95"
-                              style={{ background: "var(--sidebar)", color: "var(--sidebar-foreground)" }}
-                              onClick={() => setTimingPopupFor(r.id)}
-                            >
-                              <span className="w-10 h-10 rounded-lg flex items-center justify-center shrink-0" style={{ background: "rgba(255,255,255,0.15)" }}>
-                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                  <rect x="3" y="5" width="18" height="16" rx="2" />
-                                  <path d="M16 3v4M8 3v4M3 10h18" />
-                                </svg>
-                              </span>
-                              <span className="flex flex-col leading-tight"><span>Category Timing</span><span className="text-xs font-normal opacity-75 mt-0.5">Edit review &amp; reset dates</span></span>
-                            </button>
-                          )}
-                          {isRepOrAdmin && (
-                            <button
-                              type="button"
-                              className="flex items-center gap-3 rounded-xl px-4 py-4 text-sm font-semibold text-left w-full hover:opacity-95"
-                              style={{ background: "var(--sidebar)", color: "var(--sidebar-foreground)" }}
-                              onClick={() => {
+                              })}
+                              {actionBtn("Category Timing", svg(<><rect x="3" y="5" width="18" height="16" rx="2" /><path d="M16 3v4M8 3v4M3 10h18" /></>), () => setTimingPopupFor(r.id))}
+                              {actionBtn("Submission", svg(<><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5M9 13h6M9 17h6" /></>), () => {
                                 setSubmissionForms((prev) => ({ ...prev, [r.id]: prev[r.id]?.length ? prev[r.id] : [emptySubmissionDraft()] }));
                                 setSubmissionError((prev) => ({ ...prev, [r.id]: "" }));
                                 setSubmissionsPopupFor(r.id);
-                              }}
-                            >
-                              <span className="w-10 h-10 rounded-lg flex items-center justify-center shrink-0" style={{ background: "rgba(255,255,255,0.15)" }}>
-                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                  <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
-                                  <path d="M14 3v5h5M9 13h6M9 17h6" />
-                                </svg>
-                              </span>
-                              <span className="flex flex-col leading-tight"><span>Submissions{(submissionsMap[r.id] ?? []).length > 0 ? ` (${(submissionsMap[r.id] ?? []).length})` : ""}</span><span className="text-xs font-normal opacity-75 mt-0.5">Log submissions</span></span>
-                            </button>
+                              }, (submissionsMap[r.id] ?? []).length)}
+                            </div>
                           )}
                         </div>
+                      );
+                    })()}
+
+                    {!isRepOrAdmin ? (
+                      renderChat()
                     ) : (
                       (() => {
                         const filter = activityFilter[r.id] ?? "all";
@@ -2318,11 +2462,6 @@ function BrandRetailersInner() {
                         const calIcon = (
                           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                             <rect x="3" y="5" width="18" height="16" rx="2" /><path d="M16 3v4M8 3v4M3 10h18" />
-                          </svg>
-                        );
-                        const mailIcon = (
-                          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3 7 9 6 9-6" />
                           </svg>
                         );
                         const checkIcon = (
@@ -2357,9 +2496,7 @@ function BrandRetailersInner() {
                             target: { kind: "manual" as const, row: mr },
                           })),
                         ];
-                        const msgPool = [...(isRepOrAdmin ? [...clientMsgs, ...internalMsgs] : clientMsgs)]
-                          .sort((a, b) => (b.created_at ?? "").localeCompare(a.created_at ?? ""));
-                        const msgsOpen = messagesExpanded[r.id] ?? false;
+                        const msgPool = [...clientMsgs, ...internalMsgs].sort((a, b) => (b.created_at ?? "").localeCompare(a.created_at ?? ""));
                         const tasks = isRepOrAdmin ? (retailerTasksMap[r.id] ?? []) : [];
                         const subs = isRepOrAdmin ? (submissionsMap[r.id] ?? []) : [];
 
@@ -2462,69 +2599,44 @@ function BrandRetailersInner() {
                           }
                         }
                         if (show("messages") && msgPool.length > 0) {
-                          // Team members switch between the two streams with the tabs below;
-                          // clients only ever have the client-visible stream.
-                          const tabPool = isRepOrAdmin
-                            ? msgPool.filter((m) => (activeTab === "internal" ? m.visibility === "internal" : m.visibility !== "internal"))
-                            : msgPool;
-                          const shown = msgsOpen ? tabPool : tabPool.slice(0, 1);
-                          const tabBtn = (tab: "client" | "internal", label: string, count: number) => (
+                          // The card shows only the most recent message; the full Client-visible
+                          // and Internal threads open as a chat in the slide panel.
+                          const latest = msgPool[0];
+                          const panelBtn = (tab: "client" | "internal", label: string, count: number) => (
                             <button
                               type="button"
-                              role="tab"
-                              aria-selected={activeTab === tab}
-                              onClick={() => setCardTab((prev) => ({ ...prev, [r.id]: tab }))}
-                              className="-mb-px border-b-2 px-1 pb-1 font-medium transition-colors"
-                              style={
-                                activeTab === tab
-                                  ? { borderColor: "var(--foreground)", color: "var(--foreground)" }
-                                  : { borderColor: "transparent", color: "var(--muted-foreground)" }
-                              }
+                              onClick={() => { setCardTab((prev) => ({ ...prev, [r.id]: tab })); setMessagesPopupFor(r.id); }}
+                              className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition hover:opacity-90"
+                              style={{ background: "#123b52", color: "#fff", borderTop: "2px solid #78f5cd" }}
                             >
-                              {label} {count}
+                              {label}
+                              <span className="rounded-full px-1.5 text-[10px] font-semibold" style={{ background: "#78f5cd", color: "#123b52" }}>{count}</span>
                             </button>
                           );
                           items.push(
                             <div key="messages" className={`${rowCls} items-start`} style={rowStyle}>
-                              {iconBox("var(--muted)", "var(--foreground)", mailIcon)}
-                              <div className="min-w-0 flex-1 space-y-1">
-                                {isRepOrAdmin && (
-                                  <div role="tablist" className="text-xs flex gap-4 border-b" style={{ borderColor: "var(--border)" }}>
-                                    {tabBtn("client", "Client-visible", clientMsgs.length)}
-                                    {tabBtn("internal", "Internal", internalMsgs.length)}
-                                  </div>
-                                )}
-                                {tabPool.length === 0 && (
-                                  <div className="text-xs" style={{ color: "var(--muted-foreground)" }}>
-                                    {activeTab === "internal" ? "No internal notes yet." : "No client-visible messages yet."}
-                                  </div>
-                                )}
-                                <div className={`space-y-2 ${msgsOpen ? "max-h-80 overflow-y-auto pr-1" : ""}`}>
-                                  {shown.map((m) => (
-                                    <div key={m.id} className="flex items-start justify-between gap-4">
-                                      <div className="min-w-0">
-                                        <div className="text-sm font-semibold" style={{ color: "var(--foreground)" }}>
-                                          {m.sender_name ?? "Cultivate"}
-                                          {isRepOrAdmin && m.visibility === "internal" && (
-                                            <span className="ml-1.5 text-xs font-normal" style={{ color: "var(--muted-foreground)" }}>(internal)</span>
-                                          )}
-                                        </div>
-                                        <div className={`text-xs whitespace-pre-wrap ${msgsOpen ? "" : "line-clamp-2"}`} style={{ color: "var(--foreground)" }}>{m.body}</div>
-                                      </div>
-                                      <div className="text-xs whitespace-nowrap shrink-0" style={{ color: "var(--muted-foreground)" }}>{fmtDay(m.created_at)}</div>
+                              {iconBox("var(--muted)", "var(--foreground)", (
+                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                  <rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3 7 9 6 9-6" />
+                                </svg>
+                              ))}
+                              <div className="min-w-0 flex-1 space-y-1.5">
+                                <div className="flex items-start justify-between gap-4">
+                                  <div className="min-w-0">
+                                    <div className="text-sm font-semibold" style={{ color: "var(--foreground)" }}>
+                                      {latest.sender_name ?? "Cultivate"}
+                                      {latest.visibility === "internal" && (
+                                        <span className="ml-1.5 text-xs font-normal" style={{ color: "var(--muted-foreground)" }}>(internal)</span>
+                                      )}
                                     </div>
-                                  ))}
+                                    <div className="text-xs whitespace-pre-wrap line-clamp-2" style={{ color: "var(--foreground)" }}>{latest.body}</div>
+                                  </div>
+                                  <div className="text-xs whitespace-nowrap shrink-0" style={{ color: "var(--muted-foreground)" }}>{fmtDay(latest.created_at)}</div>
                                 </div>
-                                {tabPool.length > 1 && (
-                                  <button
-                                    type="button"
-                                    className="text-xs underline"
-                                    style={{ color: "var(--muted-foreground)" }}
-                                    onClick={() => setMessagesExpanded((prev) => ({ ...prev, [r.id]: !msgsOpen }))}
-                                  >
-                                    {msgsOpen ? "See less" : `See more (${tabPool.length - 1} older)`}
-                                  </button>
-                                )}
+                                <div className="flex flex-wrap gap-2">
+                                  {panelBtn("client", "Client-visible", clientMsgs.length)}
+                                  {panelBtn("internal", "Internal", internalMsgs.length)}
+                                </div>
                               </div>
                             </div>
                           );
@@ -2803,309 +2915,42 @@ function BrandRetailersInner() {
                   );
                 })()}
 
-                {messagesPopupFor === r.id && (
-                  <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" onClick={() => setMessagesPopupFor(null)}>
-                    <div
-                      className="relative w-full max-w-3xl mx-4 rounded-xl shadow-xl p-6 space-y-3 max-h-[90vh] overflow-y-auto"
-                      style={{ background: "var(--card)", border: "1px solid var(--border)" }}
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <div className="flex items-center justify-between">
-                        <h2 className="text-lg font-semibold" style={{ color: "var(--foreground)" }}>Messages — {headline}</h2>
-                        <button type="button" onClick={() => setMessagesPopupFor(null)} style={{ color: "var(--muted-foreground)" }}>✕</button>
-                      </div>
-                      {/* Tab bar — team only; clients see client-visible stream with no tab chrome */}
-                      {isRepOrAdmin && (
-                        <div className="flex gap-2">
-                          <button
-                            className="px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors"
-                            style={
-                              activeTab === "client"
-                                ? { background: "var(--foreground)", color: "var(--background)", borderColor: "var(--foreground)" }
-                                : { background: "transparent", color: "var(--muted-foreground)", borderColor: "var(--border)" }
-                            }
-                            onClick={() => setCardTab((prev) => ({ ...prev, [r.id]: "client" }))}
-                          >
-                            Client-visible ({clientMsgs.length})
-                          </button>
-                          <button
-                            className="px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors"
-                            style={
-                              activeTab === "internal"
-                                ? { background: "var(--foreground)", color: "var(--background)", borderColor: "var(--foreground)" }
-                                : { background: "transparent", color: "var(--muted-foreground)", borderColor: "var(--border)" }
-                            }
-                            onClick={() => setCardTab((prev) => ({ ...prev, [r.id]: "internal" }))}
-                          >
-                            Internal-only ({internalMsgs.length})
-                          </button>
-                        </div>
-                      )}
-
-                      {/* Compose box */}
-                      <div
-                        className="rounded-lg p-3 space-y-2"
-                        style={
-                          activeTab === "internal"
-                            ? { background: "rgba(100,116,139,0.08)", border: "1px solid var(--border)" }
-                            : { border: "1px solid var(--border)" }
-                        }
-                      >
-                        {activeTab === "internal" && (
-                          <div className="text-xs font-medium" style={{ color: "var(--muted-foreground)" }}>
-                            Not visible to client
-                          </div>
-                        )}
-                        <div className="text-xs mb-1" style={{ color: "var(--muted-foreground)" }}>
-                          {(role === "client" || (role as string) === "owner") ? "Message" : activeTab === "client" ? "New client-visible message" : "New internal-only note"}
-                        </div>
-                        <textarea
-                          className="border rounded-lg px-3 py-2 w-full text-sm"
-                          style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                          rows={3}
-                          placeholder={
-                            activeTab === "client"
-                              ? "Write a message the client can see…"
-                              : "Write an internal-only note…"
-                          }
-                          value={cardCompose[r.id] ?? ""}
-                          onChange={(e) => setCardCompose((prev) => ({ ...prev, [r.id]: e.target.value }))}
-                        />
-                        <div className="flex items-center justify-between gap-2">
-                          <label
-                            className="text-xs cursor-pointer flex items-center gap-1"
-                            style={{ color: "var(--muted-foreground)" }}
-                          >
-                            <input
-                              type="file"
-                              className="hidden"
-                              onChange={(e) =>
-                                setCardFile((prev) => ({ ...prev, [r.id]: e.target.files?.[0] ?? null }))
-                              }
-                            />
-                            📎 {cardFile[r.id] ? cardFile[r.id]!.name : "Attach file"}
-                          </label>
-                          {cardFile[r.id] && (
+                <Sheet open={messagesPopupFor === r.id} onOpenChange={(open) => { if (!open) setMessagesPopupFor(null); }}>
+                  <SheetContent side="right" className="w-full sm:max-w-xl p-0 gap-0 overflow-y-auto [&>button:last-child]:text-white">
+                    <SheetHeader className="px-6 pt-5 pb-0" style={{ background: "#123b52" }}>
+                      <SheetTitle className="text-white">Messages</SheetTitle>
+                      <SheetDescription style={{ color: "#78f5cd" }}>{headline}</SheetDescription>
+                      {/* File tabs — team only; clients see the client-visible stream with no tabs */}
+                      {isRepOrAdmin ? (
+                        <div role="tablist" className="flex gap-1 pt-3">
+                          {([["client", "Client-visible", clientMsgs.length], ["internal", "Internal", internalMsgs.length]] as const).map(([tab, label, count]) => (
                             <button
-                              className="text-xs"
-                              style={{ color: "var(--muted-foreground)" }}
-                              onClick={() => setCardFile((prev) => ({ ...prev, [r.id]: null }))}
+                              key={tab}
+                              type="button"
+                              role="tab"
+                              aria-selected={activeTab === tab}
+                              className="flex items-center gap-1.5 rounded-t-[6px] px-3 py-1.5 text-xs font-medium transition-colors"
+                              style={
+                                activeTab === tab
+                                  ? { background: "var(--background)", color: "#123b52", borderTop: "2px solid #78f5cd" }
+                                  : { background: "#2f5f78", color: "#fff", borderTop: "2px solid transparent" }
+                              }
+                              onClick={() => setCardTab((prev) => ({ ...prev, [r.id]: tab }))}
                             >
-                              ✕ Remove
+                              {label}
+                              <span className="rounded-full px-1.5 text-[10px] font-semibold" style={{ background: "#78f5cd", color: "#123b52" }}>{count}</span>
                             </button>
-                          )}
-                          <button
-                            className="ml-auto px-4 py-1.5 rounded-lg text-sm font-medium"
-                            style={{
-                              background: "var(--primary, #14b8a6)",
-                              color: "var(--primary-foreground, #fff)",
-                              opacity: cardSending[r.id] ? 0.6 : 1,
-                            }}
-                            disabled={!!cardSending[r.id]}
-                            onClick={() => sendMessage(r.id)}
-                          >
-                            {cardSending[r.id] ? "Sending…" : "Send"}
-                          </button>
+                          ))}
                         </div>
-                      </div>
-
-                      {/* Message history */}
-                      <div className="space-y-2">
-                        <div className="text-xs font-medium uppercase tracking-wide pt-1" style={{ color: "var(--muted-foreground)" }}>
-                          History{isRepOrAdmin ? (activeTab === "internal" ? " · Internal-only" : " · Client-visible") : ""}
-                        </div>
-                        {currentMsgs.length === 0 ? (
-                          <div className="text-sm" style={{ color: "var(--muted-foreground)" }}>
-                            No messages yet in this thread.
-                          </div>
-                        ) : (
-                          <>
-                            {currentMsgs.map((m) => {
-                              const attachments = cardAttachments[r.id]?.[m.id] ?? [];
-                              const hideBody = m.body === "[Attachment]" && attachments.length > 0;
-                              const isEditing = editingMessages[m.id] !== undefined;
-                              const isDeleting = deletingMessageId === m.id;
-                              return (
-                                <div
-                                  key={m.id}
-                                  className="rounded-md px-3 py-2 text-sm space-y-1.5"
-                                  style={{ background: "var(--muted)" }}
-                                >
-                                  <div className="flex items-center justify-between gap-2">
-                                    <span className="text-xs font-medium" style={{ color: "var(--foreground)" }}>
-                                      {m.sender_name ?? "Cultivate"}
-                                    </span>
-                                    <div className="flex items-center gap-2 shrink-0">
-                                      <span className="text-xs" style={{ color: "var(--muted-foreground)" }}>
-                                        {timeAgo(m.created_at)}
-                                      </span>
-                                      {isRepOrAdmin && !isEditing && !isDeleting && (
-                                        <>
-                                          <button
-                                            className="text-xs opacity-40 hover:opacity-100 transition-opacity"
-                                            style={{ color: "var(--muted-foreground)" }}
-                                            onClick={() => setEditingMessages((prev) => ({ ...prev, [m.id]: m.body }))}
-                                          >
-                                            Edit
-                                          </button>
-                                          <button
-                                            className="text-xs opacity-40 hover:opacity-100 transition-opacity"
-                                            style={{ color: "var(--muted-foreground)" }}
-                                            onClick={() => setDeletingMessageId(m.id)}
-                                          >
-                                            Delete
-                                          </button>
-                                        </>
-                                      )}
-                                    </div>
-                                  </div>
-                                  {isDeleting ? (
-                                    <div className="space-y-2 pt-1">
-                                      <div className="text-xs" style={{ color: "var(--muted-foreground)" }}>Delete this message?</div>
-                                      <div className="flex gap-2">
-                                        <button
-                                          className="text-xs px-2 py-1 rounded font-medium"
-                                          style={{ background: "#dc2626", color: "#fff" }}
-                                          onClick={() => deleteMessage(m.id, r.id, m.visibility)}
-                                        >
-                                          Confirm delete
-                                        </button>
-                                        <button
-                                          className="text-xs px-2 py-1 rounded"
-                                          style={{ border: "1px solid var(--border)", color: "var(--muted-foreground)" }}
-                                          onClick={() => setDeletingMessageId(null)}
-                                        >
-                                          Cancel
-                                        </button>
-                                      </div>
-                                    </div>
-                                  ) : isEditing ? (
-                                    <div className="space-y-2 pt-1">
-                                      <textarea
-                                        className="border rounded-lg px-3 py-2 w-full text-sm"
-                                        style={{ borderColor: "var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                                        rows={3}
-                                        value={editingMessages[m.id]}
-                                        onChange={(e) => setEditingMessages((prev) => ({ ...prev, [m.id]: e.target.value }))}
-                                      />
-                                      <div className="flex gap-2">
-                                        <button
-                                          className="text-xs px-2 py-1 rounded font-medium"
-                                          style={{ background: "var(--foreground)", color: "var(--background)" }}
-                                          onClick={() => editMessage(m.id, r.id, m.visibility, editingMessages[m.id])}
-                                        >
-                                          Save
-                                        </button>
-                                        <button
-                                          className="text-xs px-2 py-1 rounded"
-                                          style={{ border: "1px solid var(--border)", color: "var(--muted-foreground)" }}
-                                          onClick={() => setEditingMessages((prev) => { const next = { ...prev }; delete next[m.id]; return next; })}
-                                        >
-                                          Cancel
-                                        </button>
-                                      </div>
-                                    </div>
-                                  ) : (
-                                    <>
-                                      {!hideBody && (
-                                        <div style={{ color: "var(--foreground)" }}>{m.body}</div>
-                                      )}
-                                      {attachments.length > 0 && (
-                                        <div className="space-y-1.5 pt-0.5">
-                                          {attachments.map((a) => {
-                                            if (isImageMime(a.mime_type)) {
-                                              const url = signedImageUrls[a.id];
-                                              return url ? (
-                                                <div key={a.id}>
-                                                  <img
-                                                    src={url}
-                                                    alt={a.file_name}
-                                                    style={{
-                                                      maxWidth: 400,
-                                                      borderRadius: 6,
-                                                      display: "block",
-                                                    }}
-                                                    onError={(e) => {
-                                                      (e.currentTarget as HTMLImageElement).style.display = "none";
-                                                    }}
-                                                  />
-                                                  <button
-                                                    type="button"
-                                                    onClick={() => openAttachment(a.storage_path)}
-                                                    className="text-xs mt-1 underline"
-                                                    style={{ color: "var(--muted-foreground)" }}
-                                                  >
-                                                    Download {a.file_name}{a.file_size ? ` (${formatFileSize(a.file_size)})` : ""}
-                                                  </button>
-                                                </div>
-                                              ) : (
-                                                <div key={a.id} className="text-xs italic" style={{ color: "var(--muted-foreground)" }}>
-                                                  Loading image…
-                                                </div>
-                                              );
-                                            }
-                                            return (
-                                              <button
-                                                key={a.id}
-                                                type="button"
-                                                onClick={() => openAttachment(a.storage_path)}
-                                                className="flex items-center gap-1.5 text-xs rounded-md px-2 py-1.5 hover:opacity-80 transition-opacity"
-                                                style={{
-                                                  background: "var(--secondary)",
-                                                  border: "1px solid var(--border)",
-                                                  color: "var(--foreground)",
-                                                }}
-                                              >
-                                                📄 {a.file_name}
-                                                {a.file_size ? <span style={{ color: "var(--muted-foreground)" }}>· {formatFileSize(a.file_size)}</span> : null}
-                                              </button>
-                                            );
-                                          })}
-                                        </div>
-                                      )}
-                                      {(() => {
-                                        const myReaction = reactions[m.id]?.includes(userId ?? "");
-                                        const count = reactions[m.id]?.length ?? 0;
-                                        return (
-                                          <div className="pt-1.5">
-                                            <button
-                                              type="button"
-                                              onClick={() => toggleReaction(m.id)}
-                                              className="inline-flex items-center gap-1 text-xs rounded-full px-2 py-0.5 transition-all"
-                                              style={
-                                                myReaction
-                                                  ? { background: "rgba(245,158,11,0.15)", border: "1px solid #f59e0b", color: "#92400e", fontWeight: 600 }
-                                                  : count > 0
-                                                    ? { background: "transparent", border: "1px solid var(--border)", color: "var(--muted-foreground)" }
-                                                    : { background: "transparent", border: "1px dashed var(--border)", color: "var(--muted-foreground)", opacity: 0.5 }
-                                              }
-                                              title={myReaction ? "Remove reaction" : "React with 👍"}
-                                            >
-                                              👍{count > 0 ? ` ${count}` : ""}
-                                            </button>
-                                          </div>
-                                        );
-                                      })()}
-                                    </>
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </>
-                        )}
-                      </div>
-                      <div className="flex justify-end pt-2" style={{ borderTop: "1px solid var(--border)" }}>
-                        <button
-                          className="text-sm px-4 py-2 rounded-lg"
-                          style={{ border: "1px solid var(--border)", color: "var(--muted-foreground)" }}
-                          onClick={() => setMessagesPopupFor(null)}
-                        >
-                          Close
-                        </button>
-                      </div>
+                      ) : (
+                        <div className="pt-2" />
+                      )}
+                    </SheetHeader>
+                    <div className="p-4">
+                      {renderChat(true)}
                     </div>
-                  </div>
-                )}
+                  </SheetContent>
+                </Sheet>
 
                 {isRepOrAdmin && tasksPopupFor === r.id && (
                   <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" onClick={() => setTasksPopupFor(null)}>
@@ -3431,7 +3276,212 @@ function BrandRetailersInner() {
                 })()}
               </div>
             );
-          })}
+  };
+
+  // Reps and admins: the signed-in person's own retailers for this brand (rep owner = them),
+  // shown one at a time in the top card. The one shown there is left out of the list below.
+  const myRetailers = isRepOrAdmin && userId
+    ? retailers
+        .filter((r) => r.rep_owner_user_id === userId)
+        .sort((a, b) => (a.banner?.trim() || a.name).localeCompare(b.banner?.trim() || b.name))
+    : [];
+  // Shows the first of their retailers (A–Z) until they choose another, so there's always one to view.
+  const myRetailer = myRetailers.find((r) => r.id === myRetailerId) ?? myRetailers[0] ?? null;
+  const listRetailers = myRetailer ? filteredRetailers.filter((r) => r.id !== myRetailer.id) : filteredRetailers;
+
+  return (
+    <div className="p-6 space-y-6">
+      {role === "admin" && clientPreview && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg px-4 py-2.5 text-sm"
+          style={{ background: "#123b52", color: "#fff", borderLeft: "4px solid #78f5cd" }}>
+          <span>
+            <span className="font-semibold" style={{ color: "#78f5cd" }}>Client view{previewClientName ? `: ${previewClientName}` : ""}.</span>{" "}
+            This is what {previewClientName || "the brand's client"} sees. Anything you send or change here still saves as you.
+          </span>
+          <button type="button" onClick={() => setClientPreviewId("")}
+            className="rounded-md px-3 py-1 text-xs font-semibold" style={{ background: "#78f5cd", color: "#123b52" }}>
+            Back to admin view
+          </button>
+        </div>
+      )}
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <Link className="underline text-sm" href={`/brands/${brandId}`} style={{ color: "var(--muted-foreground)" }}>
+            ← Back to Brand
+          </Link>
+          <h1 className="text-3xl font-bold mt-2" style={{ color: "var(--foreground)" }}>{brandName} — Retailers</h1>
+          <div className="text-sm mt-1" style={{ color: "var(--muted-foreground)" }}>
+            Showing <span className="font-semibold">{filteredRetailers.length}</span> of{" "}
+            <span className="font-semibold">{retailers.length}</span> retailers
+          </div>
+          {status && <p className="mt-2 text-sm text-red-600">{status}</p>}
+          {role === "admin" && (
+            <label className="mt-3 inline-flex items-center gap-2 text-sm">
+              <span className="font-semibold" style={{ color: "#123b52" }}>View as</span>
+              <select
+                value={clientPreviewId}
+                onChange={(e) => setClientPreviewId(e.target.value)}
+                className="rounded-md px-2 py-1.5 text-sm min-w-[220px]"
+                style={clientPreview
+                  ? { background: "#123b52", color: "#78f5cd", border: "1px solid #123b52" }
+                  : { background: "var(--card)", color: "#123b52", border: "1px solid #123b52" }}
+              >
+                <option value="">Admin (me)</option>
+                {brandClients.length > 0 ? (
+                  <optgroup label="Clients">
+                    {brandClients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                  </optgroup>
+                ) : (
+                  <option value="__client__">Client (no client accounts yet)</option>
+                )}
+              </select>
+            </label>
+          )}
+        </div>
+
+        <div className="flex gap-2 text-sm flex-wrap">
+          <Link href={`/brands/${brandId}`} className="px-3 py-1.5 rounded border hover:bg-gray-50">
+            Overview
+          </Link>
+          <span className="px-3 py-1.5 rounded border text-white" style={{ background: "var(--foreground)" }}>
+            Retailers
+          </span>
+          <Link href={`/brands/${brandId}/products`} className="px-3 py-1.5 rounded border hover:bg-gray-50">
+            Products
+          </Link>
+          <Link href={`/brands/${brandId}/category-review`} className="px-3 py-1.5 rounded border hover:bg-gray-50">
+            Category Review
+          </Link>
+          <Link href={`/promotions?brand=${brandId}`} className="px-3 py-1.5 rounded border hover:bg-gray-50">
+            Promotions
+          </Link>
+        </div>
+      </div>
+
+      {isRepOrAdmin && (
+        <div className="rounded-2xl p-4 lg:p-5 grid grid-cols-1 md:grid-cols-[220px_minmax(0,1fr)] gap-5 items-start"
+          style={{ border: "1px solid var(--border)", background: "var(--muted)" }}>
+          {/* Left: signed-in person + their retailers */}
+          <div className="space-y-4 min-w-0 rounded-xl p-4" style={{ background: "#123b52", color: "#fff", borderLeft: "4px solid #78f5cd" }}>
+            <div className="flex items-center gap-3">
+              <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full" style={{ background: "#78f5cd", color: "#123b52" }}>
+                <svg width="30" height="30" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <circle cx="12" cy="8" r="4" />
+                  <path d="M4 20c0-4 3.6-6.5 8-6.5s8 2.5 8 6.5z" />
+                </svg>
+              </div>
+              <div className="min-w-0">
+                <div className="text-xl font-bold leading-tight truncate" style={{ color: "#fff" }}>{userFullName || "Me"}</div>
+                <div className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: "#78f5cd" }}>
+                  {myRetailers.length} retailer{myRetailers.length === 1 ? "" : "s"} assigned to you
+                </div>
+              </div>
+            </div>
+            <div className="space-y-1">
+              <div className="text-xs font-semibold" style={{ color: "#78f5cd" }}>Choose retailer</div>
+              <div className="relative">
+                <Combobox
+                  options={myRetailers.map((r) => ({ value: r.id, label: r.banner?.trim() ? `${r.banner} (${r.name})` : r.name }))}
+                  value={myRetailer?.id ?? ""}
+                  onSelect={setMyRetailerId}
+                  placeholder={myRetailers.length ? "Choose a retailer to view" : "No retailers assigned to you"}
+                  emptyText="No matching retailer."
+                  inputClassName="pr-8 cursor-pointer"
+                />
+                <svg className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" width="16" height="16" viewBox="0 0 24 24"
+                  fill="none" stroke="#123b52" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="m6 9 6 6 6-6" />
+                </svg>
+              </div>
+            </div>
+          </div>
+          {/* Right: the chosen retailer's card */}
+          <div className="min-w-0">
+            {myRetailer ? renderRetailerCard(myRetailer, true) : (
+              <div className="rounded-2xl px-4 py-10 text-sm text-center h-full flex items-center justify-center"
+                style={{ border: "1px dashed var(--border)", color: "var(--muted-foreground)", background: "var(--card)" }}>
+                {myRetailers.length
+                  ? "Choose a retailer to view it here."
+                  : <>You don&apos;t have any retailers assigned to you for {brandName}. All retailers are listed below.</>}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      <div
+        style={{
+          position: "sticky",
+          top: 0,
+          zIndex: 20,
+          // Reps/admins: dark teal so the filters stand out under the My Retailers card.
+          background: isRepOrAdmin ? "#123b52" : "var(--background)",
+          marginLeft: "-24px",
+          marginRight: "-24px",
+          padding: "12px 24px",
+          borderBottom: isRepOrAdmin ? "3px solid #78f5cd" : "1px solid var(--border)",
+        }}
+      >
+        {isRepOrAdmin && (
+          <div className="mb-2 text-xs font-semibold uppercase tracking-wider" style={{ color: "#78f5cd" }}>
+            All retailers · filter
+          </div>
+        )}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div className="relative">
+            <input
+              className="rounded-lg px-3 py-2 pr-8 w-full text-sm focus:outline-none focus:ring-2"
+              style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--foreground)" }}
+              placeholder="Search retailers…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery("")}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground text-base leading-none"
+                aria-label="Clear search"
+              >
+                ×
+              </button>
+            )}
+          </div>
+
+          <select
+            className="rounded-lg px-3 py-2 w-full text-sm"
+            style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--foreground)" }}
+            value={selectedFilter}
+            onChange={(e) => setSelectedFilter(e.target.value)}
+          >
+            {STATUS_FILTERS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+
+          <select
+            className="rounded-lg px-3 py-2 w-full text-sm"
+            style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--foreground)" }}
+            value={selectedRep}
+            onChange={(e) => setSelectedRep(e.target.value)}
+          >
+            <option value="all">All Reps</option>
+            {repOptions.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.name}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      {listRetailers.length === 0 ? (
+        <p className="text-sm" style={{ color: "var(--muted-foreground)" }}>No retailers match your search or filter.</p>
+      ) : (
+        <div className="space-y-4">
+          {listRetailers.map((r) => renderRetailerCard(r))}
         </div>
       )}
 
