@@ -8,7 +8,7 @@ import { supabase } from "@/lib/supabaseClient";
 import RetailerHeaders from "@/components/products/RetailerHeader";
 import MultiSelect from "@/components/ui/multi-select";
 import { Combobox } from "@/components/ui/combobox";
-import { DcExportButton, dcLabel, dcSheet, exportDcAssortment, exportFileName } from "@/components/products/DcExport";
+import { dcLabel, dcSheet, exportFileName } from "@/components/products/DcExport";
 import { fetchInactiveBrandIds, isInactiveBrand } from "@/lib/activeBrands";
 
 type Role = "admin" | "rep" | "client" | null;
@@ -83,15 +83,15 @@ const FROZEN_UPC_LEFT = FROZEN_BRAND_W + FROZEN_DESC_W;
 const mkHead = (left: number, w: number, borderRight = false) => ({
   position: "sticky" as const, left, top: 0, zIndex: 4,
   minWidth: w, maxWidth: w,
-  background: "#1e3a4a",
+  background: "#123b52",
   ...(borderRight ? { borderRight: "2px solid rgba(255,255,255,0.2)" } : {}),
 });
 // Frozen header cell on the light second header row of the Products table.
 const frozenTh = (left: number, w: number, borderRight = false): CSSProperties => ({
   position: "sticky", left, zIndex: 3,
   minWidth: w, maxWidth: w,
-  background: "var(--secondary)",
-  ...(borderRight ? { borderRight: "2px solid var(--border)" } : {}),
+  background: "#CCFBF1",
+  ...(borderRight ? { borderRight: "2px solid #123b52" } : {}),
 });
 const mkBody = (left: number, w: number, bg: string, borderRight = false) => ({
   position: "sticky" as const, left, zIndex: 2,
@@ -643,7 +643,7 @@ function ProductsLibraryContent() {
 
   const thStyle = "px-3 py-2 font-medium text-muted-foreground whitespace-nowrap text-left text-xs";
   const tdStyle = "px-3 py-2 text-xs whitespace-nowrap";
-  const groupTh = "px-3 py-1 text-xs font-semibold text-white/80 text-center";
+  const groupTh = "px-3 py-2 text-sm font-bold tracking-wide text-white text-center";
 
   function tabCls(tab: string) {
     return `px-4 py-2 text-sm font-medium border-b-2 transition-colors whitespace-nowrap ${
@@ -972,154 +972,62 @@ function ProductsLibraryContent() {
     return copyMode ? () => toggleCell(rowIdx, col) : undefined;
   }
 
+  const TIP = "pointer-events-none absolute left-1/2 top-full z-40 mt-1.5 -translate-x-1/2 whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-medium opacity-0 shadow-md transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100";
+  // Tab-row icon button (same as the brand Products tab); its name shows under it on hover.
+  const iconBtn = (title: string, on: boolean, onClick: () => void, path: React.ReactNode, badge?: number, disabled?: boolean) => (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      aria-label={title}
+      aria-pressed={on}
+      className="group relative self-center ml-1 flex h-8 w-8 items-center justify-center rounded-md transition hover:opacity-90 disabled:opacity-50"
+      style={on ? { background: "#0d9488", color: "#fff" } : { background: "#123b52", color: "#fff" }}
+    >
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{path}</svg>
+      {badge ? <span className="absolute -top-1.5 -right-1.5 rounded-full px-1 text-[9px] font-bold" style={{ background: "#78f5cd", color: "#123b52" }}>{badge}</span> : null}
+      <span role="tooltip" className={TIP} style={{ background: "#123b52", color: "#fff" }}>{title}</span>
+    </button>
+  );
+  // Brand filter: sits after the icons, before the search.
+  const brandFilterEl = (
+    <div className="self-center ml-2 w-52">
+      <MultiSelect
+        options={brands.map((b) => ({ value: b.id, label: b.name }))}
+        selected={brandFilters}
+        onChange={setBrandFilters}
+        placeholder="All Brands"
+        searchPlaceholder="Search brands…"
+        noun="brands"
+        allLabel="All Brands"
+      />
+    </div>
+  );
+  const searchBox = (value: string, onChange: (v: string) => void, placeholder: string, label: string) => (
+    <div className="relative self-center ml-2">
+      <svg className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#64748b" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+      <input
+        type="search"
+        placeholder={placeholder}
+        aria-label={label}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="h-8 w-64 rounded-md pl-8 pr-2 text-xs focus:outline-none focus:ring-2"
+        style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--foreground)" }}
+      />
+    </div>
+  );
+
   return (
     <div className="space-y-6 p-6">
       <div>
         <div className="flex items-center gap-3">
           <h1 className="text-3xl font-bold text-foreground">Products Library</h1>
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => { setLibExportOpen((o) => !o); setLibExportError(""); }}
-              disabled={loading || products.length === 0}
-              className="px-3 py-1.5 rounded-lg text-sm font-medium transition-opacity whitespace-nowrap hover:opacity-90 disabled:opacity-50"
-              style={{ background: "var(--sidebar)", color: "var(--sidebar-foreground)", border: "1px solid var(--sidebar)" }}
-            >
-              Export
-            </button>
-            {libExportOpen && (
-              <div className="absolute left-0 mt-1 z-30 w-64 rounded-lg border bg-background shadow-lg p-3 text-sm space-y-2">
-                <div className="text-xs text-muted-foreground">
-                  Exporting{" "}
-                  <span className="font-medium text-foreground">
-                    {brandFilters.length === 0
-                      ? "all brands"
-                      : brandFilters.length === 1
-                        ? (brandsById[brandFilters[0]]?.name ?? "1 brand")
-                        : `${brandFilters.length} brands`}
-                  </span>{" "}
-                  (from the brand filter; active brands only). Choose what to include:
-                </div>
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={libExportSel.products && libExportSel.apl && libExportSel.dcKehe && libExportSel.dcUnfi}
-                    onChange={(e) => setLibExportSel({ products: e.target.checked, apl: e.target.checked, dcKehe: e.target.checked, dcUnfi: e.target.checked })}
-                  />
-                  <span className="font-medium">All</span>
-                </label>
-                {([["products", "Products"], ["apl", "APL"], ["dcKehe", "DC Assortment — KeHE"], ["dcUnfi", "DC Assortment — UNFI"]] as const).map(([key, label]) => (
-                  <label key={key} className="flex items-center gap-2 cursor-pointer pl-4">
-                    <input
-                      type="checkbox"
-                      checked={libExportSel[key]}
-                      onChange={(e) => setLibExportSel((sel) => ({ ...sel, [key]: e.target.checked }))}
-                    />
-                    {label}
-                  </label>
-                ))}
-                {libExportError && <p className="text-xs text-red-600">{libExportError}</p>}
-                <div className="flex gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={exportLibrary}
-                    disabled={exporting || !(libExportSel.products || libExportSel.apl || libExportSel.dcKehe || libExportSel.dcUnfi)}
-                    className="px-3 py-1.5 rounded-lg text-sm font-medium disabled:opacity-50"
-                    style={{ background: "var(--foreground)", color: "var(--background)" }}
-                  >
-                    {exporting ? "Exporting…" : "Download"}
-                  </button>
-                  <button type="button" onClick={() => setLibExportOpen(false)} className="px-3 py-1.5 rounded-lg text-sm text-muted-foreground hover:text-foreground">
-                    Cancel
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
         </div>
         <p className="mt-1 text-sm text-muted-foreground">
           {products.length.toLocaleString()} Active SKU{products.length !== 1 ? "s" : ""}
         </p>
         {error && <p className="mt-2 text-sm text-red-600">{error}</p>}
-      </div>
-
-      {/* Brand filter + search (always visible) */}
-      <div className="flex flex-wrap gap-3">
-        <div className="w-64">
-          <MultiSelect
-            options={brands.map((b) => ({ value: b.id, label: b.name }))}
-            selected={brandFilters}
-            onChange={setBrandFilters}
-            placeholder="All Brands"
-            searchPlaceholder="Search brands…"
-            noun="brands"
-            allLabel="All Brands"
-          />
-        </div>
-        {activeTab === "products" && (
-          <input
-            type="text" placeholder="Search description or UPC…" value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            className="rounded-lg px-3 py-2 text-sm flex-1 min-w-[200px] focus:outline-none focus:ring-2"
-            style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-          />
-        )}
-        {activeTab === "products" && (
-          <span className="self-center text-sm text-muted-foreground">
-            {filtered.length.toLocaleString()} Active SKU{filtered.length !== 1 ? "s" : ""}
-          </span>
-        )}
-        {activeTab === "products" && (
-          <button
-            onClick={() => { if (editMode) { requestExitEditMode(); return; } setCopyMode((v) => { if (v) setSelectedCells(new Set()); return !v; }); }}
-            className="px-3 py-2 rounded-lg text-sm font-medium border transition-colors whitespace-nowrap"
-            style={copyMode
-              ? { background: "#0d9488", color: "#fff", borderColor: "#0d9488" }
-              : { border: "1px solid var(--border)", background: "var(--card)", color: "var(--muted-foreground)" }}
-          >
-            {copyMode ? "Exit Copy Mode" : "Copy Mode"}
-          </button>
-        )}
-        {activeTab === "products" && isRepOrAdminLocal && (
-          <button
-            onClick={() => {
-              if (editMode) { requestExitEditMode(); return; }
-              setCopyMode(false); setSelectedCells(new Set());
-              setEditMode(true);
-            }}
-            className="px-3 py-2 rounded-lg text-sm font-medium border transition-colors whitespace-nowrap"
-            style={editMode
-              ? { background: "var(--sidebar)", color: "var(--sidebar-foreground)", borderColor: "var(--sidebar)" }
-              : { border: "1px solid var(--border)", background: "var(--card)", color: "var(--muted-foreground)" }}
-          >
-            {editMode ? `Exit Edit Mode${pendingCount ? ` (${pendingCount})` : ""}` : "Edit Mode"}
-          </button>
-        )}
-        {activeTab === "products" && copyMode && selectedCells.size > 0 && (
-          <>
-            <button
-              onClick={copyForExcel}
-              className="px-3 py-2 rounded-lg text-sm font-medium border transition-colors whitespace-nowrap"
-              style={{ background: copyConfirm ? "#0d9488" : "var(--card)", color: copyConfirm ? "#fff" : "var(--foreground)", borderColor: copyConfirm ? "#0d9488" : "var(--border)" }}
-            >
-              {copyConfirm ? "Copied!" : "Copy for Excel"}
-            </button>
-            <button
-              onClick={openTableModal}
-              className="px-3 py-2 rounded-lg text-sm font-medium border transition-colors whitespace-nowrap"
-              style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-            >
-              Open as Table
-            </button>
-            <button
-              onClick={() => setSelectedCells(new Set())}
-              className="px-3 py-2 rounded-lg text-sm font-medium border transition-colors whitespace-nowrap"
-              style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--muted-foreground)" }}
-            >
-              Clear
-            </button>
-          </>
-        )}
       </div>
 
       {activeTab === "products" && editMode && (
@@ -1180,11 +1088,143 @@ function ProductsLibraryContent() {
         </div>
       )}
 
-      {/* Tab bar */}
-      <div className="flex border-b border-border -mb-2">
-        <button onClick={() => selectTab("products")} className={tabCls("products")}>Products</button>
-        <button onClick={() => selectTab("apl")} className={tabCls("apl")}>APL</button>
-        <button onClick={() => selectTab("dc")} className={tabCls("dc")}>DC Assortment</button>
+      {/* Sub-tabs, then that tab's controls as icons (names show on hover) and its search */}
+      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-border">
+        <div className="flex flex-wrap items-center">
+          <button onClick={() => selectTab("products")} className={tabCls("products")}>Products</button>
+          <button onClick={() => selectTab("apl")} className={tabCls("apl")}>APL</button>
+          <button onClick={() => selectTab("dc")} className={tabCls("dc")}>DC Assortment</button>
+          <div className="relative self-center ml-1">
+            <button
+              type="button"
+              onClick={() => { setLibExportOpen((o) => !o); setLibExportError(""); }}
+              disabled={loading || products.length === 0}
+              aria-label="Export"
+              className="group relative flex h-8 w-8 items-center justify-center rounded-md transition hover:opacity-90 disabled:opacity-40"
+              style={{ background: "#123b52", color: "#fff" }}
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 3v12" /><path d="m7 10 5 5 5-5" /><path d="M5 21h14" /></svg>
+              {!libExportOpen && <span role="tooltip" className={TIP} style={{ background: "#123b52", color: "#fff" }}>Export</span>}
+            </button>
+            {libExportOpen && (
+              <div className="absolute left-0 top-full mt-1 z-30 w-64 rounded-lg border bg-background shadow-lg p-3 text-sm space-y-2">
+                <div className="text-xs text-muted-foreground">
+                  Exporting{" "}
+                  <span className="font-medium text-foreground">
+                    {brandFilters.length === 0
+                      ? "all brands"
+                      : brandFilters.length === 1
+                        ? (brandsById[brandFilters[0]]?.name ?? "1 brand")
+                        : `${brandFilters.length} brands`}
+                  </span>{" "}
+                  (from the brand filter; active brands only). Choose what to include:
+                </div>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={libExportSel.products && libExportSel.apl && libExportSel.dcKehe && libExportSel.dcUnfi}
+                    onChange={(e) => setLibExportSel({ products: e.target.checked, apl: e.target.checked, dcKehe: e.target.checked, dcUnfi: e.target.checked })}
+                  />
+                  <span className="font-medium">All</span>
+                </label>
+                {([["products", "Products"], ["apl", "APL"], ["dcKehe", "DC Assortment — KeHE"], ["dcUnfi", "DC Assortment — UNFI"]] as const).map(([key, label]) => (
+                  <label key={key} className="flex items-center gap-2 cursor-pointer pl-4">
+                    <input
+                      type="checkbox"
+                      checked={libExportSel[key]}
+                      onChange={(e) => setLibExportSel((sel) => ({ ...sel, [key]: e.target.checked }))}
+                    />
+                    {label}
+                  </label>
+                ))}
+                {libExportError && <p className="text-xs text-red-600">{libExportError}</p>}
+                <div className="flex gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={exportLibrary}
+                    disabled={exporting || !(libExportSel.products || libExportSel.apl || libExportSel.dcKehe || libExportSel.dcUnfi)}
+                    className="px-3 py-1.5 rounded-lg text-sm font-medium disabled:opacity-50"
+                    style={{ background: "var(--foreground)", color: "var(--background)" }}
+                  >
+                    {exporting ? "Exporting…" : "Download"}
+                  </button>
+                  <button type="button" onClick={() => setLibExportOpen(false)} className="px-3 py-1.5 rounded-lg text-sm text-muted-foreground hover:text-foreground">
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+          {activeTab === "products" && (
+            <>
+              {iconBtn(copyMode ? "Exit Copy Mode" : "Copy Mode", copyMode,
+                () => { if (editMode) { requestExitEditMode(); return; } setCopyMode((v) => { if (v) setSelectedCells(new Set()); return !v; }); },
+                <><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15V5a2 2 0 0 1 2-2h10" /></>)}
+              {isRepOrAdminLocal && iconBtn(editMode ? `Exit Edit Mode${pendingCount ? ` (${pendingCount} unsaved)` : ""}` : "Edit Mode", editMode,
+                () => { if (editMode) { requestExitEditMode(); return; } setCopyMode(false); setSelectedCells(new Set()); setEditMode(true); },
+                <><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></>, editMode ? pendingCount : undefined)}
+              {brandFilterEl}
+              {searchBox(query, setQuery, "Search description or UPC…", "Search products")}
+            </>
+          )}
+          {activeTab === "apl" && (
+            <>
+              {isRepOrAdmin && iconBtn("Bulk Add Authorization", aplAddOpen,
+                () => { setAplAddOpen((v) => !v); setAplAddError(""); setAplAddResult(""); if (!aplAddOpen && !aplAddBrandId && brandFilters.length === 1) setAplAddBrandId(brandFilters[0]); },
+                <path d="M12 5v14M5 12h14" />, undefined, aplLoading || !aplLoaded)}
+              {brandFilterEl}
+              {searchBox(aplSearch, setAplSearch, "Search description or UPC…", "Search APL SKUs")}
+              <label className="self-center ml-3 flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer whitespace-nowrap">
+                <input type="checkbox" checked={!aplShowAll} onChange={(e) => setAplShowAll(!e.target.checked)} />
+                Authorized retailers only
+              </label>
+            </>
+          )}
+          {activeTab === "dc" && (
+            <>
+              {isRepOrAdmin && iconBtn("Bulk Add DC Listing", dcAddOpen,
+                () => { setDcAddOpen((v) => !v); setDcAddError(""); setDcAddResult(""); if (!dcAddOpen && !dcAddBrandId && brandFilters.length === 1) setDcAddBrandId(brandFilters[0]); },
+                <path d="M12 5v14M5 12h14" />, undefined, dcLoading || !dcLoaded)}
+              {isRepOrAdmin && iconBtn(dcEditMode ? "Exit Edit Mode" : "Edit Mode (click a cell to toggle listed)", dcEditMode, () => setDcEditMode((v) => !v),
+                <><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></>, undefined, dcLoading || !dcLoaded)}
+              {brandFilterEl}
+              {dcLoaded && (
+                <div role="radiogroup" aria-label="Distributor" className="self-center ml-2 inline-flex items-center gap-0.5 rounded-md p-0.5" style={{ background: "#e2e8f0", border: "1px solid #c9d4dc" }}>
+                  {(["KeHE", "UNFI"] as const).map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      role="radio"
+                      aria-checked={dcDist === d}
+                      onClick={() => { setDcDist(d); setDcAddTargets([]); setDcAddDistributor(d); }}
+                      className="rounded px-2.5 py-1 text-xs font-semibold transition"
+                      style={dcDist === d ? { background: "#123b52", color: "#78f5cd" } : { background: "transparent", color: "#334155" }}
+                    >
+                      {d} ({d === "KeHE" ? keheCodes.length : unfiCodes.length})
+                    </button>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+        {activeTab === "products" && copyMode && selectedCells.size > 0 && (
+          <div className="flex flex-wrap items-center justify-end gap-2 pb-2">
+            <button
+              onClick={copyForExcel}
+              className="px-3 py-1.5 rounded-lg text-sm font-medium border transition-colors whitespace-nowrap"
+              style={{ background: copyConfirm ? "#0d9488" : "var(--card)", color: copyConfirm ? "#fff" : "var(--foreground)", borderColor: copyConfirm ? "#0d9488" : "var(--border)" }}
+            >
+              {copyConfirm ? "Copied!" : "Copy for Excel"}
+            </button>
+            <button onClick={openTableModal} className="px-3 py-1.5 rounded-lg text-sm font-medium border transition-colors whitespace-nowrap" style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--foreground)" }}>
+              Open as Table
+            </button>
+            <button onClick={() => setSelectedCells(new Set())} className="px-3 py-1.5 rounded-lg text-sm font-medium border transition-colors whitespace-nowrap" style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--muted-foreground)" }}>
+              Clear
+            </button>
+          </div>
+        )}
       </div>
 
       {/* ─────────────── PRODUCTS TAB ─────────────── */}
@@ -1197,10 +1237,10 @@ function ProductsLibraryContent() {
             {copyMode && (
               <style>{`.copy-mode-table td[data-sel] { pointer-events: auto !important; cursor: pointer !important; } .copy-mode-table td[data-sel] span.cell-hit { display: block; width: 100%; pointer-events: auto; } .copy-mode-table td[data-sel]:not([data-selected="true"]) span.cell-hit:hover { background: rgba(20,184,166,0.06); }`}</style>
             )}
-            <div className="overflow-x-auto rounded-xl border border-border">
+            <div className="overflow-auto rounded-xl" style={{ border: "2px solid #123b52", maxHeight: "72vh" }}>
               <table className={copyMode ? "text-sm copy-mode-table" : "text-sm"} style={{ minWidth: "max-content", width: "100%", userSelect: copyMode ? "none" : undefined }}>
-                <thead>
-                  <tr style={{ background: "#1e3a4a" }}>
+                <thead className="sticky top-0 z-10">
+                  <tr style={{ background: "#123b52" }}>
                     {/* Brand / Description / UPC are frozen (sticky) when scrolling sideways */}
                     <th className={groupTh} colSpan={1} style={{ ...mkHead(0, FROZEN_BRAND_W), top: undefined, zIndex: 3, borderRight: "1px solid rgba(255,255,255,0.15)" }}>Brand</th>
                     <th className={groupTh} colSpan={2} style={{ ...mkHead(FROZEN_DESC_LEFT, FROZEN_DESC_W + FROZEN_UPC_W, true), top: undefined, zIndex: 3 }}>Identity</th>
@@ -1211,7 +1251,7 @@ function ProductsLibraryContent() {
                     <th className={groupTh} colSpan={5} style={{ borderRight: "1px solid rgba(255,255,255,0.15)" }}>Certifications</th>
                     <th className={groupTh} colSpan={1}>Auth.</th>
                   </tr>
-                  <tr className="border-b border-border bg-secondary text-left">
+                  <tr className="text-left [&>th]:!text-[#123b52] [&>th]:!font-semibold" style={{ background: "#CCFBF1", borderBottom: "2px solid #123b52" }}>
                     <th className={thStyle} style={{ ...frozenTh(0, FROZEN_BRAND_W), borderRight: "1px solid var(--border)" }}>Brand</th>
                     <th className={thStyle} style={frozenTh(FROZEN_DESC_LEFT, FROZEN_DESC_W)}>Description</th>
                     <th className={thStyle} style={frozenTh(FROZEN_UPC_LEFT, FROZEN_UPC_W, true)}>UPC</th>
@@ -1315,34 +1355,6 @@ function ProductsLibraryContent() {
       {/* ─────────────── APL TAB ─────────────── */}
       {activeTab === "apl" && (
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center gap-3">
-            <input
-              type="text" placeholder="Search SKUs…" value={aplSearch}
-              onChange={(e) => setAplSearch(e.target.value)}
-              className="rounded-lg px-3 py-2 text-sm w-64 focus:outline-none focus:ring-2"
-              style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-            />
-            <label className="flex items-center gap-2 text-sm text-muted-foreground cursor-pointer">
-              <input type="checkbox" checked={!aplShowAll} onChange={(e) => setAplShowAll(!e.target.checked)} />
-              Authorized retailers only
-            </label>
-            {!aplLoading && aplLoaded && (
-              <span className="text-sm text-muted-foreground">
-                {aplProducts.length} SKU{aplProducts.length !== 1 ? "s" : ""} · {aplVisibleRetailers.length} retailer{aplVisibleRetailers.length !== 1 ? "s" : ""}
-              </span>
-            )}
-            {isRepOrAdmin && !aplLoading && aplLoaded && (
-              <button
-                onClick={() => { setAplAddOpen((v) => !v); setAplAddError(""); setAplAddResult(""); if (!aplAddOpen && !aplAddBrandId && brandFilters.length === 1) setAplAddBrandId(brandFilters[0]); }}
-                className="ml-auto flex items-center gap-2 pl-1 pr-3 py-1 rounded-lg text-xs font-medium border border-border text-foreground hover:bg-secondary transition-colors"
-              >
-                <span className="flex h-6 w-6 items-center justify-center rounded" style={{ background: "#123b52", color: "#78f5cd" }} aria-hidden="true">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round"><path d="M12 5v14M5 12h14" /></svg>
-                </span>
-                Bulk Add Authorization
-              </button>
-            )}
-          </div>
 
           {aplAddResult && !aplAddOpen && <p className="text-xs" style={{ color: "#0F6E56" }}>{aplAddResult}</p>}
 
@@ -1422,7 +1434,7 @@ function ProductsLibraryContent() {
             <div style={{ overflowX: "auto", overflowY: "auto", maxHeight: "72vh", borderRadius: "0.75rem", border: "1px solid var(--border)" }}>
               <table style={{ borderCollapse: "separate", borderSpacing: 0, fontSize: "0.75rem" }}>
                 <thead>
-                  <tr style={{ background: "#1e3a4a" }}>
+                  <tr style={{ background: "#123b52" }}>
                     <th style={{ ...mkHead(0, FROZEN_BRAND_W), padding: "8px 12px", fontWeight: 500, color: "rgba(255,255,255,0.8)", textAlign: "left" }}>Brand</th>
                     <th style={{ ...mkHead(FROZEN_DESC_LEFT, FROZEN_DESC_W), padding: "8px 12px", fontWeight: 500, color: "rgba(255,255,255,0.8)", textAlign: "left" }}>Description</th>
                     <th style={{ ...mkHead(FROZEN_UPC_LEFT, FROZEN_UPC_W, true), padding: "8px 12px", fontWeight: 500, color: "rgba(255,255,255,0.8)", textAlign: "left" }}>UPC</th>
@@ -1483,32 +1495,6 @@ function ProductsLibraryContent() {
       {/* ─────────────── DC ASSORTMENT TAB ─────────────── */}
       {activeTab === "dc" && (
         <div className="space-y-4">
-          {/* Edit Mode toggle */}
-          {isRepOrAdmin && !dcLoading && dcLoaded && (
-            <div className="flex items-center justify-end gap-3">
-              {dcEditMode && (
-                <span className="text-xs text-muted-foreground">Click any cell to toggle listed status</span>
-              )}
-              <button
-                onClick={() => { setDcAddOpen((v) => !v); setDcAddError(""); setDcAddResult(""); if (!dcAddOpen && !dcAddBrandId && brandFilters.length === 1) setDcAddBrandId(brandFilters[0]); }}
-                className="flex items-center gap-2 pl-1 pr-3 py-1 rounded-lg text-xs font-medium border border-border text-foreground hover:bg-secondary transition-colors"
-              >
-                <span className="flex h-6 w-6 items-center justify-center rounded" style={{ background: "#123b52", color: "#78f5cd" }} aria-hidden="true">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round"><path d="M12 5v14M5 12h14" /></svg>
-                </span>
-                Bulk Add DC Listing
-              </button>
-              <button
-                onClick={() => setDcEditMode((v) => !v)}
-                className="px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors"
-                style={dcEditMode
-                  ? { background: "#1e3a4a", color: "#fff", borderColor: "#1e3a4a" }
-                  : { background: "transparent", borderColor: "var(--border)", color: "var(--muted-foreground)" }}
-              >
-                {dcEditMode ? "✓ Edit Mode ON" : "Edit Mode"}
-              </button>
-            </div>
-          )}
 
           {dcAddResult && !dcAddOpen && <p className="text-xs" style={{ color: "#0F6E56" }}>{dcAddResult}</p>}
 
@@ -1625,41 +1611,10 @@ function ProductsLibraryContent() {
             }
             return (
               <>
-                {/* KeHE / UNFI tabs, right above the table */}
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <div className="flex gap-1">
-                      {(["KeHE", "UNFI"] as const).map((d) => (
-                        <button
-                          key={d}
-                          type="button"
-                          onClick={() => { setDcDist(d); setDcAddTargets([]); setDcAddDistributor(d); }}
-                          className="rounded-lg px-4 py-1.5 text-sm font-medium transition"
-                          style={dcDist === d ? { background: "#123b52", color: "#78f5cd" } : { background: "#e2e8f0", color: "#334155" }}
-                        >
-                          {d} DCs ({d === "KeHE" ? keheCodes.length : unfiCodes.length})
-                        </button>
-                      ))}
-                    </div>
-                    <DcExportButton onExport={(choice) => exportDcAssortment({
-                      choice,
-                      brandNames: brandFilters.map((id) => brandsById[id]?.name ?? "").filter(Boolean),
-                      products: dcProducts.map((p) => ({
-                        id: p.id, brand: brandsById[p.brand_id]?.name ?? "", description: p.description, upc: p.retail_upc,
-                        kehe_item: p.kehe_item, unfi_east_item: p.unfi_east_item, unfi_west_item: p.unfi_west_item,
-                      })),
-                      keheCodes, unfiCodes,
-                      isListed: (pid, dist, code) => dcLookup.get(`${pid}|${dist}|${code}`) ?? false,
-                    })} />
-                  </div>
-                  <div className="text-sm text-muted-foreground">
-                    {dcProducts.length} SKU{dcProducts.length !== 1 ? "s" : ""} · {allDcCodes.length} {dcDist} DC{allDcCodes.length !== 1 ? "s" : ""}
-                  </div>
-                </div>
                 <div style={{ overflowX: "auto", overflowY: "auto", maxHeight: "72vh", borderRadius: "0.75rem", border: "1px solid var(--border)" }}>
                   <table style={{ borderCollapse: "separate", borderSpacing: 0, fontSize: "0.75rem" }}>
                     <thead>
-                      <tr style={{ background: "#1e3a4a" }}>
+                      <tr style={{ background: "#123b52" }}>
                         <th style={{ ...mkHead(0, FROZEN_BRAND_W), padding: "8px 12px", fontWeight: 500, color: "rgba(255,255,255,0.8)", textAlign: "left" }}>Brand</th>
                         <th style={{ ...mkHead(FROZEN_DESC_LEFT, FROZEN_DESC_W), padding: "8px 12px", fontWeight: 500, color: "rgba(255,255,255,0.8)", textAlign: "left" }}>Description</th>
                         <th style={{ ...mkHead(FROZEN_UPC_LEFT, FROZEN_UPC_W, true), padding: "8px 12px", fontWeight: 500, color: "rgba(255,255,255,0.8)", textAlign: "left" }}>UPC</th>

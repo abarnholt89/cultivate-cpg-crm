@@ -17,6 +17,7 @@ export default function BrandCategoryTags({
   onChange,
   canEdit,
   className = "mt-2",
+  compact = false,
   onDark = false,
 }: {
   brandId: string;
@@ -25,6 +26,7 @@ export default function BrandCategoryTags({
   onChange: (next: string[]) => void;
   canEdit: boolean;
   className?: string;
+  compact?: boolean; // smaller tags and + / 🗑 buttons (brand header)
   /** Colours for a dark (teal) background, e.g. the side panel header: mint tags and buttons. */
   onDark?: boolean;
 }) {
@@ -44,23 +46,25 @@ export default function BrandCategoryTags({
 
   return (
 
-    <div className={`relative flex flex-wrap items-center gap-1.5 ${className}`}>
+    <div className={`relative flex flex-wrap items-center ${compact ? "gap-1" : "gap-1.5"} ${className}`}>
       {categories.map((cat) => (
         <span
           key={cat}
-          className="text-xs px-2 py-0.5 rounded-md font-medium"
+          className={compact ? "text-[11px] leading-[16px] py-px px-1.5 rounded font-medium max-w-full break-words" : "text-xs px-2 py-0.5 rounded-md font-medium max-w-full break-words"}
           style={onDark ? { background: "#78f5cd", color: "#123b52" } : { background: "var(--sidebar)", color: "var(--sidebar-foreground)" }}
         >
           {cat}
         </span>
       ))}
+      {/* + / 🗑 and their pop-ups, which open beside the buttons */}
+      <span className="relative inline-flex items-center gap-1">
       {canEdit && (
         <button
           type="button"
           onClick={() => { setCatRemoveOpen(false); setCatAddOpen((o) => !o); setCatAddSelected(new Set()); setCatAddError(""); }}
           title="Add category"
           aria-label="Add category"
-          className="text-xs w-6 h-[22px] rounded-md font-bold leading-none border hover:bg-secondary"
+          className={compact ? "text-[11px] w-[18px] h-[18px] rounded font-bold leading-none border hover:bg-secondary" : "text-xs w-6 h-[22px] rounded-md font-bold leading-none border hover:bg-secondary"}
           style={onDark ? { borderColor: "#78f5cd", color: "#78f5cd" } : { borderColor: "var(--sidebar)", color: "var(--sidebar)" }}
         >
           +
@@ -72,14 +76,14 @@ export default function BrandCategoryTags({
           onClick={() => { setCatAddOpen(false); setCatRemoveOpen((o) => !o); setCatRemoveSelected(new Set()); setCatRemoveError(""); }}
           title="Remove categories"
           aria-label="Remove categories"
-          className="text-xs w-6 h-[22px] rounded-md border hover:bg-red-50 flex items-center justify-center"
+          className={compact ? "text-[9px] w-[18px] h-[18px] rounded border hover:bg-red-50 flex items-center justify-center" : "text-xs w-6 h-[22px] rounded-md border hover:bg-red-50 flex items-center justify-center"}
           style={{ borderColor: onDark ? "#78f5cd" : "var(--sidebar)" }}
         >
           🗑
         </button>
       )}
       {catRemoveOpen && (
-        <div className="absolute left-0 top-full mt-2 z-30 w-80 rounded-lg border bg-background p-3 shadow-lg space-y-3">
+        <div className="absolute left-full bottom-0 ml-2 z-30 w-80 rounded-lg border bg-background p-3 shadow-lg space-y-3 text-foreground">
           <div className="flex items-baseline justify-between">
             <span className="text-sm font-medium">Remove categories</span>
             <span className="text-xs text-muted-foreground">{catRemoveSelected.size} selected</span>
@@ -128,7 +132,7 @@ export default function BrandCategoryTags({
       )}
       {catRemoveConfirm && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <div className="w-full max-w-sm rounded-xl border bg-background p-5 shadow-xl space-y-3">
+          <div className="w-full max-w-sm rounded-xl border bg-background p-5 shadow-xl space-y-3 text-foreground">
             <h2 className="text-base font-semibold text-foreground">
               Delete {catRemoveSelected.size} categor{catRemoveSelected.size === 1 ? "y" : "ies"}?
             </h2>
@@ -184,7 +188,7 @@ export default function BrandCategoryTags({
         </div>
       )}
       {catAddOpen && (
-        <div className="absolute left-0 top-full mt-2 z-30 w-80 rounded-lg border bg-background p-3 shadow-lg space-y-3">
+        <div className="absolute left-full bottom-0 ml-2 z-30 w-80 rounded-lg border bg-background p-3 shadow-lg space-y-3 text-foreground">
           <CategoryPicker selected={catAddSelected} onChange={setCatAddSelected} exclude={categories} />
           {catAddError && <p className="text-xs text-red-600">{catAddError}</p>}
           <div className="flex justify-end gap-2">
@@ -215,6 +219,7 @@ export default function BrandCategoryTags({
           </div>
         </div>
       )}
+      </span>
     </div>
   );
 }

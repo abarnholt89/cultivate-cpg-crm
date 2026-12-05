@@ -18,7 +18,7 @@ const LIGHT_TEAL = "#d6f9ee";
 const BORDER = "1px solid var(--border)";
 
 // Frozen columns: Brand, Distributor/Retailer, SKU, Unit UPC.
-const WIDTHS = [110, 160, 200, 130];
+const WIDTHS = [170, 160, 200, 130];
 const LEFTS = WIDTHS.map((_, i) => WIDTHS.slice(0, i).reduce((n, w) => n + w, 0));
 const LAST_FROZEN = WIDTHS.length - 1;
 
@@ -55,10 +55,10 @@ export default function PromoMatrixGrouped({
     return (
       <tr>
         {["Brand", label, "SKU", "Unit UPC"].map((h, i) => (
-          <th key={h} className={cell} style={{ ...style, ...frozen(i, LIGHT_TEAL), zIndex: 2 }}>{h}</th>
+          <th key={h} className={cell} style={{ ...style, ...frozen(i, LIGHT_TEAL), top: 0, zIndex: 3 }}>{h}</th>
         ))}
         {MONTHS.map((m) => (
-          <th key={m} className={`${cell} text-center`} style={{ ...style, minWidth: 150 }}>{m}</th>
+          <th key={m} className={`${cell} text-center`} style={{ ...style, minWidth: 150, position: "sticky", top: 0, zIndex: 2 }}>{m}</th>
         ))}
       </tr>
     );
@@ -106,7 +106,7 @@ export default function PromoMatrixGrouped({
   }
 
   return (
-    <div className="overflow-x-auto rounded-xl border border-border">
+    <div className="overflow-auto rounded-xl border border-border" style={{ maxHeight: "72vh" }}>
       <table className="text-xs" style={{ minWidth: "max-content", width: "100%", borderCollapse: "collapse" }}>
         <thead>
           <tr>

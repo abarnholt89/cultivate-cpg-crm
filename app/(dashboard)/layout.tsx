@@ -21,6 +21,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const [inboxCount, setInboxCount] = useState(0);
   // Products menu in the top navigation (Products / APL / DC Assortment)
   const [productsMenuOpen, setProductsMenuOpen] = useState(false);
+  // Phone: the links fold into a menu behind a ☰ button.
+  const [navOpen, setNavOpen] = useState(false);
   const productsMenuRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!productsMenuOpen) return;
@@ -215,7 +217,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   return (
     <div className="h-screen flex flex-col bg-background text-foreground">
       <div className="flex-shrink-0 border-b" style={{ background: "#123b52", borderColor: "rgba(255,255,255,0.08)" }}>
-        <div className="flex items-center gap-4 px-6 py-4">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2.5 md:flex-nowrap md:px-6 md:py-4">
           <Link href="/brands" title="Brands" aria-label="Go to Brands" className="shrink-0 rounded transition-opacity hover:opacity-80">
             <img
               src="/cultivate-square-logo.png"
@@ -226,11 +228,28 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             />
           </Link>
 
+          {/* Phone: menu button (links below fold away until it's tapped) */}
+          <button
+            type="button"
+            onClick={() => setNavOpen((o) => !o)}
+            aria-label={navOpen ? "Close menu" : "Open menu"}
+            aria-expanded={navOpen}
+            className="ml-auto flex h-9 w-9 items-center justify-center rounded-md text-white transition hover:bg-white/10 md:hidden"
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
+              {navOpen ? <path d="M6 6l12 12M18 6 6 18" /> : <path d="M4 7h16M4 12h16M4 17h16" />}
+            </svg>
+          </button>
+
+          <div
+            className={`${navOpen ? "flex" : "hidden"} basis-full flex-col gap-3 pb-2 pt-1 md:flex md:basis-auto md:flex-1 md:flex-row md:items-center md:gap-4 md:p-0`}
+            onClick={(e) => { if ((e.target as HTMLElement).closest("a")) setNavOpen(false); }}
+          >
           <Link href={brandsHref} className={linkClass("/brands")}>
             <span className="relative inline-block pb-1">
               Brands
               {pathname?.startsWith("/brands") && (
-                <span className="absolute -bottom-[17px] left-0 h-[3px] w-full rounded-full bg-primary" />
+                <span className="absolute -bottom-[17px] hidden md:block left-0 h-[3px] w-full rounded-full bg-primary" />
               )}
             </span>
           </Link>
@@ -239,7 +258,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             <span className="relative inline-block pb-1">
               Board
               {isActive("/board") && (
-                <span className="absolute -bottom-[17px] left-0 h-[3px] w-full rounded-full bg-primary" />
+                <span className="absolute -bottom-[17px] hidden md:block left-0 h-[3px] w-full rounded-full bg-primary" />
               )}
             </span>
           </Link>
@@ -254,7 +273,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                   </span>
                 )}
                 {isActive("/inbox") && (
-                  <span className="absolute -bottom-[17px] left-0 right-0 h-[3px] rounded-full bg-primary" />
+                  <span className="absolute -bottom-[17px] hidden md:block left-0 right-0 h-[3px] rounded-full bg-primary" />
                 )}
               </span>
             </Link>
@@ -264,7 +283,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             <span className="relative inline-block pb-1">
               Promotions
               {isActive(promotionsHref) && (
-                <span className="absolute -bottom-[17px] left-0 h-[3px] w-full rounded-full bg-primary" />
+                <span className="absolute -bottom-[17px] hidden md:block left-0 h-[3px] w-full rounded-full bg-primary" />
               )}
             </span>
           </Link>
@@ -285,7 +304,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                     <path d="M6 9l6 6 6-6" />
                   </svg>
                   {isActive("/products") && (
-                    <span className="absolute -bottom-[17px] left-0 h-[3px] w-full rounded-full bg-primary" />
+                    <span className="absolute -bottom-[17px] hidden md:block left-0 h-[3px] w-full rounded-full bg-primary" />
                   )}
                 </span>
               </button>
@@ -318,7 +337,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
               <span className="relative inline-block pb-1">
                 Contacts
                 {isActive("/admin/contacts") && (
-                  <span className="absolute -bottom-[17px] left-0 h-[3px] w-full rounded-full bg-primary" />
+                  <span className="absolute -bottom-[17px] hidden md:block left-0 h-[3px] w-full rounded-full bg-primary" />
                 )}
               </span>
             </Link>
@@ -329,7 +348,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
               <span className="relative inline-block pb-1">
                 Roster
                 {isActive("/admin/roster") && (
-                  <span className="absolute -bottom-[17px] left-0 h-[3px] w-full rounded-full bg-primary" />
+                  <span className="absolute -bottom-[17px] hidden md:block left-0 h-[3px] w-full rounded-full bg-primary" />
                 )}
               </span>
             </Link>
@@ -340,7 +359,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
               <span className="relative inline-block pb-1">
                 Reports
                 {isActive("/admin/reports") && (
-                  <span className="absolute -bottom-[17px] left-0 h-[3px] w-full rounded-full bg-primary" />
+                  <span className="absolute -bottom-[17px] hidden md:block left-0 h-[3px] w-full rounded-full bg-primary" />
                 )}
               </span>
             </Link>
@@ -351,7 +370,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
               <span className="relative inline-block pb-1">
                 Reviews Universe
                 {isActive("/category-review") && (
-                  <span className="absolute -bottom-[17px] left-0 h-[3px] w-full rounded-full bg-primary" />
+                  <span className="absolute -bottom-[17px] hidden md:block left-0 h-[3px] w-full rounded-full bg-primary" />
                 )}
               </span>
             </Link>
@@ -366,7 +385,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 <span className="relative inline-block pb-1">
                   Category Review
                   {isActive(catReviewHref) && (
-                    <span className="absolute -bottom-[17px] left-0 h-[3px] w-full rounded-full bg-primary" />
+                    <span className="absolute -bottom-[17px] hidden md:block left-0 h-[3px] w-full rounded-full bg-primary" />
                   )}
                 </span>
               </Link>
@@ -378,13 +397,13 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
               <span className="relative inline-block pb-1">
                 Sales Ops
                 {isActive("/admin/sales-ops") && (
-                  <span className="absolute -bottom-[17px] left-0 h-[3px] w-full rounded-full bg-primary" />
+                  <span className="absolute -bottom-[17px] hidden md:block left-0 h-[3px] w-full rounded-full bg-primary" />
                 )}
               </span>
             </Link>
           ) : null}
 
-          <div className="ml-auto flex items-center gap-4">
+          <div className="flex items-center gap-4 border-t border-white/10 pt-3 md:ml-auto md:border-0 md:pt-0">
             <Link
               href="/change-password"
               className="text-sm text-white/50 transition-colors hover:text-white"
@@ -401,6 +420,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             >
               Logout
             </button>
+          </div>
           </div>
         </div>
       </div>
