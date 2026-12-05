@@ -2,12 +2,14 @@
 
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useParams } from "next/navigation";
-import Link from "next/link";
 import { supabase } from "@/lib/supabaseClient";
 import AddProductsSheet from "@/components/products/AddProductsSheet";
 import RetailerHeaders from "@/components/products/RetailerHeader";
 import MultiSelect from "@/components/ui/multi-select";
-import { DcExportButton, dcLabel, exportDcAssortment } from "@/components/products/DcExport";
+import * as XLSX from "xlsx";
+import { dcLabel, dcSheet, exportFileName } from "@/components/products/DcExport";
+import { useBrandHeaderSlot } from "@/components/brands/BrandHeaderContext";
+import { useViewAsClient, effectiveRole } from "@/lib/viewAsClient";
 
 type Role = "admin" | "rep" | "client" | null;
 
@@ -91,7 +93,10 @@ export default function BrandProductsPage() {
   const brandId = (Array.isArray(params?.id) ? params?.id[0] : params?.id) as string;
 
   const [brand, setBrand] = useState<Brand | null>(null);
-  const [role, setRole] = useState<Role>(null);
+  const [realRole, setRole] = useState<Role>(null);
+  // Admins can flip the brand pages to the client view (toggle next to the brand name).
+  const [viewAsClient] = useViewAsClient();
+  const role: Role = effectiveRole(realRole, viewAsClient);
   const [products, setProducts] = useState<Product[]>([]);
   const [authorizedCounts, setAuthorizedCounts] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
@@ -131,10 +136,16 @@ export default function BrandProductsPage() {
   const [aplRetailers, setAplRetailers] = useState<Retailer[]>([]);
   const [aplAuthorized, setAplAuthorized] = useState<Set<string>>(new Set());
   const [aplSearch, setAplSearch] = useState("");
+  const [dcSearch, setDcSearch] = useState("");
   const [aplShowAll, setAplShowAll] = useState(true);
 
   // DC state
   const [dcLoaded, setDcLoaded] = useState(false);
+  // Export menu (icon next to the DC Assortment sub-tab)
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportSel, setExportSel] = useState({ products: true, apl: true, dcKehe: true, dcUnfi: true });
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState("");
   const [dcLoading, setDcLoading] = useState(false);
   const [dcListings, setDcListings] = useState<Map<string, boolean>>(new Map());
   const [unfiCodes, setUnfiCodes] = useState<DcCode[]>([]);
@@ -208,6 +219,7 @@ export default function BrandProductsPage() {
       const flat: Record<string, number> = {};
       Object.entries(counts).forEach(([upc, set]) => { flat[upc] = set.size; });
       setAuthorizedCounts(flat);
+
     }
 
     setLoading(false);
@@ -218,8 +230,9 @@ export default function BrandProductsPage() {
     else if (tabParam === "dc") { setActiveTab("dc"); loadDc((productsRes.data as unknown as Product[]) ?? []); }
   }
 
-  async function loadApl() {
-    if (aplLoaded || aplLoading) return;
+  async function loadApl(): Promise<{ retailers: Retailer[]; auth: Set<string> } | null> {
+    if (aplLoaded) return { retailers: aplRetailers, auth: aplAuthorized };
+    if (aplLoading) return null;
     setAplLoading(true);
     const brandName = brand?.name ?? "";
     const [retailersRes, byIdRes, byNameRes] = await Promise.all([
@@ -247,10 +260,12 @@ export default function BrandProductsPage() {
     setAplAuthorized(authSet);
     setAplLoaded(true);
     setAplLoading(false);
+    return { retailers: dedupedRetailers, auth: authSet };
   }
 
-  async function loadDc(prods: Product[]) {
-    if (dcLoaded || dcLoading) return;
+  async function loadDc(prods: Product[]): Promise<{ listings: Map<string, boolean>; kehe: DcCode[]; unfi: DcCode[] } | null> {
+    if (dcLoaded) return { listings: dcListings, kehe: keheCodes, unfi: unfiCodes };
+    if (dcLoading) return null;
     console.log("[loadDc/brand] starting — prods:", prods.length, "brandId:", brandId);
     setDcLoading(true);
 
@@ -285,7 +300,7 @@ export default function BrandProductsPage() {
         .order("distributor")
         .order("dc_code");
       console.log(`[loadDc/brand] range(${from},${from + PAGE - 1}): rows=${data?.length ?? "null"} error=${error?.message ?? "none"}`);
-      if (error) { console.error("[loadDc/brand] fetch error:", error); setError(`DC load error: ${error.message}`); setDcLoading(false); return; }
+      if (error) { console.error("[loadDc/brand] fetch error:", error); setError(`DC load error: ${error.message}`); setDcLoading(false); return null; }
       const rows = (data ?? []) as DcRow[];
       if (from === 0 && rows.length > 0) {
         console.log("[loadDc/brand] first row:", JSON.stringify(rows[0]));
@@ -305,11 +320,85 @@ export default function BrandProductsPage() {
       from += PAGE;
     }
     console.log("[loadDc/brand] done — dcListings entries:", map.size, "KeHE codes:", keheMap.size, "UNFI codes:", unfiMap.size);
+    const unfiList = [...unfiMap.entries()].map(([code, name]) => ({ code, name })).sort((a, b) => a.code.localeCompare(b.code));
+    const keheList = [...keheMap.entries()].map(([code, name]) => ({ code, name })).sort((a, b) => a.code.localeCompare(b.code));
     setDcListings(map);
-    setUnfiCodes([...unfiMap.entries()].map(([code, name]) => ({ code, name })).sort((a, b) => a.code.localeCompare(b.code)));
-    setKeheCodes([...keheMap.entries()].map(([code, name]) => ({ code, name })).sort((a, b) => a.code.localeCompare(b.code)));
+    setUnfiCodes(unfiList);
+    setKeheCodes(keheList);
     setDcLoaded(true);
     setDcLoading(false);
+    return { listings: map, kehe: keheList, unfi: unfiList };
+  }
+
+  // ── Export (icon next to DC Assortment): same choices as the Products Library export,
+  // for this brand's active SKUs. One workbook, one sheet per ticked section.
+  async function exportBrand() {
+    setExportError("");
+    setExporting(true);
+    try {
+      const rows = products
+        .filter((p) => p.status === "active")
+        .sort((a, b) => (a.description ?? "").localeCompare(b.description ?? ""));
+      const brandName = brand?.name ?? "";
+      const textUpc = (ws: XLSX.WorkSheet, n: number, col: number) => {
+        for (let r = 1; r <= n; r++) {
+          const cell = ws[XLSX.utils.encode_cell({ r, c: col })];
+          if (cell) { cell.t = "s"; cell.v = String(cell.v); cell.z = "@"; }
+        }
+      };
+      const wb = XLSX.utils.book_new();
+      if (exportSel.products) {
+        const yn = (v: boolean | null) => (v == null ? "" : v ? "Yes" : "No");
+        const ws = XLSX.utils.aoa_to_sheet([
+          ["Brand", "Description", "UPC", "Size", "UOM", "KeHE", "UNFI East", "UNFI West",
+           "Unit Cost", "KeHE Cost", "UNFI Cost", "Case Cost", "SRP",
+           "Unit Pack", "Inner Pack", "Master Case", "TI", "HI",
+           "Non-GMO", "Organic", "GF", "Kosher", "Vegan", "Authorized Retailers"],
+          ...rows.map((p) => [
+            brandName, p.description ?? "", p.retail_upc ?? "", p.size ?? "", p.uom ?? "",
+            p.kehe_item ?? "", p.unfi_east_item ?? "", p.unfi_west_item ?? "",
+            p.cost ?? "", p.kehe_cost ?? "", p.unfi_cost ?? "", p.case_cost ?? "", p.srp ?? "",
+            p.unit_pack ?? "", p.inner_pack ?? "", p.master_case_pack ?? "", p.ti ?? "", p.hi ?? "",
+            yn(p.cert_non_gmo), yn(p.cert_organic), yn(p.cert_gluten_free), yn(p.cert_kosher), yn(p.cert_vegan),
+            p.retail_upc ? (authorizedCounts[p.retail_upc] ?? 0) : 0,
+          ]),
+        ]);
+        textUpc(ws, rows.length, 2);
+        ws["!cols"] = [{ wch: 28 }, { wch: 40 }, { wch: 15 }];
+        XLSX.utils.book_append_sheet(wb, ws, "Products");
+      }
+      if (exportSel.apl) {
+        const apl = await loadApl();
+        if (!apl) { setExportError("APL is still loading — try again in a moment."); return; }
+        const ws = XLSX.utils.aoa_to_sheet([
+          ["Brand", "Description", "UPC", ...apl.retailers.map((r) => r.banner ?? r.name)],
+          ...rows.map((p) => [
+            brandName, p.description ?? "", p.retail_upc ?? "",
+            ...apl.retailers.map((r) => (p.retail_upc && apl.auth.has(`${p.retail_upc}|${r.id}`) ? "✓" : "")),
+          ]),
+        ]);
+        textUpc(ws, rows.length, 2);
+        ws["!cols"] = [{ wch: 28 }, { wch: 40 }, { wch: 15 }];
+        XLSX.utils.book_append_sheet(wb, ws, "APL");
+      }
+      if (exportSel.dcKehe || exportSel.dcUnfi) {
+        const dc = await loadDc(products);
+        if (!dc) { setExportError("DC Assortment is still loading — try again in a moment."); return; }
+        const dcRows = rows.map((p) => ({
+          id: p.id, brand: brandName, description: p.description ?? "", upc: p.retail_upc,
+          kehe_item: p.kehe_item, unfi_east_item: p.unfi_east_item, unfi_west_item: p.unfi_west_item,
+        }));
+        const listed = (pid: string, d: string, code: string) => dc.listings.get(`${pid}|${d}|${code}`) ?? false;
+        if (exportSel.dcKehe) XLSX.utils.book_append_sheet(wb, dcSheet("KeHE", dcRows, dc.kehe, listed), "DC KeHE");
+        if (exportSel.dcUnfi) XLSX.utils.book_append_sheet(wb, dcSheet("UNFI", dcRows, dc.unfi, listed), "DC UNFI");
+      }
+      const dcPart = exportSel.dcKehe && exportSel.dcUnfi ? "DC" : exportSel.dcKehe ? "DC KeHE" : exportSel.dcUnfi ? "DC UNFI" : "";
+      const what = [exportSel.products && "Product", exportSel.apl && "APL", dcPart].filter(Boolean).join("-");
+      XLSX.writeFile(wb, exportFileName(what, brandName ? [brandName] : []));
+      setExportOpen(false);
+    } finally {
+      setExporting(false);
+    }
   }
 
   function switchTab(tab: "products" | "apl" | "dc") {
@@ -458,7 +547,12 @@ export default function BrandProductsPage() {
     );
   }, [aplRetailers, aplShowAll, aplProducts, aplAuthorized]);
 
-  const dcProducts = useMemo(() => products.filter((p) => p.status === "active"), [products]);
+  const dcProducts = useMemo(() => {
+    const q = dcSearch.trim().toLowerCase();
+    return products.filter((p) => p.status === "active").filter((p) =>
+      !q || p.description.toLowerCase().includes(q) || (p.retail_upc ?? "").includes(q)
+    );
+  }, [products, dcSearch]);
 
   // Status dropdown: "Active" = status 'active', "Archived" = status 'archived'
   // (the database value is unchanged, so archived SKUs stay hidden elsewhere).
@@ -502,14 +596,19 @@ export default function BrandProductsPage() {
     setCsvUploading(false);
   }
 
-  if (loading) return <div className="p-6 text-sm text-muted-foreground">Loading products…</div>;
+  // Shared brand header (in the brand layout): keep its brand name in step after a rename.
+  useBrandHeaderSlot({
+    onRenamed: (name) => setBrand((b) => (b ? { ...b, name } : b)),
+  });
 
-  const activeCount = products.filter((p) => p.status === "active").length;
-  const archivedCount = products.filter((p) => p.status === "archived").length;
+  if (loading) return <div className="text-sm text-muted-foreground">Loading products…</div>;
+
 
   const thStyle = "px-3 py-2 font-medium text-muted-foreground whitespace-nowrap text-left text-xs";
   const tdStyle = "px-3 py-2 text-xs whitespace-nowrap";
   const groupTh = "px-3 py-1 text-xs font-semibold text-white/80 text-center";
+  // Products table: dark teal group header with bigger text; light teal column header; dark teal border.
+  const prodGroupTh = "px-3 py-2 text-sm font-bold tracking-wide text-white text-center";
 
   // Shared tab button style
   function tabCls(tab: string) {
@@ -734,82 +833,178 @@ export default function BrandProductsPage() {
     return copyMode ? () => toggleCell(rowIdx, col) : undefined;
   }
 
-  return (
-    <div className="space-y-6 p-6">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <Link href="/brands" className="text-sm text-muted-foreground hover:text-foreground">← Brands</Link>
-          <h1 className="text-3xl font-bold mt-2 text-foreground">{brand?.name ?? "Brand"} — Products</h1>
-          <p className="text-muted-foreground text-sm mt-1">
-            {activeCount} active SKU{activeCount !== 1 ? "s" : ""}{archivedCount > 0 ? ` · ${archivedCount} archived` : ""}
-          </p>
-        </div>
-        <div className="flex gap-2 text-sm flex-wrap">
-          <Link href={`/brands/${brandId}`} className="px-3 py-1.5 rounded border hover:bg-gray-50">Overview</Link>
-          <Link href={`/brands/${brandId}/retailers`} className="px-3 py-1.5 rounded border hover:bg-gray-50">Retailers</Link>
-          <span className="px-3 py-1.5 rounded border text-white" style={{ background: "var(--foreground)" }}>Products</span>
-          <Link href={`/brands/${brandId}/category-review`} className="px-3 py-1.5 rounded border hover:bg-gray-50">Category Review</Link>
-          <Link href={`/promotions?brand=${brandId}`} className="px-3 py-1.5 rounded border hover:bg-gray-50">Promotions</Link>
-        </div>
-      </div>
+  // Sub-tab row icon button; its name shows right under it on hover.
+  const iconBtn = (title: string, on: boolean, onClick: () => void, path: React.ReactNode, badge?: number, disabled?: boolean) => (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      aria-label={title}
+      aria-pressed={on}
+      className="group relative self-center ml-1 flex h-8 w-8 items-center justify-center rounded-md transition hover:opacity-90 disabled:opacity-50"
+      style={on ? { background: "#0d9488", color: "#fff" } : { background: "#123b52", color: "#fff" }}
+    >
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{path}</svg>
+      {badge ? <span className="absolute -top-1.5 -right-1.5 rounded-full px-1 text-[9px] font-bold" style={{ background: "#78f5cd", color: "#123b52" }}>{badge}</span> : null}
+      <span role="tooltip" className="pointer-events-none absolute left-1/2 top-full z-40 mt-1.5 -translate-x-1/2 whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-medium opacity-0 shadow-md transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" style={{ background: "#123b52", color: "#fff" }}>{title}</span>
+    </button>
+  );
 
+  // Sub-tab row search box with a magnifier.
+  const searchBox = (value: string, onChange: (v: string) => void, placeholder: string, label: string) => (
+    <div className="relative self-center ml-2">
+      <svg className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#64748b" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" />
+      </svg>
+      <input
+        type="search"
+        placeholder={placeholder}
+        aria-label={label}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="h-8 w-64 rounded-md pl-8 pr-2 text-xs focus:outline-none focus:ring-2"
+        style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--foreground)" }}
+      />
+    </div>
+  );
+
+  return (
+    <div className="space-y-6">
       {error && <p className="text-sm text-red-600">{error}</p>}
 
-      {/* Tab bar */}
-      <div className="flex border-b border-border -mb-2">
-        <button onClick={() => switchTab("products")} className={tabCls("products")}>Products</button>
-        <button onClick={() => switchTab("apl")} className={tabCls("apl")}>APL</button>
-        <button onClick={() => switchTab("dc")} className={tabCls("dc")}>DC Assortment</button>
-      </div>
-
-      {/* ─────────────── PRODUCTS TAB ─────────────── */}
-      {activeTab === "products" && (
-        <>
-          <div className="flex flex-wrap items-center gap-3">
-            <input
-              type="text" placeholder="Search description or UPC…" value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              className="rounded-lg px-3 py-2 text-sm flex-1 min-w-0 focus:outline-none focus:ring-2"
-              style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-            />
-            <label className="flex items-center gap-2 text-sm text-muted-foreground cursor-pointer">
-              <input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} />
-              Show archived
-            </label>
+      {/* Tab bar, with the SKU count on the right */}
+      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-border">
+        <div className="flex">
+          <button onClick={() => switchTab("products")} className={tabCls("products")}>Products</button>
+          <button onClick={() => switchTab("apl")} className={tabCls("apl")}>APL</button>
+          <button onClick={() => switchTab("dc")} className={tabCls("dc")}>DC Assortment</button>
+          <div className="relative self-center ml-1">
+            <button
+              type="button"
+              onClick={() => { setExportOpen((o) => !o); setExportError(""); }}
+              disabled={products.length === 0}
+              aria-label="Export"
+              aria-haspopup="menu"
+              aria-expanded={exportOpen}
+              className="group relative flex h-8 w-8 items-center justify-center rounded-md transition hover:opacity-90 disabled:opacity-40"
+              style={{ background: "#123b52", color: "#fff" }}
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M12 3v12" /><path d="m7 10 5 5 5-5" /><path d="M5 21h14" />
+              </svg>
+              {!exportOpen && <><span role="tooltip" className="pointer-events-none absolute left-1/2 top-full z-40 mt-1.5 -translate-x-1/2 whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-medium opacity-0 shadow-md transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" style={{ background: "#123b52", color: "#fff" }}>Export</span></>}
+            </button>
+            {exportOpen && (
+              <div className="absolute left-0 mt-1 z-30 w-64 rounded-lg border bg-background shadow-lg p-3 text-sm space-y-2">
+                <div className="text-xs text-muted-foreground">
+                  Exporting <span className="font-medium text-foreground">{brand?.name ?? "this brand"}</span> (active SKUs). Choose what to include:
+                </div>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={exportSel.products && exportSel.apl && exportSel.dcKehe && exportSel.dcUnfi}
+                    onChange={(e) => setExportSel({ products: e.target.checked, apl: e.target.checked, dcKehe: e.target.checked, dcUnfi: e.target.checked })}
+                  />
+                  <span className="font-medium">All</span>
+                </label>
+                {([["products", "Products"], ["apl", "APL"], ["dcKehe", "DC Assortment — KeHE"], ["dcUnfi", "DC Assortment — UNFI"]] as const).map(([key, label]) => (
+                  <label key={key} className="flex items-center gap-2 cursor-pointer pl-4">
+                    <input
+                      type="checkbox"
+                      checked={exportSel[key]}
+                      onChange={(e) => setExportSel((sel) => ({ ...sel, [key]: e.target.checked }))}
+                    />
+                    {label}
+                  </label>
+                ))}
+                {exportError && <p className="text-xs text-red-600">{exportError}</p>}
+                <div className="flex gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={exportBrand}
+                    disabled={exporting || !(exportSel.products || exportSel.apl || exportSel.dcKehe || exportSel.dcUnfi)}
+                    className="px-3 py-1.5 rounded-lg text-sm font-medium disabled:opacity-50"
+                    style={{ background: "var(--foreground)", color: "var(--background)" }}
+                  >
+                    {exporting ? "Exporting…" : "Download"}
+                  </button>
+                  <button type="button" onClick={() => setExportOpen(false)} className="px-3 py-1.5 rounded-lg text-sm text-muted-foreground hover:text-foreground">
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+          {/* Products sub-tab: Add, Copy Mode and Edit Mode as icons beside the export icon */}
+          {activeTab === "products" && (() => {
+            return (
+              <>
+                {isRepOrAdmin && iconBtn("Add product", addOpen, () => setAddOpen((v) => !v), <path d="M12 5v14M5 12h14" />)}
+                {isRepOrAdmin && iconBtn(csvUploading ? "Uploading CSV…" : "CSV upload", false, () => csvRef.current?.click(),
+                  <><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5" /><path d="M12 18v-6" /><path d="m9.5 14.5 2.5-2.5 2.5 2.5" /></>,
+                  undefined, csvUploading)}
+                {iconBtn(copyMode ? "Exit Copy Mode" : "Copy Mode", copyMode,
+                  () => { if (editMode) { requestExitEditMode(); return; } setCopyMode((v) => { if (v) setSelectedCells(new Set()); return !v; }); },
+                  <><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15V5a2 2 0 0 1 2-2h10" /></>)}
+                {isRepOrAdmin && iconBtn(editMode ? `Exit Edit Mode${pendingCount ? ` (${pendingCount} unsaved)` : ""}` : "Edit Mode", editMode,
+                  () => {
+                    if (editMode) { requestExitEditMode(); return; }
+                    setCopyMode(false); setSelectedCells(new Set());
+                    setEditMode(true);
+                  },
+                  <><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></>, editMode ? pendingCount : undefined)}
+                {iconBtn(showArchived ? "Hide archived" : "Show archived", showArchived, () => setShowArchived((v) => !v),
+                  <><rect x="3" y="4" width="18" height="5" rx="1" /><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4" /></>)}
+                {searchBox(query, setQuery, "Search description or UPC…", "Search products")}
+              </>
+            );
+          })()}
+          {/* APL sub-tab: Bulk add as an icon, search, and the authorized-only tick box */}
+          {activeTab === "apl" && (
+            <>
+              {isRepOrAdmin && iconBtn("Bulk Add Authorization", aplAddOpen,
+                () => { setAplAddOpen((v) => !v); setAplAddError(""); setAplAddResult(""); },
+                <path d="M12 5v14M5 12h14" />, undefined, !aplLoaded)}
+              {searchBox(aplSearch, setAplSearch, "Search description or UPC…", "Search APL SKUs")}
+              <label className="self-center ml-3 flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer whitespace-nowrap">
+                <input type="checkbox" checked={!aplShowAll} onChange={(e) => setAplShowAll(!e.target.checked)} />
+                Authorized retailers only
+              </label>
+            </>
+          )}
+          {/* DC sub-tab: Bulk add as an icon, KeHE / UNFI switch, search */}
+          {activeTab === "dc" && (
+            <>
+              {isRepOrAdmin && iconBtn("Bulk Add DC Listing", dcAddOpen,
+                () => { setDcAddOpen((v) => !v); setDcAddError(""); setDcAddResult(""); },
+                <path d="M12 5v14M5 12h14" />, undefined, !dcLoaded)}
+              {dcLoaded && (
+                <div role="radiogroup" aria-label="Distributor" className="self-center ml-2 inline-flex items-center gap-0.5 rounded-md p-0.5" style={{ background: "#e2e8f0", border: "1px solid #c9d4dc" }}>
+                  {(["KeHE", "UNFI"] as const).map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      role="radio"
+                      aria-checked={dcDist === d}
+                      onClick={() => { setDcDist(d); setDcAddTargets([]); setDcAddDistributor(d); }}
+                      className="rounded px-2.5 py-1 text-xs font-semibold transition"
+                      style={dcDist === d ? { background: "#123b52", color: "#78f5cd" } : { background: "transparent", color: "#334155" }}
+                    >
+                      {d} ({d === "KeHE" ? keheCodes.length : unfiCodes.length})
+                    </button>
+                  ))}
+                </div>
+              )}
+              {searchBox(dcSearch, setDcSearch, "Search description or UPC…", "Search DC SKUs")}
+            </>
+          )}
+        </div>
+        {activeTab === "products" && (
+          <div className="flex flex-wrap items-center justify-end gap-2 pb-2 [&_button]:!py-1.5">
             {isRepOrAdmin && (
               <>
-                <button onClick={() => setAddOpen((v) => !v)} className="px-4 py-2 rounded-lg text-sm font-medium whitespace-nowrap" style={{ background: "var(--foreground)", color: "var(--background)" }}>
-                  + Add Product
-                </button>
-                <button onClick={() => csvRef.current?.click()} disabled={csvUploading} className="px-4 py-2 rounded-lg text-sm font-medium border border-border text-muted-foreground hover:text-foreground transition-colors whitespace-nowrap disabled:opacity-50">
-                  {csvUploading ? "Uploading…" : "CSV Upload"}
-                </button>
                 <input ref={csvRef} type="file" accept=".csv" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) handleCsvUpload(f); e.target.value = ""; }} />
               </>
-            )}
-            <button
-              onClick={() => { if (editMode) { requestExitEditMode(); return; } setCopyMode((v) => { if (v) setSelectedCells(new Set()); return !v; }); }}
-              className="px-3 py-2 rounded-lg text-sm font-medium border transition-colors whitespace-nowrap"
-              style={copyMode
-                ? { background: "#0d9488", color: "#fff", borderColor: "#0d9488" }
-                : { border: "1px solid var(--border)", background: "var(--card)", color: "var(--muted-foreground)" }}
-            >
-              {copyMode ? "Exit Copy Mode" : "Copy Mode"}
-            </button>
-            {isRepOrAdmin && (
-              <button
-                onClick={() => {
-                  if (editMode) { requestExitEditMode(); return; }
-                  setCopyMode(false); setSelectedCells(new Set());
-                  setEditMode(true);
-                }}
-                className="px-3 py-2 rounded-lg text-sm font-medium border transition-colors whitespace-nowrap"
-                style={editMode
-                  ? { background: "var(--sidebar)", color: "var(--sidebar-foreground)", borderColor: "var(--sidebar)" }
-                  : { border: "1px solid var(--border)", background: "var(--card)", color: "var(--muted-foreground)" }}
-              >
-                {editMode ? `Exit Edit Mode${pendingCount ? ` (${pendingCount})` : ""}` : "Edit Mode"}
-              </button>
             )}
             {copyMode && selectedCells.size > 0 && (
               <>
@@ -837,6 +1032,13 @@ export default function BrandProductsPage() {
               </>
             )}
           </div>
+        )}
+      </div>
+
+      {/* ─────────────── PRODUCTS TAB ─────────────── */}
+      {activeTab === "products" && (
+        <>
+          {/* Search and the other Products controls sit in the sub-tab row above. */}
 
           {editMode && (
             <div className="rounded-lg px-3 py-2 text-xs" style={{ background: "var(--accent)", border: "1px solid var(--border)", color: "var(--accent-foreground)" }}>
@@ -917,23 +1119,23 @@ export default function BrandProductsPage() {
             {copyMode && (
               <style>{`.copy-mode-table td[data-sel] { pointer-events: auto !important; cursor: pointer !important; } .copy-mode-table td[data-sel] span.cell-hit { display: block; width: 100%; pointer-events: auto; } .copy-mode-table td[data-sel]:not([data-selected="true"]) span.cell-hit:hover { background: rgba(20,184,166,0.06); }`}</style>
             )}
-            <div className="overflow-x-auto rounded-xl border border-border">
+            <div className="overflow-auto rounded-xl" style={{ border: "2px solid #123b52", maxHeight: "72vh" }}>
               <table className={copyMode ? "text-sm copy-mode-table" : "text-sm"} style={{ minWidth: "max-content", width: "100%", userSelect: copyMode ? "none" : undefined }}>
-                <thead>
-                  <tr style={{ background: "#1e3a4a" }}>
+                <thead className="sticky top-0 z-10">
+                  <tr style={{ background: "#123b52" }}>
                     {/* Description / UPC are frozen (sticky) when scrolling sideways */}
-                    <th className={groupTh} colSpan={2} style={{ position: "sticky", left: 0, zIndex: 3, background: "#1e3a4a", borderRight: "2px solid rgba(255,255,255,0.2)" }}>Identity</th>
-                    <th className={groupTh} colSpan={2} style={{ borderRight: "1px solid rgba(255,255,255,0.15)" }} />
-                    <th className={groupTh} colSpan={3} style={{ borderRight: "1px solid rgba(255,255,255,0.15)" }}>Distributor Items</th>
-                    <th className={groupTh} colSpan={5} style={{ borderRight: "1px solid rgba(255,255,255,0.15)" }}>Pricing</th>
-                    <th className={groupTh} colSpan={5} style={{ borderRight: "1px solid rgba(255,255,255,0.15)" }}>Pack Info</th>
-                    <th className={groupTh} colSpan={5} style={{ borderRight: "1px solid rgba(255,255,255,0.15)" }}>Certifications</th>
-                    <th className={groupTh} colSpan={1}>Auth.</th>
-                    <th className={groupTh} colSpan={1}>Status</th>
+                    <th className={prodGroupTh} colSpan={2} style={{ position: "sticky", left: 0, zIndex: 3, background: "#123b52", borderRight: "2px solid #78f5cd" }}>Identity</th>
+                    <th className={prodGroupTh} colSpan={2} style={{ borderRight: "1px solid rgba(120,245,205,0.35)" }} />
+                    <th className={prodGroupTh} colSpan={3} style={{ borderRight: "1px solid rgba(120,245,205,0.35)" }}>Distributor Items</th>
+                    <th className={prodGroupTh} colSpan={5} style={{ borderRight: "1px solid rgba(120,245,205,0.35)" }}>Pricing</th>
+                    <th className={prodGroupTh} colSpan={5} style={{ borderRight: "1px solid rgba(120,245,205,0.35)" }}>Pack Info</th>
+                    <th className={prodGroupTh} colSpan={5} style={{ borderRight: "1px solid rgba(120,245,205,0.35)" }}>Certifications</th>
+                    <th className={prodGroupTh} colSpan={1}>Auth.</th>
+                    <th className={prodGroupTh} colSpan={1}>Status</th>
                   </tr>
-                  <tr className="border-b border-border bg-secondary text-left">
-                    <th className={thStyle} style={{ ...stickyDescBody("var(--secondary)"), zIndex: 3 }}>Description</th>
-                    <th className={thStyle} style={{ ...stickyUpcBody("var(--secondary)"), zIndex: 3 }}>UPC</th>
+                  <tr className="text-left [&>th]:!text-[#123b52] [&>th]:!font-semibold" style={{ background: "#CCFBF1", borderBottom: "2px solid #123b52" }}>
+                    <th className={thStyle} style={{ ...stickyDescBody("#CCFBF1"), zIndex: 3 }}>Description</th>
+                    <th className={thStyle} style={{ ...stickyUpcBody("#CCFBF1"), zIndex: 3 }}>UPC</th>
                     <th className={thStyle}>Size</th>
                     <th className={thStyle} style={{ borderRight: "1px solid var(--border)" }}>UOM</th>
                     <th className={thStyle}>KeHE</th>
@@ -1043,35 +1245,6 @@ export default function BrandProductsPage() {
       {/* ─────────────── APL TAB ─────────────── */}
       {activeTab === "apl" && (
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center gap-3">
-            <input
-              type="text" placeholder="Search SKUs…" value={aplSearch}
-              onChange={(e) => setAplSearch(e.target.value)}
-              className="rounded-lg px-3 py-2 text-sm w-64 focus:outline-none focus:ring-2"
-              style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-            />
-            <label className="flex items-center gap-2 text-sm text-muted-foreground cursor-pointer">
-              <input type="checkbox" checked={!aplShowAll} onChange={(e) => setAplShowAll(!e.target.checked)} />
-              Authorized retailers only
-            </label>
-            {aplLoaded && (
-              <span className="text-sm text-muted-foreground">
-                {aplProducts.length} SKU{aplProducts.length !== 1 ? "s" : ""} · {aplVisibleRetailers.length} retailer{aplVisibleRetailers.length !== 1 ? "s" : ""}
-              </span>
-            )}
-            {isRepOrAdmin && aplLoaded && (
-              <button
-                onClick={() => { setAplAddOpen((v) => !v); setAplAddError(""); setAplAddResult(""); }}
-                className="ml-auto flex items-center gap-2 pl-1 pr-3 py-1 rounded-lg text-xs font-medium border border-border text-foreground hover:bg-secondary transition-colors"
-              >
-                <span className="flex h-6 w-6 items-center justify-center rounded" style={{ background: "#123b52", color: "#78f5cd" }} aria-hidden="true">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round"><path d="M12 5v14M5 12h14" /></svg>
-                </span>
-                Bulk Add Authorization
-              </button>
-            )}
-          </div>
-
           {aplAddResult && !aplAddOpen && <p className="text-xs" style={{ color: "#0F6E56" }}>{aplAddResult}</p>}
 
           {/* Add Authorization form */}
@@ -1206,21 +1379,6 @@ export default function BrandProductsPage() {
       {/* ─────────────── DC ASSORTMENT TAB ─────────────── */}
       {activeTab === "dc" && (
         <div className="space-y-4">
-          {/* Add button */}
-          {isRepOrAdmin && dcLoaded && (
-            <div className="flex justify-end">
-              <button
-                onClick={() => { setDcAddOpen((v) => !v); setDcAddError(""); setDcAddResult(""); }}
-                className="flex items-center gap-2 pl-1 pr-3 py-1 rounded-lg text-xs font-medium border border-border text-foreground hover:bg-secondary transition-colors"
-              >
-                <span className="flex h-6 w-6 items-center justify-center rounded" style={{ background: "#123b52", color: "#78f5cd" }} aria-hidden="true">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round"><path d="M12 5v14M5 12h14" /></svg>
-                </span>
-                Bulk Add DC Listing
-              </button>
-            </div>
-          )}
-
           {dcAddResult && !dcAddOpen && <p className="text-xs" style={{ color: "#0F6E56" }}>{dcAddResult}</p>}
 
           {/* Bulk Add DC Listing form */}
@@ -1302,19 +1460,6 @@ export default function BrandProductsPage() {
             if (allDcCodes.length === 0) {
               return (
                 <div className="space-y-2">
-                  <div className="flex gap-1">
-                    {(["KeHE", "UNFI"] as const).map((d) => (
-                      <button
-                        key={d}
-                        type="button"
-                        onClick={() => { setDcDist(d); setDcAddTargets([]); setDcAddDistributor(d); }}
-                        className="rounded-lg px-4 py-1.5 text-sm font-medium transition"
-                        style={dcDist === d ? { background: "#123b52", color: "#78f5cd" } : { background: "#e2e8f0", color: "#334155" }}
-                      >
-                        {d} DCs ({d === "KeHE" ? keheCodes.length : unfiCodes.length})
-                      </button>
-                    ))}
-                  </div>
                   <p className="text-sm text-muted-foreground">No {dcDist} DC listings yet. Use &quot;Bulk Add DC Listing&quot; to add one.</p>
                 </div>
               );
@@ -1328,38 +1473,6 @@ export default function BrandProductsPage() {
 
             return (
               <>
-                {/* KeHE / UNFI tabs, right above the table */}
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <div className="flex gap-1">
-                      {(["KeHE", "UNFI"] as const).map((d) => (
-                        <button
-                          key={d}
-                          type="button"
-                          onClick={() => { setDcDist(d); setDcAddTargets([]); setDcAddDistributor(d); }}
-                          className="rounded-lg px-4 py-1.5 text-sm font-medium transition"
-                          style={dcDist === d ? { background: "#123b52", color: "#78f5cd" } : { background: "#e2e8f0", color: "#334155" }}
-                        >
-                          {d} DCs ({d === "KeHE" ? keheCodes.length : unfiCodes.length})
-                        </button>
-                      ))}
-                    </div>
-                    <DcExportButton onExport={(choice) => exportDcAssortment({
-                      choice,
-                      brandNames: brand?.name ? [brand.name] : [],
-                      products: dcProducts.map((p) => ({
-                        id: p.id, description: p.description, upc: p.retail_upc,
-                        kehe_item: p.kehe_item, unfi_east_item: p.unfi_east_item, unfi_west_item: p.unfi_west_item,
-                      })),
-                      keheCodes, unfiCodes,
-                      isListed: (pid, dist, code) => dcListings.get(`${pid}|${dist}|${code}`) ?? false,
-                    })} />
-                  </div>
-                  <div className="text-sm text-muted-foreground">
-                    {dcProducts.length} SKU{dcProducts.length !== 1 ? "s" : ""} · {allDcCodes.length} {dcDist} DC{allDcCodes.length !== 1 ? "s" : ""}
-                    {isRepOrAdmin && <span className="ml-2 text-xs">· Click item # cells to edit inline</span>}
-                  </div>
-                </div>
                 <div style={{ overflowX: "auto", overflowY: "auto", maxHeight: "72vh", borderRadius: "0.75rem", border: "1px solid var(--border)" }}>
                   <table style={{ borderCollapse: "separate", borderSpacing: 0, fontSize: "0.75rem" }}>
                     <thead>

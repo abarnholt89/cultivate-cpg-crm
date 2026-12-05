@@ -2,10 +2,11 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { useParams, useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabaseClient";
-import BrandCategoryTags from "@/components/brands/BrandCategoryTags";
-import BrandNameEditor from "@/components/brands/BrandNameEditor";
+import { useBrandHeaderSlot } from "@/components/brands/BrandHeaderContext";
+import { useViewAsClient, effectiveRole } from "@/lib/viewAsClient";
 
 type Role = "admin" | "rep" | "client" | null;
 
@@ -155,25 +156,6 @@ function statusLabel(status: PipelineStatus) {
   }
 }
 
-function isAwaitingSubmission(status: PipelineStatus) {
-  return (
-    status === "awaiting_submission_opportunity" ||
-    // legacy
-    status === "active_account" ||
-    status === "upcoming_review" ||
-    status === "waiting_for_retailer_to_publish_review"
-  );
-}
-
-function isInProcess(status: PipelineStatus) {
-  return (
-    status === "in_process" ||
-    // legacy
-    status === "open_review" ||
-    status === "under_review"
-  );
-}
-
 function nDaysAgoISO(n: number) {
   return new Date(Date.now() - n * 86400000).toISOString();
 }
@@ -186,13 +168,17 @@ export default function BrandDashboardPage() {
   const brandId = Array.isArray(idParam) ? idParam[0] : idParam;
 
   const happeningRef = useRef<HTMLDivElement>(null);
-  // Overview cards: compact so all four fit; one can be expanded to full width.
-  const [expandedCard, setExpandedCard] = useState<string | null>(null);
-  const toggleOverviewCard = (key: string) => setExpandedCard((cur) => (cur === key ? null : key));
-  const overviewCardClass = (key: string) =>
-    `border rounded-xl p-4 flex flex-col min-h-0 ${expandedCard === key ? "h-[75vh]" : "h-[clamp(16rem,calc(50vh-6rem),30rem)]"}`;
+  const router = useRouter();
+  // Activity tab: sections stacked as rows; clicking one opens it in the side panel.
+  type ActivityPanel = "happening" | "reviews" | "submitted" | "authorized" | "promos";
+  const [activityPanel, setActivityPanel] = useState<ActivityPanel | null>(null);
+  // Each section's full content fills the side panel and scrolls on its own.
+  const overviewCardClass = (key: string) => (key ? "flex flex-col min-h-0 h-full" : "");
 
-  const [role, setRole] = useState<Role>(null);
+  const [realRole, setRole] = useState<Role>(null);
+  // Admins can flip the brand pages to the client view (toggle next to the brand name).
+  const [viewAsClient] = useViewAsClient();
+  const role: Role = effectiveRole(realRole, viewAsClient);
   const [brand, setBrand] = useState<Brand | null>(null);
   const [pipelineRows, setPipelineRows] = useState<PipelineRow[]>([]);
   const [calendarRows, setCalendarRows] = useState<CategoryReviewRow[]>([]);
@@ -202,8 +188,6 @@ export default function BrandDashboardPage() {
   const [error, setError] = useState("");
 
   // new state
-  const [repName, setRepName] = useState<string | null>(null);
-  const [brandCategories, setBrandCategories] = useState<string[]>([]);
   const [activityBannerCount, setActivityBannerCount] = useState(0);
   const [bannerSubtext, setBannerSubtext] = useState("");
   const [messagesByRetailer, setMessagesByRetailer] = useState<Record<string, MsgSummary>>({});
@@ -247,23 +231,6 @@ export default function BrandDashboardPage() {
       if (!brandData) { setError("Brand not found."); return; }
       setBrand(brandData);
 
-      // ── categories shown as tags under the brand name (best-effort) ──────
-      const { data: catData } = await supabase
-        .from("brand_category_access")
-        .select("universal_category")
-        .eq("brand_id", brandId);
-      const seenCats = new Set<string>();
-      const cats: string[] = [];
-      for (const row of (catData ?? []) as { universal_category: string | null }[]) {
-        const raw = row.universal_category;
-        const c = raw?.trim();
-        if (!raw || !c) continue;
-        if (seenCats.has(c.toLowerCase())) continue;
-        seenCats.add(c.toLowerCase());
-        cats.push(c);
-      }
-      cats.sort((a, b) => a.localeCompare(b));
-      setBrandCategories(cats);
 
 
       const [pipelineResponse, calendarResponse, authorizedResponse, msgsResponse, manualTimingResponse, promotionsResponse, dismissalsResponse, submissionsResponse] =
@@ -437,18 +404,6 @@ export default function BrandDashboardPage() {
         }
       }
 
-      // ── account lead (best-effort; falls back gracefully if column absent) ─
-      const repRow = (nextPipelineRows as (PipelineRow & { assigned_rep?: string })[])
-        .filter((r) => (r as any).assigned_rep)
-        .sort((a, b) => (b.submitted_date || "").localeCompare(a.submitted_date || ""))[0];
-      if (repRow?.assigned_rep) {
-        const { data: repProfile } = await supabase
-          .from("profiles")
-          .select("full_name")
-          .eq("id", repRow.assigned_rep)
-          .single();
-        setRepName(repProfile?.full_name ?? null);
-      }
     }
 
     load();
@@ -552,36 +507,7 @@ export default function BrandDashboardPage() {
 
   // ── derived data ──────────────────────────────────────────────────────────
 
-  const summary = useMemo(() => {
-    const today = todayISO();
-    const next90 = addDaysISO(today, 90);
-    const ninetyDaysAgo = addDaysISO(today, -90);
-    let upcomingReviews = 0;
-    let awaitingSubmission = 0;
-    let inProcess = 0;
-    calendarRows.forEach((r) => {
-      if (r.review_date && isBetweenInclusive(r.review_date, today, next90)) upcomingReviews++;
-    });
-    manualTimingRows.forEach((r) => {
-      if (r.category_review_date && isBetweenInclusive(r.category_review_date, today, next90)) upcomingReviews++;
-    });
-    pipelineRows.forEach((r) => {
-      if (isAwaitingSubmission(r.account_status)) awaitingSubmission++;
-      if (isInProcess(r.account_status)) inProcess++;
-    });
-    const submittedAccounts = new Set(
-      submissionRows.map((r) => r.retailer_id)
-    ).size;
-    return { upcomingReviews, awaitingSubmission, inProcess, submittedAccounts };
-  }, [pipelineRows, calendarRows, manualTimingRows, submissionRows]);
 
-  // Distinct retailers with at least one client-visible message in the last 7 days
-  const recentRetailerCount = useMemo(() => {
-    const sevenDaysAgo = nDaysAgoISO(7);
-    return Object.values(messagesByRetailer).filter(
-      (v) => v.latest_at && v.latest_at >= sevenDaysAgo
-    ).length;
-  }, [messagesByRetailer]);
 
   type ReviewActivityItem = {
     key: string;
@@ -753,89 +679,17 @@ export default function BrandDashboardPage() {
     }
   }
 
+  // Shared brand header (in the brand layout): Recent Updates opens What's Happening Now here.
+  useBrandHeaderSlot({
+    onRecentUpdatesClick: () => { setRecentOnlyFilter(true); setActivityPanel("happening"); },
+    onRenamed: (name) => setBrand((b) => (b ? { ...b, name } : b)),
+  });
+
   if (!brandId) return <div className="p-6">No brand ID in URL.</div>;
 
   return (
-    <div className="p-6 space-y-6">
-      <Link href="/brands" className="underline text-sm">← Back to Brands</Link>
-
-      {/* ── header ─────────────────────────────────────────────────────── */}
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <div className="mt-2">
-            {brand ? (
-              <BrandNameEditor
-                brandId={brandId}
-                name={brand.name}
-                canEdit={role === "admin"}
-                onSaved={(name) => setBrand((b) => (b ? { ...b, name } : b))}
-                className="text-3xl font-bold"
-              />
-            ) : (
-              <h1 className="text-3xl font-bold">Brand</h1>
-            )}
-          </div>
-          <BrandCategoryTags
-            brandId={brandId}
-            brandName={brand?.name ?? ""}
-            categories={brandCategories}
-            onChange={setBrandCategories}
-            canEdit={role === "admin" || role === "rep"}
-          />
-          {repName ? (
-            <p className="text-gray-500 mt-1 text-sm">
-              <span className="font-medium text-gray-700">{repName}</span>
-              {" is your account lead"}
-            </p>
-          ) : null}
-          {error ? <div className="text-red-600 text-sm mt-2">{error}</div> : null}
-          {/* Internal-only status badge — never visible to client role */}
-          {role !== null && role !== "client" && (brand?.brand_status || brand?.cultivate_lead || brand?.tier) && (
-            <div className="flex items-center gap-2 mt-2 flex-wrap">
-              <span className="text-xs text-muted-foreground font-medium">Cultivate:</span>
-              {brand?.cultivate_lead && (
-                <span className="text-xs text-muted-foreground">{brand.cultivate_lead}</span>
-              )}
-              {brand?.tier && (
-                <span className="text-xs px-1.5 py-0.5 rounded font-medium"
-                  style={{ background: "var(--muted)", color: "var(--muted-foreground)" }}>
-                  Tier {brand.tier}
-                </span>
-              )}
-              {brand?.brand_status === "Inactive" ? (
-                <span className="text-xs px-2 py-0.5 rounded font-bold uppercase"
-                  style={{ background: "#fecaca", color: "#991b1b" }}>
-                  Inactive
-                </span>
-              ) : brand?.brand_status === "Active" ? (
-                <span className="text-xs px-1.5 py-0.5 rounded"
-                  style={{ background: "#dcfce7", color: "#15803d" }}>
-                  Active
-                </span>
-              ) : null}
-            </div>
-          )}
-        </div>
-
-        <div className="flex gap-2 text-sm flex-wrap">
-          <span className="px-3 py-1.5 rounded border text-white" style={{ background: "var(--foreground)" }}>
-            Overview
-          </span>
-          <Link href={`/brands/${brandId}/retailers`} className="px-3 py-1.5 rounded border hover:bg-gray-50">
-            Retailers
-          </Link>
-          <Link href={`/brands/${brandId}/products`} className="px-3 py-1.5 rounded border hover:bg-gray-50">
-            Products
-          </Link>
-          <Link href={`/brands/${brandId}/category-review`} className="px-3 py-1.5 rounded border hover:bg-gray-50">
-            Category Review
-          </Link>
-          <Link href={`/promotions?brand=${brandId}`} className="px-3 py-1.5 rounded border hover:bg-gray-50">
-            Promotions
-          </Link>
-        </div>
-      </div>
-
+    <div className="space-y-6">
+      {error ? <div className="text-sm text-red-600">{error}</div> : null}
       {/* ── activity banner ─────────────────────────────────────────────── */}
       {activityBannerCount > 0 && (
         <div
@@ -859,7 +713,7 @@ export default function BrandDashboardPage() {
           <button
             onClick={() => {
               setRecentOnlyFilter(true);
-              happeningRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+              setActivityPanel("happening");
             }}
             className="text-xs font-medium whitespace-nowrap hover:underline"
             style={{ color: "#0F6E56" }}
@@ -869,72 +723,74 @@ export default function BrandDashboardPage() {
         </div>
       )}
 
-      {/* ── KPI tiles ───────────────────────────────────────────────────── */}
-      <div className={`grid grid-cols-2 gap-4 ${brand?.monthly_sales_folder_url ? "md:grid-cols-3 lg:grid-cols-6" : "md:grid-cols-3 lg:grid-cols-5"}`}>
-        <SummaryCard
-          label="Upcoming Reviews"
-          value={summary.upcomingReviews}
-          href={`/brands/${brandId}/category-review`}
-        />
-        <SummaryCard
-          label="Awaiting Submission Opportunity"
-          value={summary.awaitingSubmission}
-          href={`/brands/${brandId}/retailers?filter=awaiting_submission_opportunity`}
-          accentColor="#fde047"
-          accentFg="#713f12"
-        />
-        <SummaryCard
-          label="In Process"
-          value={summary.inProcess}
-          href={`/brands/${brandId}/retailers?filter=in_process`}
-          accentColor="#86efac"
-          accentFg="#14532d"
-        />
-        <SummaryCard
-          label="Submitted Accounts"
-          value={summary.submittedAccounts}
-          href={`/brands/${brandId}/retailers?filter=submitted_any`}
-          accentColor="#dbeafe"
-          accentFg="#1e40af"
-        />
-        <SummaryCard
-          label="Recent Updates"
-          value={recentRetailerCount}
-          href={`/brands/${brandId}/retailers`}
-          highlight={recentRetailerCount > 0}
-          onHighlightClick={() => {
-            setRecentOnlyFilter(true);
-            happeningRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-          }}
-        />
-        {brand?.monthly_sales_folder_url && (
-          <a
-            href={brand.monthly_sales_folder_url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="rounded-lg px-3 py-2.5 transition flex items-center gap-2.5 hover:opacity-90"
-            style={{ background: "#78f5cd", border: "1px solid #4de8b8" }}
-          >
-            <span className="text-3xl leading-none" style={{ color: "#123b52" }}>↗</span>
-            <span className="flex flex-col min-w-0">
-              <span className="text-sm font-semibold leading-tight" style={{ color: "#123b52" }}>Monthly Reports</span>
-              <span className="text-xs leading-tight" style={{ color: "#0d2e40", opacity: 0.7 }}>View Folder</span>
-            </span>
-          </a>
-        )}
-      </div>
+      {/* ── Activity: stacked sections; click one to open it in the side panel ── */}
+      {(() => {
+        const headlineOf = (id: string) => {
+          const r = retailersById[id];
+          return r?.banner?.trim() ? r.banner : r?.name ?? "Retailer";
+        };
+        const w0 = displayWorkflow[0];
+        const u0 = upcomingList[0];
+        const s0 = recentSubmissions[0];
+        const a0 = topAuthorized[0];
+        const p0 = upcomingPromos[0];
+        const rows: { key: ActivityPanel; title: string; count: number; preview: string; empty: string }[] = [
+          { key: "happening", title: "What's Happening Now", count: displayWorkflow.length,
+            preview: w0 ? `${headlineOf(w0.retailer_id)}${messagesByRetailer[w0.retailer_id]?.latest_at ? ` · last message ${prettyDate(messagesByRetailer[w0.retailer_id]!.latest_at!)}` : ""}` : "",
+            empty: recentOnlyFilter ? "No retailer activity in the last 7 days." : "Nothing in progress right now." },
+          { key: "reviews", title: "Upcoming Reviews", count: upcomingList.length,
+            preview: u0 ? `${u0.retailer_headline} · ${u0.category_label} · ${prettyDate(u0.date)}` : "", empty: "No upcoming reviews in the next 90 days." },
+          { key: "submitted", title: "Submitted Accounts", count: recentSubmissions.length,
+            preview: s0 ? `${s0.retailers?.banner?.trim() ? s0.retailers.banner : s0.retailers?.name ?? "Retailer"} · submitted ${prettyDate(s0.submitted_at)}` : "", empty: "No submissions yet." },
+          { key: "authorized", title: "Authorized Accounts", count: topAuthorized.length,
+            preview: a0 ? `${a0.retailer_name ?? "Retailer"} · ${a0.authorized_item_count} items` : "", empty: "No authorized accounts loaded yet." },
+          { key: "promos", title: "Upcoming Promotions", count: upcomingPromos.length,
+            preview: p0 ? `${p0.retailer_name || "Retailer"}${p0.promo_name ? ` · ${p0.promo_name}` : ""} · starts ${prettyDate(p0.start_date)}` : "", empty: "No promotions in the next 60 days." },
+        ];
+        return (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+            {rows.map((row) => (
+              <button
+                key={row.key}
+                type="button"
+                onClick={() => setActivityPanel(row.key)}
+                className="flex w-full items-center gap-3 rounded-xl px-4 py-3 text-left transition hover:shadow-sm"
+                style={{ background: "#f3f6f8", border: "1px solid #c9d4dc", borderLeft: "4px solid #123b52" }}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm font-semibold" style={{ color: "#123b52" }}>{row.title}</span>
+                    <span className="rounded-full px-1.5 text-[11px] font-bold" style={{ background: row.count ? "#123b52" : "#e2e8f0", color: row.count ? "#78f5cd" : "#64748b" }}>{row.count}</span>
+                    {row.key === "happening" && recentOnlyFilter && (
+                      <span className="text-[10px] font-semibold rounded-full px-2 py-0.5" style={{ background: "#E1F5EE", color: "#085041" }}>Recent only</span>
+                    )}
+                  </div>
+                  <div className="mt-0.5 truncate text-xs" style={{ color: "var(--muted-foreground)" }}>{row.preview || row.empty}</div>
+                </div>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#123b52" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="m9 6 6 6-6 6" />
+                </svg>
+              </button>
+            ))}
+          </div>
+        );
+      })()}
 
-      {/* ── Overview cards: 2 × 2, equal size, each scrolls on its own ──────── */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-        {/* What's Happening Now */}
+      <Sheet open={activityPanel !== null} onOpenChange={(open) => { if (!open) setActivityPanel(null); }}>
+        <SheetContent side="right" className="w-full sm:max-w-2xl p-0 gap-0 flex flex-col [&>button:last-child]:text-white">
+          <SheetHeader className="px-6 py-4" style={{ background: "#123b52" }}>
+            <SheetTitle className="text-white">
+              {{ happening: "What's Happening Now", reviews: "Upcoming Reviews", submitted: "Submitted Accounts", authorized: "Authorized Accounts", promos: "Upcoming Promotions" }[activityPanel ?? "happening"]}
+            </SheetTitle>
+            <SheetDescription style={{ color: "#78f5cd" }}>{brand?.name ?? ""}</SheetDescription>
+          </SheetHeader>
+          {/* The section's own title is in the panel header, so it's hidden here. */}
+          <div className="flex-1 min-h-0 p-5 [&_h2]:hidden">
+            {activityPanel === "happening" && (
           <div className={overviewCardClass("happening")} ref={happeningRef}>
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-3">
-                <h2 className="text-lg font-semibold">What's Happening Now</h2>
-                <button type="button" onClick={() => toggleOverviewCard("happening")} title={expandedCard === "happening" ? "Collapse" : "Expand down"} aria-label={expandedCard === "happening" ? "Collapse" : "Expand down"}
-                  className="w-7 h-7 rounded-md flex items-center justify-center hover:opacity-80" style={{ background: "var(--muted)", color: "var(--foreground)" }}>
-                  {expandedCard === "happening" ? <CollapseIcon /> : <ExpandIcon />}
-                </button>
+                <h2 className="text-lg font-semibold">What&apos;s Happening Now</h2>
                 {recentOnlyFilter && (
                   <span className="flex items-center gap-1 text-xs px-2.5 py-1 rounded-full font-medium" style={{ background: "#E1F5EE", color: "#085041" }}>
                     Recent only
@@ -1093,15 +949,12 @@ export default function BrandDashboardPage() {
             </div>
           </div>
 
-        {/* Upcoming Reviews */}
+            )}
+            {activityPanel === "reviews" && (
           <div className={overviewCardClass("reviews")}>
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
               <h2 className="text-lg font-semibold">Upcoming Reviews</h2>
-                <button type="button" onClick={() => toggleOverviewCard("reviews")} title={expandedCard === "reviews" ? "Collapse" : "Expand down"} aria-label={expandedCard === "reviews" ? "Collapse" : "Expand down"}
-                  className="w-7 h-7 rounded-md flex items-center justify-center hover:opacity-80" style={{ background: "var(--muted)", color: "var(--foreground)" }}>
-                  {expandedCard === "reviews" ? <CollapseIcon /> : <ExpandIcon />}
-                </button>
               </div>
               <Link href={`/brands/${brandId}/category-review`} className="text-sm underline">View all</Link>
             </div>
@@ -1155,15 +1008,12 @@ export default function BrandDashboardPage() {
             </div>
           </div>
 
-        {/* Submitted Accounts */}
+            )}
+            {activityPanel === "submitted" && (
           <div className={overviewCardClass("submitted")}>
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
               <h2 className="text-lg font-semibold">Submitted Accounts</h2>
-                <button type="button" onClick={() => toggleOverviewCard("submitted")} title={expandedCard === "submitted" ? "Collapse" : "Expand down"} aria-label={expandedCard === "submitted" ? "Collapse" : "Expand down"}
-                  className="w-7 h-7 rounded-md flex items-center justify-center hover:opacity-80" style={{ background: "var(--muted)", color: "var(--foreground)" }}>
-                  {expandedCard === "submitted" ? <CollapseIcon /> : <ExpandIcon />}
-                </button>
               </div>
               {recentSubmissions.length > 5 && (
                 <Link href={`/brands/${brandId}/retailers?filter=submitted_any`} className="text-sm underline">
@@ -1202,15 +1052,12 @@ export default function BrandDashboardPage() {
             </div>
           </div>
 
-        {/* Authorized Accounts */}
+            )}
+            {activityPanel === "authorized" && (
           <div className={overviewCardClass("authorized")}>
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
               <h2 className="text-lg font-semibold">Authorized Accounts</h2>
-                <button type="button" onClick={() => toggleOverviewCard("authorized")} title={expandedCard === "authorized" ? "Collapse" : "Expand down"} aria-label={expandedCard === "authorized" ? "Collapse" : "Expand down"}
-                  className="w-7 h-7 rounded-md flex items-center justify-center hover:opacity-80" style={{ background: "var(--muted)", color: "var(--foreground)" }}>
-                  {expandedCard === "authorized" ? <CollapseIcon /> : <ExpandIcon />}
-                </button>
               </div>
               <Link href={`/brands/${brandId}/retailers?filter=authorized`} className="text-sm underline">View all</Link>
             </div>
@@ -1218,129 +1065,65 @@ export default function BrandDashboardPage() {
               {topAuthorized.length === 0 ? (
                 <p className="text-sm text-gray-600 mt-4">No authorized accounts loaded yet.</p>
               ) : (
-                <div className="space-y-3 mt-4">
-                  {topAuthorized.map((row, index) => {
-                    const headline = row.retailer_name ?? "Unknown";
-                    return (
-                      <Link
-                        key={`${row.retailer_id ?? "no-retailer"}-${index}`}
-                        href={`/brands/${brandId}/retailers?filter=authorized`}
-                        className="block border rounded-lg p-3 hover:bg-gray-50"
-                      >
-                        <div className="font-medium">{headline}</div>
-                        <div className="text-sm text-gray-600 mt-1">
-                          {row.authorized_item_count} items · {row.authorized_upc_count} UPCs
-                        </div>
-                      </Link>
-                    );
-                  })}
+                <div className="mt-4 overflow-clip rounded-lg" style={{ border: "1px solid #c9d4dc" }}>
+                  <table className="w-full text-sm">
+                    <thead className="sticky top-0 z-10">
+                      <tr style={{ background: "#123b52", color: "#fff" }}>
+                        <th className="px-3 py-2 text-left text-xs font-semibold">Retailer</th>
+                        <th className="px-3 py-2 text-right text-xs font-semibold w-24">Items</th>
+                        <th className="px-3 py-2 text-right text-xs font-semibold w-24">UPCs</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {topAuthorized.map((row, index) => (
+                        <tr
+                          key={`${row.retailer_id ?? "no-retailer"}-${index}`}
+                          className="cursor-pointer transition hover:bg-[#e6edf1]"
+                          style={{ background: index % 2 ? "#f3f6f8" : "var(--card)", borderTop: "1px solid #e2e8f0" }}
+                          onClick={() => router.push(`/brands/${brandId}/retailers?filter=authorized`)}
+                        >
+                          <td className="px-3 py-2 font-medium" style={{ color: "#123b52" }}>{row.retailer_name ?? "Unknown"}</td>
+                          <td className="px-3 py-2 text-right font-semibold tabular-nums" style={{ color: "#0D9488" }}>{row.authorized_item_count}</td>
+                          <td className="px-3 py-2 text-right font-semibold tabular-nums" style={{ color: "#0D9488" }}>{row.authorized_upc_count}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               )}
             </div>
           </div>
-      </div>
-
-
-      {/* ── Upcoming Promotions ───────────────────────────────────────────── */}
-      {upcomingPromos.length > 0 && (
-        <div className="border rounded-xl p-4">
+            )}
+            {activityPanel === "promos" && (
+        <div className="flex flex-col min-h-0 h-full overflow-y-auto">
           <div className="flex items-center justify-between">
             <h2 className="text-lg font-semibold">Upcoming Promotions</h2>
             <Link href={`/promotions?brand=${brandId}`} className="text-sm underline">View all</Link>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 mt-4">
-            {upcomingPromos.map((promo) => (
-              <div key={promo.id} className="border rounded-lg p-3" style={{ borderLeft: "3px solid #f59e0b" }}>
-                <div className="font-medium text-sm">{promo.retailer_name || "Retailer"}</div>
-                {promo.promo_name && <div className="text-xs text-gray-700 mt-0.5">{promo.promo_name}</div>}
-                {promo.promo_type && <div className="text-xs text-gray-500">{promo.promo_type}</div>}
-                <div className="text-xs text-gray-600 mt-1">
-                  {prettyDate(promo.start_date)}{promo.end_date ? ` – ${prettyDate(promo.end_date)}` : ""}
+          <div className="space-y-1.5 mt-4">
+            {upcomingPromos.map((promo) => {
+              const detail = [promo.promo_name, promo.promo_type].filter(Boolean).join(" · ");
+              return (
+                <div key={promo.id} className="flex items-center gap-3 rounded-lg px-3 py-2"
+                  style={{ background: "#f3f6f8", border: "1px solid #c9d4dc", borderLeft: "3px solid #D97706" }}>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-semibold truncate" style={{ color: "#123b52" }}>{promo.retailer_name || "Retailer"}</div>
+                    {detail && <div className="text-xs truncate" style={{ color: "var(--muted-foreground)" }} title={detail}>{detail}</div>}
+                  </div>
+                  <div className="shrink-0 text-xs font-semibold whitespace-nowrap" style={{ color: "#D97706" }}>
+                    {prettyDate(promo.start_date)}{promo.end_date ? ` – ${prettyDate(promo.end_date)}` : ""}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
-      )}
-
+            )}
+          </div>
+        </SheetContent>
+      </Sheet>
 
     </div>
   );
 }
 
-// ─── SummaryCard ───────────────────────────────────────────────────────────
-
-function SummaryCard({
-  label,
-  value,
-  href,
-  highlight,
-  onHighlightClick,
-  accentColor,
-  accentFg,
-}: {
-  label: string;
-  value: number;
-  href: string;
-  highlight?: boolean;
-  onHighlightClick?: () => void;
-  accentColor?: string;
-  accentFg?: string;
-}) {
-  if (highlight && value > 0) {
-    return (
-      <button
-        onClick={onHighlightClick}
-        className="rounded-lg px-3 py-2.5 w-full text-left transition flex items-center gap-2.5"
-        style={{ background: "#E1F5EE", border: "1px solid #5DCAA5" }}
-      >
-        <span className="text-3xl font-bold leading-none" style={{ color: "#085041" }}>{value}</span>
-        <span className="flex flex-col items-start gap-0.5 min-w-0">
-          <span className="text-sm leading-tight" style={{ color: "#0F6E56" }}>{label}</span>
-          <span
-            className="text-[10px] font-semibold px-2 py-0.5 rounded-full"
-            style={{ background: "#9FE1CB", color: "#085041" }}
-          >
-            NEW
-          </span>
-        </span>
-      </button>
-    );
-  }
-
-  if (accentColor && value > 0) {
-    return (
-      <Link
-        href={href}
-        className="rounded-lg px-3 py-2.5 transition flex items-center gap-2.5"
-        style={{ background: accentColor, border: `1px solid ${accentColor}` }}
-      >
-        <span className="text-3xl font-bold leading-none" style={{ color: accentFg }}>{value}</span>
-        <span className="text-sm leading-tight" style={{ color: accentFg, opacity: 0.85 }}>{label}</span>
-      </Link>
-    );
-  }
-
-  return (
-    <Link href={href} className="border rounded-lg px-3 py-2.5 hover:bg-gray-50 transition flex items-center gap-2.5">
-      <span className="text-3xl font-bold leading-none">{value}</span>
-      <span className="text-sm leading-tight text-gray-600">{label}</span>
-    </Link>
-  );
-}
-
-function ExpandIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M7 7l5 5 5-5M7 13l5 5 5-5" />
-    </svg>
-  );
-}
-
-function CollapseIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M17 11l-5-5-5 5M17 17l-5-5-5 5" />
-    </svg>
-  );
-}

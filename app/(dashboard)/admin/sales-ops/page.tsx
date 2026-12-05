@@ -595,7 +595,16 @@ function PersonCard({
     <div className="rounded-2xl overflow-hidden" style={{ border: "1px solid var(--border)", background: "var(--card)" }}>
       {/* Title bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3" style={{ background: DARK_TEAL, color: "#fff" }}>
-        <div className="text-2xl font-semibold truncate">{person.full_name}</div>
+        {/* Person: icon, name and role in the title bar */}
+        <div className="flex min-w-0 items-center gap-3">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full" style={{ background: MINT, color: DARK_TEAL }}>
+            <PersonIcon size={24} />
+          </div>
+          <div className="min-w-0">
+            <div className="text-2xl font-semibold leading-tight truncate">{person.full_name}</div>
+            <div className="text-xs capitalize" style={{ color: "#cfe9e1" }}>{person.role}</div>
+          </div>
+        </div>
         <div className="flex flex-wrap items-center gap-2">
           <button type="button" className={barBtn} style={barBtnStyle(view === "brand" && showUpdForm)} onClick={openUpdateForm}
             aria-expanded={view === "brand" && showUpdForm}>
@@ -618,16 +627,6 @@ function PersonCard({
       <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.4fr)]">
         {/* Left: person details + upcoming tasks */}
         <div className="p-5 space-y-5 min-w-0 lg:border-r lg:max-h-[58vh] lg:overflow-y-auto" style={{ borderColor: "var(--border)" }}>
-          <div className="flex items-center gap-4">
-            <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full" style={{ background: DARK_TEAL, color: "#fff" }}>
-              <PersonIcon size={34} />
-            </div>
-            <div className="min-w-0">
-              <div className="text-2xl font-semibold leading-tight text-foreground">{person.full_name}</div>
-              <div className="text-sm text-muted-foreground capitalize">{person.role}</div>
-            </div>
-          </div>
-
           <div className="flex gap-2">
             {stat("Open tasks", openTasks.length)}
             {stat("Overdue", <span className={overdueCount ? "text-red-600" : ""}>{overdueCount}</span>)}

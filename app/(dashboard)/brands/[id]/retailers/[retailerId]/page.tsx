@@ -5,6 +5,8 @@ import { useEffect, useMemo, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { supabase } from "@/lib/supabaseClient";
+import ViewAsToggle from "@/components/brands/ViewAsToggle";
+import { useViewAsClient, effectiveRole } from "@/lib/viewAsClient";
 
 type Brand = { id: string; name: string; message_notifications_enabled: boolean };
 
@@ -117,7 +119,10 @@ export default function BrandRetailerMessagesPage() {
 
   const [brand, setBrand] = useState<Brand | null>(null);
   const [retailer, setRetailer] = useState<Retailer | null>(null);
-  const [role, setRole] = useState<Role>(null);
+  const [realRole, setRole] = useState<Role>(null);
+  // Admins can flip the brand pages to the client view (toggle next to the brand name).
+  const [viewAsClient] = useViewAsClient();
+  const role: Role = effectiveRole(realRole, viewAsClient);
   const [tab, setTab] = useState<Visibility>("client");
 
   const [messages, setMessages] = useState<MessageRow[]>([]);
@@ -840,7 +845,10 @@ const clientTimeline = useMemo<ClientTimelineItem[]>(() => {
           ← Back to Brand Retailers
         </Link>
 
-        <h1 className="text-2xl font-bold mt-2">{title}</h1>
+        <div className="mt-2 flex flex-wrap items-center gap-3">
+          <h1 className="text-2xl font-bold">{title}</h1>
+          <ViewAsToggle realRole={realRole} />
+        </div>
         {retailer?.banner ? <p className="text-gray-500">{retailer.name}</p> : null}
         {status && (
           <p

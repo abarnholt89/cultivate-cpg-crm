@@ -8,6 +8,8 @@ import { logActivity } from "@/lib/logActivity";
 import { Combobox } from "@/components/ui/combobox";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { loadCategoryOptions } from "@/components/brands/CategoryPicker";
+import { useBrandHeaderSlot } from "@/components/brands/BrandHeaderContext";
+import { useViewAsClient } from "@/lib/viewAsClient";
 
 type Brand = { id: string; name: string; message_notifications_enabled: boolean };
 
@@ -411,9 +413,9 @@ function BrandRetailersInner() {
   // role (used when saving); isRepOrAdmin drives what is shown, so it is off in the preview.
   // "" = admin view; "__client__" = a client with no one picked; otherwise a client's user id.
   // Every client of a brand sees the same page, so the pick only names whose view it is.
-  const [clientPreviewId, setClientPreviewId] = useState("");
+  const [viewAsClient] = useViewAsClient();
   const [brandClients, setBrandClients] = useState<{ id: string; name: string }[]>([]);
-  const clientPreview = clientPreviewId !== "";
+  const clientPreview = role === "admin" && viewAsClient;
   const isStaff = role === "admin" || role === "rep";
   const isRepOrAdmin = isStaff && !(role === "admin" && clientPreview);
 
@@ -436,7 +438,6 @@ function BrandRetailersInner() {
     })();
     return () => { cancelled = true; };
   }, [role, brandId]);
-  const previewClientName = brandClients.find((c) => c.id === clientPreviewId)?.name ?? "";
 
   // Message sender → role, for the client chat box (team on the right, client on the left).
   const [senderRoles, setSenderRoles] = useState<Record<string, string>>({});
@@ -1719,6 +1720,8 @@ function BrandRetailersInner() {
   }
 
   const brandName = useMemo(() => brand?.name ?? "Brand", [brand]);
+  // Shared brand header (in the brand layout): keep this page's brand name in step after a rename.
+  useBrandHeaderSlot({ onRenamed: (name) => setBrand((b) => (b ? { ...b, name } : b)) });
 
   const filteredRetailers = useMemo(() => {
     const t = todayISO();
@@ -1917,7 +1920,8 @@ function BrandRetailersInner() {
                         </div>
                       );
                     };
-                    const me = !isRepOrAdmin && clientPreview ? clientPreviewId : userId;
+                    // In the admin's client view nobody is "me": messages sit by sender role.
+                    const me = clientPreview ? "" : userId;
                     const thread = [...(isInternal ? internalMsgs : clientMsgs)].sort((a, b) => (a.created_at ?? "").localeCompare(b.created_at ?? ""));
                     const fmtWhen = (v: string) => {
                       const d = new Date(v);
@@ -3290,74 +3294,7 @@ function BrandRetailersInner() {
   const listRetailers = myRetailer ? filteredRetailers.filter((r) => r.id !== myRetailer.id) : filteredRetailers;
 
   return (
-    <div className="p-6 space-y-6">
-      {role === "admin" && clientPreview && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg px-4 py-2.5 text-sm"
-          style={{ background: "#123b52", color: "#fff", borderLeft: "4px solid #78f5cd" }}>
-          <span>
-            <span className="font-semibold" style={{ color: "#78f5cd" }}>Client view{previewClientName ? `: ${previewClientName}` : ""}.</span>{" "}
-            This is what {previewClientName || "the brand's client"} sees. Anything you send or change here still saves as you.
-          </span>
-          <button type="button" onClick={() => setClientPreviewId("")}
-            className="rounded-md px-3 py-1 text-xs font-semibold" style={{ background: "#78f5cd", color: "#123b52" }}>
-            Back to admin view
-          </button>
-        </div>
-      )}
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <Link className="underline text-sm" href={`/brands/${brandId}`} style={{ color: "var(--muted-foreground)" }}>
-            ← Back to Brand
-          </Link>
-          <h1 className="text-3xl font-bold mt-2" style={{ color: "var(--foreground)" }}>{brandName} — Retailers</h1>
-          <div className="text-sm mt-1" style={{ color: "var(--muted-foreground)" }}>
-            Showing <span className="font-semibold">{filteredRetailers.length}</span> of{" "}
-            <span className="font-semibold">{retailers.length}</span> retailers
-          </div>
-          {status && <p className="mt-2 text-sm text-red-600">{status}</p>}
-          {role === "admin" && (
-            <label className="mt-3 inline-flex items-center gap-2 text-sm">
-              <span className="font-semibold" style={{ color: "#123b52" }}>View as</span>
-              <select
-                value={clientPreviewId}
-                onChange={(e) => setClientPreviewId(e.target.value)}
-                className="rounded-md px-2 py-1.5 text-sm min-w-[220px]"
-                style={clientPreview
-                  ? { background: "#123b52", color: "#78f5cd", border: "1px solid #123b52" }
-                  : { background: "var(--card)", color: "#123b52", border: "1px solid #123b52" }}
-              >
-                <option value="">Admin (me)</option>
-                {brandClients.length > 0 ? (
-                  <optgroup label="Clients">
-                    {brandClients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-                  </optgroup>
-                ) : (
-                  <option value="__client__">Client (no client accounts yet)</option>
-                )}
-              </select>
-            </label>
-          )}
-        </div>
-
-        <div className="flex gap-2 text-sm flex-wrap">
-          <Link href={`/brands/${brandId}`} className="px-3 py-1.5 rounded border hover:bg-gray-50">
-            Overview
-          </Link>
-          <span className="px-3 py-1.5 rounded border text-white" style={{ background: "var(--foreground)" }}>
-            Retailers
-          </span>
-          <Link href={`/brands/${brandId}/products`} className="px-3 py-1.5 rounded border hover:bg-gray-50">
-            Products
-          </Link>
-          <Link href={`/brands/${brandId}/category-review`} className="px-3 py-1.5 rounded border hover:bg-gray-50">
-            Category Review
-          </Link>
-          <Link href={`/promotions?brand=${brandId}`} className="px-3 py-1.5 rounded border hover:bg-gray-50">
-            Promotions
-          </Link>
-        </div>
-      </div>
-
+    <div className="space-y-6">
       {isRepOrAdmin && (
         <div className="rounded-2xl p-4 lg:p-5 grid grid-cols-1 md:grid-cols-[220px_minmax(0,1fr)] gap-5 items-start"
           style={{ border: "1px solid var(--border)", background: "var(--muted)" }}>
@@ -3409,17 +3346,29 @@ function BrandRetailersInner() {
         </div>
       )}
 
+      {/* Team: the count above the filter bar. Clients get it inside their compact filter row. */}
+      {isRepOrAdmin && (
+        <div className="text-sm" style={{ color: "var(--muted-foreground)" }}>
+          Showing <span className="font-semibold">{filteredRetailers.length}</span> of{" "}
+          <span className="font-semibold">{retailers.length}</span> retailers
+        </div>
+      )}
+      {status && <p className="-mt-4 text-sm text-red-600">{status}</p>}
+
       <div
         style={{
           position: "sticky",
           top: 0,
           zIndex: 20,
           // Reps/admins: dark teal so the filters stand out under the My Retailers card.
-          background: isRepOrAdmin ? "#123b52" : "var(--background)",
-          marginLeft: "-24px",
-          marginRight: "-24px",
-          padding: "12px 24px",
+          background: isRepOrAdmin ? "#123b52" : "var(--card)",
+          // Full width of the tab panel (it has 16px padding).
+          marginLeft: "-16px",
+          marginRight: "-16px",
+          padding: isRepOrAdmin ? "12px 16px" : "6px 16px",
           borderBottom: isRepOrAdmin ? "3px solid #78f5cd" : "1px solid var(--border)",
+          // Clients: a slim filter row, so the retailer cards start higher.
+          ...(isRepOrAdmin ? {} : { marginTop: "-12px", marginBottom: "-8px" }),
         }}
       >
         {isRepOrAdmin && (
@@ -3427,10 +3376,15 @@ function BrandRetailersInner() {
             All retailers · filter
           </div>
         )}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          <div className="relative">
+        <div className={isRepOrAdmin ? "grid grid-cols-1 md:grid-cols-3 gap-3" : "flex flex-wrap items-center gap-2 [&_select]:!w-44 [&_select]:!py-1 [&_select]:!text-xs [&_select]:!rounded-md"}>
+          {!isRepOrAdmin && (
+            <span className="mr-1 text-xs whitespace-nowrap" style={{ color: "var(--muted-foreground)" }}>
+              <span className="font-semibold" style={{ color: "#123b52" }}>{filteredRetailers.length}</span> of {retailers.length} retailers
+            </span>
+          )}
+          <div className={isRepOrAdmin ? "relative" : "relative w-56"}>
             <input
-              className="rounded-lg px-3 py-2 pr-8 w-full text-sm focus:outline-none focus:ring-2"
+              className={isRepOrAdmin ? "rounded-lg px-3 py-2 pr-8 w-full text-sm focus:outline-none focus:ring-2" : "rounded-md px-2.5 py-1 pr-7 w-full text-xs focus:outline-none focus:ring-2"}
               style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--foreground)" }}
               placeholder="Search retailers…"
               value={query}

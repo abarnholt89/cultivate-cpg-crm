@@ -6,7 +6,7 @@ import BulkAddSheet from "@/components/promotions/BulkAddSheet";
 import AddPromotionSheet, { type AddPromotionInitial } from "@/components/promotions/AddPromotionSheet";
 import { Combobox } from "@/components/ui/combobox";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useParams, useSearchParams } from "next/navigation";
 import * as XLSX from "xlsx";
 import { exportPromoMatrixExcel } from "@/lib/promoMatrixExport";
 import PromoMatrixGrouped from "@/components/promotions/PromoMatrixGrouped";
@@ -153,12 +153,13 @@ const FILTER_ARROW: React.CSSProperties = {
   backgroundPosition: "right 12px center",
   backgroundSize: "8px 5px",
 };
-function FilterCombo({ value, onSelect, allLabel, options, width }: {
+function FilterCombo({ value, onSelect, allLabel, options, width, compact }: {
   value: string;
   onSelect: (v: string) => void;
   allLabel: string;
   options: { value: string; label: string }[];
   width: string;
+  compact?: boolean; // smaller, for the brand tab toolbar
 }) {
   return (
     <Combobox
@@ -168,8 +169,9 @@ function FilterCombo({ value, onSelect, allLabel, options, width }: {
       options={[{ value: "all", label: allLabel }, ...options]}
       placeholder={allLabel}
       emptyText="No matches"
-      inputClassName="h-9 rounded-lg pl-3 pr-8 text-sm md:text-sm shadow-none"
+      inputClassName={compact ? "h-8 rounded-md pl-2 pr-6 text-xs md:text-xs shadow-none" : "h-9 rounded-lg pl-3 pr-8 text-sm md:text-sm shadow-none"}
       inputStyle={FILTER_ARROW}
+      placement={compact ? "right" : "below"} // in the brand tab's Filters box: list opens beside the box
     />
   );
 }
@@ -480,7 +482,12 @@ function groupRetailerActivations(rows: PromotionRow[]): RetailerGroup[] {
 
 function PromotionsInner() {
   const searchParams = useSearchParams();
-  const brandIdParam = searchParams.get("brand");
+  // Opened as a brand tab (/brands/{id}/promotions): the brand comes from the route and the
+  // page sits inside the shared brand header, so it drops its own title and brand filter.
+  const routeParams = useParams();
+  const routeBrandId = typeof routeParams?.id === "string" ? routeParams.id : null;
+  const embedded = !!routeBrandId;
+  const brandIdParam = routeBrandId ?? searchParams.get("brand");
   const addParam = searchParams.get("add");
 
   const [role, setRole] = useState<Role>(null);
@@ -499,7 +506,6 @@ function PromotionsInner() {
   const [expandedPromoGroups, setExpandedPromoGroups] = useState<Record<string, boolean>>({});
 
   // Filters
-  const [yearFilter, setYearFilter] = useState("all");
   const [brandFilter, setBrandFilter] = useState("all");
   const [retailerFilter, setRetailerFilter] = useState("all");
   const [monthFilter, setMonthFilter] = useState("all");
@@ -507,6 +513,7 @@ function PromotionsInner() {
   const [repFilter, setRepFilter] = useState("all");
   const [scopeFilter, setScopeFilter] = useState("all");
   const [hideEdlp, setHideEdlp] = useState(true); // Feature 1
+  const [filtersOpen, setFiltersOpen] = useState(false); // brand tab: filters drop-down
   const [showOis, setShowOis] = useState(false);
 
   // Inline edit + delete
@@ -646,13 +653,14 @@ function PromotionsInner() {
     if (brandFilter !== "all") rows = rows.filter((r) => r.brand_name === brandFilter);
     if (retailerFilter !== "all") rows = rows.filter((r) => r.retailer_name === retailerFilter);
     if (monthFilter !== "all") rows = rows.filter((r) => String(r.promo_month) === monthFilter);
-    if (yearFilter !== "all") rows = rows.filter((r) => String(r.promo_year) === yearFilter);
+    // The clickable years in the toolbar (calYear) set the year for both views.
+    rows = rows.filter((r) => r.promo_year === calYear);
     if (statusFilter !== "all") rows = rows.filter((r) => r.promo_status === statusFilter);
     if (repFilter !== "all") rows = rows.filter((r) => (r.cultivate_rep || "") === repFilter);
     if (scopeFilter === "distributor") rows = rows.filter(isDistributorRow);
     else if (scopeFilter === "retailer") rows = rows.filter((r) => !isDistributorRow(r));
     setFiltered(rows);
-  }, [promotionsActive, brandFilter, retailerFilter, monthFilter, yearFilter, statusFilter, repFilter, scopeFilter]);
+  }, [promotionsActive, brandFilter, retailerFilter, monthFilter, statusFilter, repFilter, scopeFilter, calYear]);
 
   // ── Filter options ─────────────────────────────────────────────────────────
 
@@ -1310,13 +1318,46 @@ function PromotionsInner() {
       return (
         <tr
           key={group.key}
-          className={`border-b cursor-pointer hover:bg-gray-50 ${isOpen ? "bg-gray-50" : ""}`}
-          onClick={() => { setPanelRetailerKey(group.key); setRetailerPanelOpen(true); }}
+          className={`group cursor-pointer transition-colors hover:bg-[#e6f7f3] ${isOpen ? "bg-[#e6f7f3]" : "bg-white"}`}
+          style={{ borderBottom: "1px solid #e2e8f0" }}
+          onClick={() => {
+            setPanelRetailerKey(group.key);
+            // Open the brand's promotions right away on the brand tab (or when there's only one brand).
+            const bgs = visibleBrandGroupsOf(group);
+            if (embedded || bgs.length === 1) {
+              setExpandedBrands((prev) => ({ ...prev, ...Object.fromEntries(bgs.map((b) => [b.key, true])) }));
+            }
+            setRetailerPanelOpen(true);
+          }}
         >
-          <td className="px-4 py-3"><div className="font-medium">{group.retailer_banner || group.retailer_name}</div>{group.distributors.length > 0 ? <div className="text-xs text-gray-500">{group.distributors.join(" · ")}</div> : null}</td>
-          <td className="px-4 py-3"><div className="font-medium">{promoCount} Promotion{promoCount === 1 ? "" : "s"}</div><div className="text-xs text-gray-500">{skuCount} SKU{skuCount === 1 ? "" : "s"} total</div></td>
-          <td className="px-4 py-3"><div className="font-medium">{brandCount} Brand{brandCount === 1 ? "" : "s"}</div><div className="text-xs text-gray-500">Click to view brands on deal</div></td>
-          <td className="px-4 py-3">—</td><td className="px-4 py-3">—</td><td className="px-4 py-3">—</td><td className="px-4 py-3">—</td><td className="px-4 py-3">—</td>
+          <td className="px-4 py-3" style={{ borderLeft: isOpen ? "3px solid #78f5cd" : "3px solid transparent" }}>
+            <div className="font-semibold" style={{ color: "#123b52" }}>{group.retailer_banner || group.retailer_name}</div>
+            {group.distributors.length > 0 ? (
+              <div className="mt-1 flex flex-wrap gap-1">
+                {group.distributors.map((d) => (
+                  <span key={d} className="rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide" style={{ background: "#f1f5f9", color: "#475569" }}>{d}</span>
+                ))}
+              </div>
+            ) : null}
+          </td>
+          <td className="px-4 py-3">
+            <div className="flex items-baseline gap-1.5">
+              <span className="text-lg font-bold leading-none" style={{ color: "#0D9488" }}>{promoCount}</span>
+              <span className="text-sm" style={{ color: "#123b52" }}>Promotion{promoCount === 1 ? "" : "s"}</span>
+            </div>
+            <div className="mt-0.5 text-xs text-muted-foreground">{skuCount} SKU{skuCount === 1 ? "" : "s"}</div>
+          </td>
+          {!embedded && (
+            <td className="px-4 py-3">
+              <div className="text-sm font-medium" style={{ color: "#123b52" }}>{brandCount} Brand{brandCount === 1 ? "" : "s"}</div>
+            </td>
+          )}
+          <td className="w-28 px-4 py-3 text-right">
+            <span className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold transition group-hover:opacity-100" style={{ background: "#123b52", color: "#fff" }}>
+              View
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
+            </span>
+          </td>
         </tr>
       );
     });
@@ -1581,7 +1622,7 @@ function PromotionsInner() {
     const MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
     // Retailer / Brand / SKU are narrow; long names wrap onto a second line instead of widening the column.
     const RETAILER_W = 130;
-    const BRAND_W = 110;
+    const BRAND_W = 170;
     const SKU_W = 180;
     const UPC_W = 130;
 
@@ -1659,20 +1700,20 @@ function PromotionsInner() {
       return (
         <thead>
           <tr style={{ background: hdrBg }}>
-            <th className="px-3 py-2 text-left align-middle font-semibold whitespace-nowrap sticky left-0" style={{ background: hdrBg, color: "rgba(255,255,255,0.8)", zIndex: 3 }}>
+            <th className="px-3 py-2 text-left align-middle font-semibold whitespace-nowrap sticky left-0 top-0" style={{ background: hdrBg, color: "rgba(255,255,255,0.8)", zIndex: 4 }}>
               {firstColLabel}
             </th>
-            <th className="px-3 py-2 text-left align-middle font-semibold whitespace-nowrap sticky" style={{ background: hdrBg, color: "rgba(255,255,255,0.8)", left: RETAILER_W, zIndex: 3 }}>
+            <th className="px-3 py-2 text-left align-middle font-semibold whitespace-nowrap sticky top-0" style={{ background: hdrBg, color: "rgba(255,255,255,0.8)", left: RETAILER_W, zIndex: 4 }}>
               Brand
             </th>
-            <th className="px-3 py-2 text-left align-middle font-semibold whitespace-nowrap sticky" style={{ background: hdrBg, color: "rgba(255,255,255,0.8)", left: RETAILER_W + BRAND_W, zIndex: 3 }}>
+            <th className="px-3 py-2 text-left align-middle font-semibold whitespace-nowrap sticky top-0" style={{ background: hdrBg, color: "rgba(255,255,255,0.8)", left: RETAILER_W + BRAND_W, zIndex: 4 }}>
               SKU
             </th>
-            <th className="px-3 py-2 text-left align-middle font-semibold whitespace-nowrap sticky" style={{ background: hdrBg, color: "rgba(255,255,255,0.8)", left: RETAILER_W + BRAND_W + SKU_W, zIndex: 3 }}>
+            <th className="px-3 py-2 text-left align-middle font-semibold whitespace-nowrap sticky top-0" style={{ background: hdrBg, color: "rgba(255,255,255,0.8)", left: RETAILER_W + BRAND_W + SKU_W, zIndex: 4 }}>
               Unit UPC
             </th>
             {MONTHS.map((m) => (
-              <th key={m} className="px-3 py-2 text-center align-middle font-semibold whitespace-nowrap" style={{ color: "rgba(255,255,255,0.8)" }}>
+              <th key={m} className="px-3 py-2 text-center align-middle font-semibold whitespace-nowrap sticky top-0" style={{ background: hdrBg, color: "rgba(255,255,255,0.8)", zIndex: 2 }}>
                 {monthLabel(m)}
               </th>
             ))}
@@ -1683,52 +1724,6 @@ function PromotionsInner() {
 
     return (
       <div className="space-y-4">
-        {/* Year selector + Export + OI toggle */}
-        <div className="flex items-center gap-3 flex-wrap">
-          <label className="text-sm text-muted-foreground">Year:</label>
-          <div className="flex gap-1">
-            {years.map((y) => (
-              <button
-                key={y}
-                onClick={() => setCalYear(y)}
-                className={`px-3 py-1 rounded text-sm ${calYear === y ? "font-semibold text-white" : "text-muted-foreground border border-border hover:bg-secondary"}`}
-                style={calYear === y ? { background: "var(--foreground)" } : {}}
-              >
-                {y}
-              </button>
-            ))}
-          </div>
-          {matrixData.length > 0 && (
-            <span className="text-xs text-muted-foreground ml-2">
-              {matrixData.length} retailer{matrixData.length !== 1 ? "s" : ""}
-            </span>
-          )}
-          {(role === "admin" || role === "rep") && (
-            <label className="flex items-center gap-2 text-sm text-muted-foreground cursor-pointer select-none ml-2">
-              <input type="checkbox" checked={showOis} onChange={(e) => setShowOis(e.target.checked)} />
-              Show OIs
-            </label>
-          )}
-          <div className="ml-auto">
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button
-                  disabled={styledExporting}
-                  className="inline-flex items-center gap-2 px-4 py-1.5 rounded-lg text-sm font-medium transition-colors hover:opacity-90 disabled:opacity-50"
-                  style={{ background: "#123b52", color: "#78f5cd" }}
-                >
-                  {styledExporting ? "Exporting…" : "Export"}
-                  <svg width="10" height="6" viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem onSelect={() => exportToExcel()}>Export to CSV (Old Style)</DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => exportStyled()}>Export to Excel (New Style)</DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
-        </div>
-
         {/* Matrix sub-tabs */}
         <div role="tablist" className="flex gap-2 border-b" style={{ borderColor: "var(--border)" }}>
           {([["raw", "Raw View"], ["grouped", "By Distributor and Retailer"]] as const).map(([key, label]) => (
@@ -1760,7 +1755,7 @@ function PromotionsInner() {
         ) : (<>
         {/* Distributor OI section */}
         {(showOis || role === "client") && oiMatrixData.length > 0 && (
-          <div className="overflow-x-auto rounded-xl border" style={{ borderColor: "#7c5a2e" }}>
+          <div className="overflow-auto rounded-xl border" style={{ borderColor: "#7c5a2e", maxHeight: "72vh" }}>
             <table className="text-xs" style={{ minWidth: "max-content", width: "100%", borderCollapse: "collapse" }}>
               <colgroup>
                 <col style={{ width: RETAILER_W, minWidth: RETAILER_W }} />
@@ -1798,7 +1793,7 @@ function PromotionsInner() {
         {matrixData.length === 0 ? (
           <p className="text-sm text-muted-foreground">No retailer promotions found for {calYear}.</p>
         ) : (
-          <div className="overflow-x-auto rounded-xl border border-border">
+          <div className="overflow-auto rounded-xl border border-border" style={{ maxHeight: "72vh" }}>
             <table className="text-xs" style={{ minWidth: "max-content", width: "100%", borderCollapse: "collapse" }}>
               <colgroup>
                 <col style={{ width: RETAILER_W, minWidth: RETAILER_W }} />
@@ -1832,10 +1827,46 @@ function PromotionsInner() {
 
   const subNavBrand = brandIdParam ? allBrands.find((b) => b.id === brandIdParam) ?? null : null;
 
+  const filterControls = (
+    <>
+        {!embedded && (
+          <FilterCombo compact width="w-full" value={brandFilter} onSelect={setBrandFilter} allLabel="All Brands"
+            options={brands.map((b) => ({ value: b, label: b }))} />
+        )}
+        <FilterCombo compact width="w-full" value={retailerFilter} onSelect={setRetailerFilter} allLabel="All Retailers"
+          options={retailers.map((r) => ({ value: r, label: r }))} />
+        <FilterCombo compact width="w-full" value={monthFilter} onSelect={setMonthFilter} allLabel="All Months"
+          options={Array.from({ length: 12 }, (_, i) => i + 1).map((m) => ({ value: String(m), label: monthLabel(m) }))} />
+        <FilterCombo compact width="w-full" value={statusFilter} onSelect={setStatusFilter} allLabel="All Statuses"
+          options={statuses.map((st) => ({ value: st, label: st }))} />
+        <FilterCombo compact width="w-full" value={scopeFilter} onSelect={setScopeFilter} allLabel="All Scopes"
+          options={[{ value: "retailer", label: "Retailer" }, { value: "distributor", label: "Distributor" }]} />
+        {(role === "admin" || role === "rep") && (
+          <FilterCombo compact width="w-full" value={repFilter} onSelect={setRepFilter} allLabel="All Reps"
+            options={reps.map((r) => ({ value: r, label: r }))} />
+        )}
+    </>
+  );
+
+  // Brand-tab toolbar icon; its name shows right under it on hover.
+  const toolIcon = (title: string, onClick: () => void, path: React.ReactNode, disabled?: boolean) => (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      aria-label={title}
+      className="group relative flex h-8 w-8 items-center justify-center rounded-md transition hover:opacity-90 disabled:opacity-50"
+      style={{ background: "#123b52", color: "#fff" }}
+    >
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{path}</svg>
+      <span role="tooltip" className="pointer-events-none absolute left-1/2 top-full z-40 mt-1.5 -translate-x-1/2 whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-medium opacity-0 shadow-md transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" style={{ background: "#123b52", color: "#fff" }}>{title}</span>
+    </button>
+  );
+
   return (
-    <div className="p-6 space-y-6">
-      {/* Brand sub-nav */}
-      {subNavBrand && (
+    <div className={embedded ? "space-y-6" : "p-6 space-y-6"}>
+      {/* Brand sub-nav (old /promotions?brand= links; the brand tab uses the shared header) */}
+      {subNavBrand && !embedded && (
         <div className="flex gap-2 text-sm flex-wrap">
           <Link href={`/brands/${subNavBrand.id}`} className="px-3 py-1.5 rounded border hover:bg-gray-50">
             Overview
@@ -1855,36 +1886,120 @@ function PromotionsInner() {
         </div>
       )}
 
-      {/* Header */}
-      <div className="flex flex-wrap items-center gap-3">
-        <h1 className="text-3xl font-bold text-foreground mr-auto">Promotions</h1>
-
-        {/* View toggle */}
-        <div className="flex rounded-lg overflow-hidden border border-border text-sm">
-          <button onClick={() => setViewMode("matrix")} className={`px-4 py-2 ${viewMode === "matrix" ? "font-semibold text-white" : "text-muted-foreground hover:bg-secondary"}`} style={viewMode === "matrix" ? { background: "var(--foreground)" } : {}}>Matrix</button>
-          <button onClick={() => setViewMode("list")} className={`px-4 py-2 ${viewMode === "list" ? "font-semibold text-white" : "text-muted-foreground hover:bg-secondary"}`} style={viewMode === "list" ? { background: "var(--foreground)" } : {}}>List</button>
-        </div>
-
-        {(role === "admin" || role === "rep") && (
-          <>
-            <button onClick={() => openAddPromotion(null)} className="px-4 py-2 rounded-lg text-sm font-medium" style={{ background: "var(--foreground)", color: "var(--background)" }}>
-              + Add Promotion
-            </button>
-            <button onClick={() => setBulkAddOpen(true)} className="px-4 py-2 rounded-lg text-sm border border-border text-muted-foreground hover:text-foreground transition-colors">
-              Bulk Add
-            </button>
-            {role === "admin" && (
+      {/* Brand tab: compact toolbar — Matrix / List switch, then icons with hover names */}
+      {!embedded && <h1 className="text-3xl font-bold text-foreground">Promotions</h1>}
+      {(
+        <div className="flex flex-wrap items-center gap-2">
+          <div role="radiogroup" aria-label="View" className="mr-1 inline-flex items-center gap-0.5 rounded-md p-0.5" style={{ background: "#e2e8f0", border: "1px solid #c9d4dc" }}>
+            {(["matrix", "list"] as const).map((m) => (
               <button
-                onClick={handleSyncStatuses}
-                disabled={syncingStatuses}
-                className="px-4 py-2 rounded-lg text-sm border border-border text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50"
+                key={m}
+                type="button"
+                role="radio"
+                aria-checked={viewMode === m}
+                onClick={() => setViewMode(m)}
+                className="rounded px-3.5 py-1 text-sm font-semibold capitalize transition"
+                style={viewMode === m ? { background: "#123b52", color: "#78f5cd" } : { background: "transparent", color: "#334155" }}
               >
-                {syncingStatuses ? "Syncing…" : "Sync Statuses"}
+                {m}
               </button>
-            )}
-          </>
-        )}
-      </div>
+            ))}
+          </div>
+          {/* All filters in one drop-down behind a filter icon; the badge counts filters in use */}
+          {(() => {
+            const inUse = [retailerFilter, monthFilter, statusFilter, scopeFilter, repFilter].filter((v) => v !== "all").length;
+            const clearAll = () => { setRetailerFilter("all"); setMonthFilter("all"); setStatusFilter("all"); setScopeFilter("all"); setRepFilter("all"); };
+            return (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setFiltersOpen((o) => !o)}
+                  aria-label="Filters"
+                  aria-expanded={filtersOpen}
+                  className="group relative flex h-8 w-8 items-center justify-center rounded-md transition hover:opacity-90"
+                  style={filtersOpen || inUse ? { background: "#0d9488", color: "#fff" } : { background: "#123b52", color: "#fff" }}
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8.5V19l-4 2v-7.5z" /></svg>
+                  {inUse > 0 && <span className="absolute -top-1.5 -right-1.5 rounded-full px-1 text-[9px] font-bold" style={{ background: "#78f5cd", color: "#123b52" }}>{inUse}</span>}
+                  {!filtersOpen && <span role="tooltip" className="pointer-events-none absolute left-1/2 top-full z-40 mt-1.5 -translate-x-1/2 whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-medium opacity-0 shadow-md transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" style={{ background: "#123b52", color: "#fff" }}>Filters</span>}
+                </button>
+                {/* Filters pop-over, opening to the right of the icon */}
+                {filtersOpen && (
+                  <>
+                    <div className="fixed inset-0 z-30" onClick={() => setFiltersOpen(false)} aria-hidden="true" />
+                    <div role="dialog" aria-label="Filters" className="absolute left-full top-0 z-40 ml-2 w-64 space-y-2 rounded-lg border border-border bg-card p-3 shadow-lg"
+                      onKeyDown={(e) => { if (e.key === "Escape") setFiltersOpen(false); }}>
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold uppercase tracking-wide" style={{ color: "#123b52" }}>Filters</span>
+                        {inUse > 0 && <button type="button" onClick={clearAll} className="text-xs underline text-muted-foreground hover:text-foreground">Clear all</button>}
+                      </div>
+                      {filterControls}
+                    </div>
+                  </>
+                )}
+              </div>
+            );
+          })()}
+          {/* Clickable years, then the EDLP/EDLC tick box */}
+          {years.length > 0 && (
+            <div role="radiogroup" aria-label="Year" className="ml-1 flex items-center gap-1">
+              {years.map((y) => (
+                <button
+                  key={y}
+                  type="button"
+                  role="radio"
+                  aria-checked={calYear === y}
+                  onClick={() => setCalYear(y)}
+                  className="h-8 rounded-md px-2.5 text-sm font-semibold transition"
+                  style={calYear === y ? { background: "#123b52", color: "#78f5cd" } : { background: "transparent", color: "#475569", border: "1px solid #c9d4dc" }}
+                >
+                  {y}
+                </button>
+              ))}
+            </div>
+          )}
+          <label className="ml-1 flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none whitespace-nowrap">
+            <input type="checkbox" checked={hideEdlp} onChange={(e) => setHideEdlp(e.target.checked)} />
+            Hide EDLP/EDLC
+          </label>
+          {(role === "admin" || role === "rep") && viewMode === "matrix" && (
+            <label className="ml-1 flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none whitespace-nowrap">
+              <input type="checkbox" checked={showOis} onChange={(e) => setShowOis(e.target.checked)} />
+              Show OIs
+            </label>
+          )}
+          <div className="ml-auto flex items-center gap-1.5">
+          {(role === "admin" || role === "rep") && (
+            <>
+              {toolIcon("Add promotion", () => openAddPromotion(null), <path d="M12 5v14M5 12h14" />)}
+              {toolIcon("Bulk add", () => setBulkAddOpen(true), <><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><path d="M17.5 14v7M14 17.5h7" /></>)}
+              {role === "admin" && toolIcon(syncingStatuses ? "Syncing…" : "Sync statuses", handleSyncStatuses,
+                <><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16" /><path d="M3 12a9 9 0 0 1 15.5-6.2L21 8" /><path d="M21 3v5h-5" /><path d="M3 21v-5h5" /></>, syncingStatuses)}
+            </>
+          )}
+            {/* Export (same choices as the matrix Export button) */}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  disabled={styledExporting}
+                  aria-label="Export"
+                  className="group relative flex h-8 w-8 items-center justify-center rounded-md transition hover:opacity-90 disabled:opacity-50"
+                  style={{ background: "#123b52", color: "#fff" }}
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 3v12" /><path d="m7 10 5 5 5-5" /><path d="M5 21h14" /></svg>
+                  <span role="tooltip" className="pointer-events-none absolute left-1/2 top-full z-40 mt-1.5 -translate-x-1/2 whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-medium opacity-0 shadow-md transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" style={{ background: "#123b52", color: "#fff" }}>{styledExporting ? "Exporting…" : "Export"}</span>
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onSelect={() => exportToExcel()}>Export to CSV (Old Style)</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => exportStyled()}>Export to Excel (New Style)</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        </div>
+      )}
+
 
       {status ? <div className="text-sm text-red-600">{status}</div> : null}
 
@@ -2080,30 +2195,6 @@ function PromotionsInner() {
         </div>
       )}
 
-      {/* Filters */}
-      <div className="flex flex-wrap gap-3 items-center">
-        <FilterCombo width="w-56" value={brandFilter} onSelect={setBrandFilter} allLabel="All Brands"
-          options={brands.map((b) => ({ value: b, label: b }))} />
-        <FilterCombo width="w-56" value={retailerFilter} onSelect={setRetailerFilter} allLabel="All Retailers"
-          options={retailers.map((r) => ({ value: r, label: r }))} />
-        <FilterCombo width="w-40" value={monthFilter} onSelect={setMonthFilter} allLabel="All Months"
-          options={Array.from({ length: 12 }, (_, i) => i + 1).map((m) => ({ value: String(m), label: monthLabel(m) }))} />
-        <FilterCombo width="w-36" value={yearFilter} onSelect={setYearFilter} allLabel="All Years"
-          options={years.map((y) => ({ value: String(y), label: String(y) }))} />
-        <FilterCombo width="w-40" value={statusFilter} onSelect={setStatusFilter} allLabel="All Statuses"
-          options={statuses.map((st) => ({ value: st, label: st }))} />
-        <FilterCombo width="w-40" value={scopeFilter} onSelect={setScopeFilter} allLabel="All Scopes"
-          options={[{ value: "retailer", label: "Retailer" }, { value: "distributor", label: "Distributor" }]} />
-        {(role === "admin" || role === "rep") && (
-          <FilterCombo width="w-48" value={repFilter} onSelect={setRepFilter} allLabel="All Reps"
-            options={reps.map((r) => ({ value: r, label: r }))} />
-        )}
-        {/* Feature 1: EDLP/EDLC toggle */}
-        <label className="flex items-center gap-2 text-sm text-muted-foreground cursor-pointer select-none">
-          <input type="checkbox" checked={hideEdlp} onChange={(e) => setHideEdlp(e.target.checked)} />
-          Hide EDLP/EDLC
-        </label>
-      </div>
 
       {loading ? (
         <div className="text-sm text-muted-foreground">Loading promotions…</div>
@@ -2122,9 +2213,19 @@ function PromotionsInner() {
           <section>
             <h2 className="text-xl font-semibold mb-2">Retailer Activations</h2>
             <p className="text-sm text-gray-500 mb-4">Retailer-specific promotions by account, brand, month, and assortment.</p>
-            <table className="w-full text-sm border rounded-xl">
-              <tbody>{renderRetailerGroups(retailerGroups)}</tbody>
-            </table>
+            <div className="overflow-auto rounded-xl" style={{ border: "2px solid #123b52", maxHeight: "72vh" }}>
+              <table className="w-full text-sm">
+                <thead className="sticky top-0 z-10">
+                  <tr style={{ background: "#123b52", color: "#fff" }}>
+                    <th className="px-4 py-2.5 text-left text-xs font-semibold uppercase tracking-wide">Retailer</th>
+                    <th className="px-4 py-2.5 text-left text-xs font-semibold uppercase tracking-wide">Promotions</th>
+                    {!embedded && <th className="px-4 py-2.5 text-left text-xs font-semibold uppercase tracking-wide">Brands on Deal</th>}
+                    <th className="px-4 py-2.5" />
+                  </tr>
+                </thead>
+                <tbody>{renderRetailerGroups(retailerGroups)}</tbody>
+              </table>
+            </div>
             {renderRetailerPanel()}
           </section>
         </>

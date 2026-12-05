@@ -24,6 +24,8 @@ type ComboboxProps = {
   /** Let people add a value that isn't in the list: typing something new shows
    *  an "Add “…”" choice, which calls onSelect with the typed text. */
   creatable?: boolean
+  /** Float the list beside the box (to its right) instead of under it. */
+  placement?: "below" | "right"
 }
 
 function Combobox({
@@ -37,6 +39,7 @@ function Combobox({
   inputStyle,
   inline = false,
   creatable = false,
+  placement = "below",
 }: ComboboxProps) {
   // A created value isn't in options; show it as typed.
   const selectedLabel = options.find((o) => o.value === value)?.label ?? (creatable ? value : "")
@@ -101,6 +104,16 @@ function Combobox({
         }
       }
       const listMax = 256 // matches max-h-64
+      if (placement === "right") {
+        const width = Math.max(r.width, 220)
+        // To the right of the box, top-aligned; nudged up if it would run off the bottom,
+        // and flipped to the left side if there's no room on the right.
+        const fitsRight = r.right + 6 + width <= window.innerWidth - 8
+        const left = fitsRight ? r.right + 6 : Math.max(8, r.left - 6 - width)
+        const top = Math.max(8, Math.min(r.top, window.innerHeight - listMax - 8))
+        setListPos({ top: top - originTop, left: left - originLeft, minWidth: width, maxWidth: Math.max(width, 420) })
+        return
+      }
       const spaceBelow = window.innerHeight - r.bottom
       const openUp = spaceBelow < listMax + 8 && r.top > spaceBelow
       const width = Math.max(r.width, 220)
@@ -121,7 +134,7 @@ function Combobox({
       window.removeEventListener("scroll", place, true)
       window.removeEventListener("resize", place)
     }
-  }, [open, inline])
+  }, [open, inline, placement])
 
   // Inline mode: when the list opens, scroll the surrounding sheet so all of it shows.
   React.useEffect(() => {

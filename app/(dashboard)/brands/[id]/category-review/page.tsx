@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { supabase } from "@/lib/supabaseClient";
+import { useViewAsClient, effectiveRole } from "@/lib/viewAsClient";
 
 type Role = "admin" | "rep" | "client" | null;
 
@@ -74,9 +75,12 @@ export default function BrandCategoryReviewPage() {
   const idParam = params?.id;
   const brandId = (Array.isArray(idParam) ? idParam[0] : idParam) as string;
 
-  const [role, setRole] = useState<Role>(null);
+  const [realRole, setRole] = useState<Role>(null);
+  // Admins can flip the brand pages to the client view (toggle next to the brand name).
+  const [viewAsClient] = useViewAsClient();
+  const role: Role = effectiveRole(realRole, viewAsClient);
   const [userId, setUserId] = useState<string | null>(null);
-  const [brand, setBrand] = useState<Brand | null>(null);
+  const [, setBrand] = useState<Brand | null>(null);
   const [rows, setRows] = useState<CategoryReviewRow[]>([]);
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(new Set());
   const [dateOverrides, setDateOverrides] = useState<Record<string, DateOverrideRow>>({});
@@ -342,154 +346,110 @@ export default function BrandCategoryReviewPage() {
   if (!brandId) return <div className="p-6">No brand ID in URL.</div>;
 
   return (
-    <div className="p-6 space-y-6">
-      <Link href={`/brands/${brandId}`} className="underline text-sm" style={{ color: "var(--muted-foreground)" }}>
-        ← Back to Brand Dashboard
-      </Link>
+    <div className="space-y-6">
+      {error ? <div className="text-red-600 text-sm">{error}</div> : null}
 
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="text-3xl font-bold mt-2" style={{ color: "var(--foreground)" }}>
-            {brand?.name ?? "Brand"} — Category Review
-          </h1>
-          <p className="mt-1 text-sm" style={{ color: "var(--muted-foreground)" }}>
-            Master category review and reset calendar for this brand's assigned categories.
-          </p>
-          {error ? <div className="text-red-600 text-sm mt-2">{error}</div> : null}
+      {/* Active / Dismissed file tabs over the table; dark summary stacked on the left (Dismissed is team only) */}
+      <div className="grid grid-cols-1 lg:grid-cols-[130px_minmax(0,1fr)] gap-3 items-start">
+        <div className="grid grid-cols-2 sm:grid-cols-5 lg:grid-cols-1 gap-2 lg:sticky lg:top-16" aria-label="Review summary">
+          <StatCard label="Total Rows" value={stats.total} />
+          <StatCard label="Next 30 Days" value={stats.next30} accent="#78f5cd" />
+          <StatCard label="Next 90 Days" value={stats.next90} accent="#93c5fd" />
+          <StatCard label="Past Due" value={stats.pastDue} accent="#fca5a5" />
+          <StatCard label="Missing Date" value={stats.missing} accent="#fde047" />
         </div>
-
-        {/* Nav tabs */}
-        <div className="flex gap-2 text-sm flex-wrap">
-          <Link href={`/brands/${brandId}`} className="px-3 py-1.5 rounded border hover:bg-gray-50">
-            Overview
-          </Link>
-          <Link href={`/brands/${brandId}/retailers`} className="px-3 py-1.5 rounded border hover:bg-gray-50">
-            Retailers
-          </Link>
-          <Link href={`/brands/${brandId}/products`} className="px-3 py-1.5 rounded border hover:bg-gray-50">
-            Products
-          </Link>
-          <span
-            className="px-3 py-1.5 rounded border text-white"
-            style={{ background: "var(--foreground)" }}
-          >
-            Category Review
-          </span>
-          <Link href={`/promotions?brand=${brandId}`} className="px-3 py-1.5 rounded border hover:bg-gray-50">
-            Promotions
-          </Link>
-        </div>
-      </div>
-
-      {/* Stats */}
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
-        <StatCard label="Total Rows" value={stats.total} />
-        <StatCard label="Next 30 Days" value={stats.next30} />
-        <StatCard label="Next 90 Days" value={stats.next90} />
-        <StatCard label="Past Due" value={stats.pastDue} />
-        <StatCard label="Missing Date" value={stats.missing} />
-      </div>
-
-      {/* Filters — sticky so the search bar stays visible while scrolling the table */}
-      <div
-        style={{
-          position: "sticky",
-          top: 0,
-          zIndex: 20,
-          background: "var(--background)",
-          marginLeft: "-24px",
-          marginRight: "-24px",
-          padding: "12px 24px",
-          borderBottom: "1px solid var(--border)",
-        }}
-      >
-        <div className="flex flex-wrap items-center gap-3">
-          <input
-            className="flex-1 min-w-48 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2"
-            style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-            placeholder="Search retailer, review name, department, or category…"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-
-          <select
-            className="rounded-lg px-3 py-2 text-sm"
-            style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-            value={dateFilter}
-            onChange={(e) => setDateFilter(e.target.value)}
-          >
-            <option value="all">All Dates</option>
-            <option value="next30">Next 30 Days</option>
-            <option value="next90">Next 90 Days</option>
-            <option value="past">Past Due</option>
-            <option value="missing">Missing Review Date</option>
-          </select>
-        </div>
-      </div>
-
-      {/* Review table */}
-      <div
-        className="rounded-xl p-4 space-y-4"
-        style={{ border: "1px solid var(--border)", background: "var(--card)" }}
-      >
-        {/* Active / Dismissed tabs — Dismissed is team only */}
-        {isRepOrAdmin && (
-          <div role="tablist" className="flex gap-2 border-b" style={{ borderColor: "var(--border)" }}>
-            {([
-              [false, `Active (${activeCount})`],
-              [true, `Dismissed (${dismissedRows.length})`],
-            ] as const).map(([isDismissed, label]) => (
+        <div className="min-w-0">
+        <div role="tablist" aria-label="Reviews" className="flex flex-wrap items-end gap-1">
+          {([
+            [false, "Active", activeCount],
+            ...(isRepOrAdmin ? [[true, "Dismissed", dismissedRows.length] as const] : []),
+          ] as const).map(([isDismissed, label, count]) => {
+            const on = (isRepOrAdmin ? dismissedSectionOpen : false) === isDismissed;
+            return (
               <button
                 key={label}
                 type="button"
                 role="tab"
-                aria-selected={dismissedSectionOpen === isDismissed}
+                aria-selected={on}
                 onClick={() => setDismissedSectionOpen(isDismissed)}
-                className="-mb-px border-b-2 px-3 pb-2 text-sm font-medium transition-colors"
-                style={
-                  dismissedSectionOpen === isDismissed
-                    ? { borderColor: "var(--foreground)", color: "var(--foreground)" }
-                    : { borderColor: "transparent", color: "var(--muted-foreground)" }
-                }
+                className="inline-flex items-center gap-2 rounded-t-[6px] px-4 text-sm font-semibold transition"
+                style={on
+                  ? { background: "#123b52", color: "#fff", borderTop: "3px solid #78f5cd", paddingTop: 9, paddingBottom: 10 }
+                  : { background: "#2f5f78", color: "#d3ebe6", borderTop: "3px solid transparent", paddingTop: 7, paddingBottom: 7 }}
               >
                 {label}
+                <span className="rounded px-1.5 text-[11px] font-bold"
+                  style={on ? { background: "#78f5cd", color: "#123b52" } : { background: "rgba(255,255,255,0.15)", color: "#fff" }}>{count}</span>
               </button>
-            ))}
+            );
+          })}
+          {/* Search + date filter sit right after the Dismissed tab */}
+          <div className="ml-2 mb-1 flex flex-wrap items-center gap-2 self-center">
+            <div className="relative">
+              <svg className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#64748b" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+              <input
+                className="h-8 w-64 rounded-lg pl-8 pr-3 text-xs focus:outline-none focus:ring-2"
+                style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--foreground)" }}
+                placeholder="Search retailer, review, department, category…"
+                aria-label="Search reviews"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+            <select
+              className="h-8 rounded-lg px-2 text-xs"
+              style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--foreground)" }}
+              aria-label="Filter by review date"
+              value={dateFilter}
+              onChange={(e) => setDateFilter(e.target.value)}
+            >
+              <option value="all">All Dates</option>
+              <option value="next30">Next 30 Days</option>
+              <option value="next90">Next 90 Days</option>
+              <option value="past">Past Due</option>
+              <option value="missing">Missing Review Date</option>
+            </select>
           </div>
-        )}
+        </div>
 
+      {/* Review table */}
+      <div
+        className="rounded-xl rounded-tl-none p-4 space-y-4"
+        style={{ border: "1px solid var(--border)", borderTop: "3px solid #123b52", background: "var(--card)" }}
+      >
         {isRepOrAdmin && dismissedSectionOpen ? (
           shownDismissedRows.length === 0 ? (
             <p className="text-sm" style={{ color: "var(--muted-foreground)" }}>
               {dismissedRows.length === 0 ? "No dismissed reviews." : "No dismissed reviews match your search."}
             </p>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr style={{ borderBottom: "1px solid var(--border)", color: "var(--muted-foreground)" }}>
-                    <th className="text-left py-2 pr-4 font-medium align-middle">Retailer</th>
-                    <th className="text-left py-2 pr-4 font-medium align-middle">Retailer Review Name</th>
-                    <th className="text-left py-2 pr-4 font-medium align-middle">Department</th>
-                    <th className="text-left py-2 pr-4 font-medium align-middle">Universal Category</th>
-                    <th className="text-left py-2 pr-4 font-medium align-middle">Review Date</th>
-                    <th className="text-left py-2 pr-4 font-medium align-middle">Reset Date</th>
-                    <th className="w-20" />
+            <div className="overflow-auto rounded-lg" style={{ border: "2px solid #123b52", maxHeight: "72vh" }}>
+              <table className="w-full text-xs [&_td+td]:border-l [&_td+td]:border-[#e2e8f0] [&_th+th]:border-l [&_th+th]:border-white/15">
+                <thead className="sticky top-0 z-10">
+                  <tr style={{ background: "#123b52", color: "#fff" }}>
+                    <th className="w-[110px] text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Retailer</th>
+                    <th className="w-[150px] text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Retailer Review Name</th>
+                    <th className="w-[100px] text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Department</th>
+                    <th className="text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Universal Category</th>
+                    <th className="w-[1%] whitespace-nowrap text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Review Date</th>
+                    <th className="w-[1%] whitespace-nowrap text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Reset Date</th>
+                    <th className="w-8" />
                   </tr>
                 </thead>
                 <tbody>
                   {shownDismissedRows.map((row, idx) => (
                     <tr
                       key={`dismissed-${row.category_review_id}-${idx}`}
-                      style={{ borderBottom: idx < shownDismissedRows.length - 1 ? "1px solid var(--border)" : undefined }}
+                      className="bg-white transition-colors hover:bg-[#f8fafc]"
+                      style={{ borderBottom: idx < shownDismissedRows.length - 1 ? "1px solid #e2e8f0" : undefined }}
                     >
-                      <td className="py-3 pr-4 align-middle" style={{ color: "var(--foreground)" }}>{row.retailer_name}</td>
-                      <td className="py-3 pr-4 align-middle" style={{ color: "var(--foreground)" }}>{row.retailer_category_review_name || "—"}</td>
-                      <td className="py-3 pr-4 align-middle" style={{ color: "var(--muted-foreground)" }}>{row.universal_department || "—"}</td>
-                      <td className="py-3 pr-4 align-middle" style={{ color: "var(--foreground)" }}>{row.universal_category}</td>
-                      <td className="py-3 pr-4 align-middle" style={{ color: "var(--foreground)" }}>{prettyDate(row.review_date)}</td>
-                      <td className="py-3 pr-4 align-middle" style={{ color: "var(--foreground)" }}>{prettyDate(row.reset_date)}</td>
-                      <td className="py-3 text-right align-middle">
+                      <td className="px-2 py-2 align-middle" style={{ color: "var(--foreground)" }}>{row.retailer_name}</td>
+                      <td className="px-2 py-2 align-middle" style={{ color: "var(--foreground)" }}>{row.retailer_category_review_name || "—"}</td>
+                      <td className="px-2 py-2 align-middle" style={{ color: "var(--muted-foreground)" }}>{row.universal_department || "—"}</td>
+                      <td className="px-2 py-2 align-middle" style={{ color: "var(--foreground)" }}>{row.universal_category}</td>
+                      <td className="whitespace-nowrap px-2 py-2 align-middle" style={{ color: "var(--foreground)" }}>{prettyDate(row.review_date)}</td>
+                      <td className="whitespace-nowrap px-2 py-2 align-middle" style={{ color: "var(--foreground)" }}>{prettyDate(row.reset_date)}</td>
+                      <td className="px-2 py-2 text-right align-middle">
                         <button className="text-xs underline" style={{ color: "var(--foreground)" }} onClick={() => undismiss(row)}>
                           Restore
                         </button>
@@ -505,27 +465,21 @@ export default function BrandCategoryReviewPage() {
             No category review rows match your current filters.
           </p>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr style={{ borderBottom: "1px solid var(--border)", color: "var(--muted-foreground)" }}>
-                  <th className="text-left py-2 pr-4 font-medium">Retailer</th>
-                  <th className="text-left py-2 pr-4 font-medium">Retailer Review Name</th>
-                  <th className="text-left py-2 pr-4 font-medium">Department</th>
-                  <th className="text-left py-2 pr-4 font-medium">Universal Category</th>
-                  <th className="text-left py-2 pr-4 font-medium">
+          <div className="overflow-auto rounded-lg" style={{ border: "2px solid #123b52", maxHeight: "72vh" }}>
+            <table className="w-full text-xs [&_td+td]:border-l [&_td+td]:border-[#e2e8f0] [&_th+th]:border-l [&_th+th]:border-white/15">
+              <thead className="sticky top-0 z-10">
+                <tr style={{ background: "#123b52", color: "#fff" }}>
+                  <th className="w-[110px] text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Retailer</th>
+                  <th className="w-[150px] text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Retailer Review Name</th>
+                  <th className="w-[100px] text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Department</th>
+                  <th className="text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Universal Category</th>
+                  <th className="w-[1%] whitespace-nowrap text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">
                     Review Date
-                    {isRepOrAdmin && (
-                      <span className="ml-1 text-xs font-normal opacity-60">(click to edit)</span>
-                    )}
                   </th>
-                  <th className="text-left py-2 pr-4 font-medium">
+                  <th className="w-[1%] whitespace-nowrap text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">
                     Reset Date
-                    {isRepOrAdmin && (
-                      <span className="ml-1 text-xs font-normal opacity-60">(click to edit)</span>
-                    )}
                   </th>
-                  {isRepOrAdmin && <th className="w-20" />}
+                  {isRepOrAdmin && <th className="w-8" />}
                 </tr>
               </thead>
               <tbody>
@@ -538,18 +492,16 @@ export default function BrandCategoryReviewPage() {
                   return (
                     <tr
                       key={`${key}-${idx}`}
-                      style={{
-                        borderBottom: "1px solid var(--border)",
-                        background: idx % 2 === 0 ? "transparent" : "var(--muted)",
-                      }}
+                      className="bg-white transition-colors hover:bg-[#f8fafc]"
+                      style={{ borderBottom: idx < filteredRows.length - 1 ? "1px solid #e2e8f0" : undefined }}
                     >
                       {/* Retailer */}
-                      <td className="py-3 pr-4" style={{ color: "var(--foreground)" }}>
+                      <td className="px-2 py-2 font-semibold" style={{ color: "#123b52" }}>
                         {row.retailer_id ? (
                           <Link
                             href={`/brands/${brandId}/retailers/${row.retailer_id}`}
-                            className="underline"
-                            style={{ color: "var(--foreground)" }}
+                            className="font-semibold hover:underline"
+                            style={{ color: "#123b52" }}
                           >
                             {row.retailer_name}
                           </Link>
@@ -559,27 +511,27 @@ export default function BrandCategoryReviewPage() {
                       </td>
 
                       {/* Retailer review name */}
-                      <td className="py-3 pr-4" style={{ color: "var(--foreground)" }}>
+                      <td className="px-2 py-2" style={{ color: "var(--foreground)" }}>
                         {row.retailer_category_review_name || "—"}
                       </td>
 
                       {/* Department */}
-                      <td className="py-3 pr-4" style={{ color: "var(--muted-foreground)" }}>
+                      <td className="px-2 py-2" style={{ color: "var(--muted-foreground)" }}>
                         {row.universal_department || "—"}
                       </td>
 
                       {/* Universal category */}
-                      <td className="py-3 pr-4" style={{ color: "var(--foreground)" }}>
+                      <td className="px-2 py-2" style={{ color: "var(--foreground)" }}>
                         {row.universal_category}
                       </td>
 
                       {/* Review date — inline editable */}
-                      <td className="py-3 pr-4">
+                      <td className="whitespace-nowrap px-2 py-2">
                         {editingReview ? (
                           <input
                             autoFocus
                             type="date"
-                            className="rounded px-2 py-1 text-sm"
+                            className="w-32 rounded px-1.5 py-0.5 text-xs"
                             style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--foreground)" }}
                             value={editingCell.value}
                             onChange={(e) =>
@@ -609,12 +561,12 @@ export default function BrandCategoryReviewPage() {
                       </td>
 
                       {/* Reset date — inline editable */}
-                      <td className="py-3 pr-4">
+                      <td className="whitespace-nowrap px-2 py-2">
                         {editingReset ? (
                           <input
                             autoFocus
                             type="date"
-                            className="rounded px-2 py-1 text-sm"
+                            className="w-32 rounded px-1.5 py-0.5 text-xs"
                             style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--foreground)" }}
                             value={editingCell.value}
                             onChange={(e) =>
@@ -645,7 +597,7 @@ export default function BrandCategoryReviewPage() {
 
                       {/* Dismiss */}
                       {isRepOrAdmin && (
-                        <td className="py-3 text-right">
+                        <td className="px-2 py-2 text-right">
                           <button
                             className="text-xs"
                             style={{ color: "var(--muted-foreground)" }}
@@ -665,18 +617,18 @@ export default function BrandCategoryReviewPage() {
         )}
       </div>
 
+      </div>
+      </div>
     </div>
   );
 }
 
-function StatCard({ label, value }: { label: string; value: number }) {
+function StatCard({ label, value, accent }: { label: string; value: number; accent?: string }) {
+  const lit = value > 0 && accent;
   return (
-    <div
-      className="rounded-xl p-4"
-      style={{ border: "1px solid var(--border)", background: "var(--card)" }}
-    >
-      <div className="text-2xl font-bold" style={{ color: "var(--foreground)" }}>{value}</div>
-      <div className="text-sm mt-1" style={{ color: "var(--muted-foreground)" }}>{label}</div>
+    <div className="rounded-xl px-3 py-3.5" style={{ background: "#123b52", borderLeft: `4px solid ${lit ? accent : "#2f5f78"}` }}>
+      <div className="text-3xl font-bold leading-none" style={{ color: lit ? accent : "#fff" }}>{value}</div>
+      <div className="mt-1.5 text-xs font-semibold uppercase leading-tight" style={{ color: "#cfe9e1" }}>{label}</div>
     </div>
   );
 }
