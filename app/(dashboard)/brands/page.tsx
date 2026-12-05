@@ -251,7 +251,17 @@ export default function BrandsPage() {
           })}
         </div>
       )}
-      <BrandQuickPanel brand={panelBrand} open={panelOpen} onClose={closePanel} canEdit={role === "admin" || role === "rep"} />
+      <BrandQuickPanel
+        brand={panelBrand}
+        open={panelOpen}
+        onClose={closePanel}
+        canEdit={role === "admin" || role === "rep"}
+        isAdmin={role === "admin"}
+        onRenamed={(id, name) => {
+          setBrands((prev) => prev.map((b) => (b.id === id ? { ...b, name } : b)).sort((a, b) => a.name.localeCompare(b.name)));
+          setPanelBrand((b) => (b && b.id === id ? { ...b, name } : b));
+        }}
+      />
     </div>
   );
 }
