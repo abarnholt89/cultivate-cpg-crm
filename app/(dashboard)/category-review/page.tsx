@@ -67,23 +67,53 @@ function addDaysISO(iso: string, days: number) {
   return `${yyyy}-${mm}-${dd}`;
 }
 
-async function fetchAllRows<T>(query: any): Promise<T[]> {
+// Pages through a Supabase query 1,000 rows at a time (the API's per-request cap).
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function fetchAllRows<T>(makeQuery: (from: number, to: number) => any): Promise<T[]> {
   const pageSize = 1000;
   let from = 0;
   let allRows: T[] = [];
-
   while (true) {
-    const { data, error } = await query.range(from, from + pageSize - 1);
+    const { data, error } = await makeQuery(from, from + pageSize - 1);
     if (error) throw error;
-
     const rows = (data ?? []) as T[];
     allRows = allRows.concat(rows);
-
     if (rows.length < pageSize) break;
     from += pageSize;
   }
-
   return allRows;
+}
+
+const norm = (v: string | null | undefined) => (v ?? "").trim().toLowerCase();
+const WINDOW_DAYS = 90;
+
+type CalendarRow = {
+  id: string;
+  retailer_name: string;
+  retailer_category_review_name: string | null;
+  universal_department: string | null;
+  universal_category: string;
+  review_date: string | null;
+  reset_date: string | null;
+};
+type RetailerLite = { id: string; name: string | null; banner: string | null; rep_owner_user_id: string | null };
+type MappingRow = { retailer_id: string | null; retailer_name: string | null; retailer_category_review_name: string | null; universal_category: string | null };
+
+// Lookups loaded once per visit; used to rebuild what brand_category_review_view
+// computes (retailer link + "some brand carries this category") without its
+// per-brand repeats, which made this page download tens of thousands of rows.
+type Lookups = {
+  retailerByName: Map<string, string>;   // normalized retailer name or banner → retailer id
+  retailerByMapping: Map<string, string>; // normalized retailer|review|category → retailer id
+  brandsByCategory: Map<string, Set<string>>; // normalized category → brand ids
+  ownedRetailerIds: Set<string> | null;   // reps only: retailers they own
+};
+
+const SELECT_CAL = "id,retailer_name,retailer_category_review_name,universal_department,universal_category,review_date,reset_date";
+
+function prettyRange(fromISO: string, toISO: string) {
+  const f = (iso: string) => new Date(`${iso}T00:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+  return `${f(fromISO)} – ${f(toISO)}`;
 }
 
 export default function GlobalCategoryReviewPage() {
@@ -92,9 +122,13 @@ export default function GlobalCategoryReviewPage() {
   const [error, setError] = useState("");
   const [role, setRole] = useState<Role>(null);
   const [search, setSearch] = useState("");
-  const [dateFilter, setDateFilter] = useState("all");
+  // "window" = a 90-day range moved with Previous / Next; the others load their own set.
+  const [dateFilter, setDateFilter] = useState<"window" | "past" | "missing" | "all">("window");
+  const [windowStart, setWindowStart] = useState(todayISO());
+  const windowEnd = addDaysISO(windowStart, WINDOW_DAYS - 1);
   const [sortBy, setSortBy] = useState("none");
   const [loading, setLoading] = useState(true);
+  const [lookups, setLookups] = useState<Lookups | null>(null);
 
   const [showModal, setShowModal] = useState(false);
   const [selectedBrands, setSelectedBrands] = useState<BrandChoice[]>([]);
@@ -108,99 +142,113 @@ export default function GlobalCategoryReviewPage() {
   const [savingEdits, setSavingEdits] = useState(false);
   const [saveEditsError, setSaveEditsError] = useState("");
 
+  // Step 1 (once): who is signed in, plus the small lookup lists, all in parallel.
   useEffect(() => {
-    async function load() {
+    let cancelled = false;
+    (async () => {
       setLoading(true);
       setError("");
-
       try {
-        const {
-          data: { user },
-          error: authError,
-        } = await supabase.auth.getUser();
+        const { data: { user }, error: authError } = await supabase.auth.getUser();
+        if (authError) throw authError;
+        if (!user) { setError("You must be signed in."); setLoading(false); return; }
 
-        if (authError) {
-          setError(authError.message);
-          setLoading(false);
-          return;
-        }
+        const [profileRes, retailers, mappings, access] = await Promise.all([
+          supabase.from("profiles").select("role").eq("id", user.id).single(),
+          fetchAllRows<RetailerLite>((f, t) => supabase.from("retailers").select("id,name,banner,rep_owner_user_id").order("id").range(f, t)),
+          fetchAllRows<MappingRow>((f, t) => supabase.from("retailer_review_mapping")
+            .select("retailer_id,retailer_name,retailer_category_review_name,universal_category").order("retailer_name").range(f, t)).catch(() => [] as MappingRow[]),
+          fetchAllRows<{ brand_id: string; universal_category: string | null }>((f, t) => supabase.from("brand_category_access")
+            .select("brand_id,universal_category").order("brand_id").range(f, t)),
+        ]);
+        if (cancelled) return;
+        if (profileRes.error) throw profileRes.error;
 
-        if (!user) {
-          setError("You must be signed in.");
-          setLoading(false);
-          return;
-        }
-
-        const { data: profile, error: profileError } = await supabase
-          .from("profiles")
-          .select("role")
-          .eq("id", user.id)
-          .single();
-
-        if (profileError) {
-          setError(profileError.message);
-          setLoading(false);
-          return;
-        }
-
-        const nextRole = (profile?.role as Role) ?? null;
+        const nextRole = (profileRes.data?.role as Role) ?? null;
         setRole(nextRole);
+        if (nextRole === "client") { router.replace("/brands"); return; }
 
-        if (nextRole === "client") {
-          router.replace("/brands");
-          return;
+        // Same matching as the view: exact retailer name first, then banner, then the review mapping.
+        const retailerByName = new Map<string, string>();
+        for (const r of retailers) { const k = norm(r.name); if (k && !retailerByName.has(k)) retailerByName.set(k, r.id); }
+        for (const r of retailers) { const k = norm(r.banner); if (k && !retailerByName.has(k)) retailerByName.set(k, r.id); }
+        const retailerByMapping = new Map<string, string>();
+        for (const m of mappings) {
+          if (!m.retailer_id) continue;
+          const k = [norm(m.retailer_name), norm(m.retailer_category_review_name), norm(m.universal_category)].join("|");
+          if (!retailerByMapping.has(k)) retailerByMapping.set(k, m.retailer_id);
         }
-
-        let query = supabase
-          .from("brand_category_review_view")
-          .select(
-            "brand_id,retailer_id,retailer_name,retailer_category_review_name,universal_department,universal_category,review_date,reset_date,category_review_id"
-          )
-          .order("review_date", { ascending: true, nullsFirst: false });
-
-        if (nextRole === "rep") {
-          const { data: ownedRetailers, error: ownedRetailersError } = await supabase
-            .from("retailers")
-            .select("id")
-            .eq("rep_owner_user_id", user.id);
-
-          if (ownedRetailersError) {
-            setError(ownedRetailersError.message);
-            setLoading(false);
-            return;
-          }
-
-          const retailerIds = (ownedRetailers ?? []).map((row) => row.id);
-
-          if (retailerIds.length === 0) {
-            setRows([]);
-            setLoading(false);
-            return;
-          }
-
-          query = query.in("retailer_id", retailerIds);
+        const brandsByCategory = new Map<string, Set<string>>();
+        for (const a of access) {
+          const k = norm(a.universal_category);
+          if (!k) continue;
+          if (!brandsByCategory.has(k)) brandsByCategory.set(k, new Set());
+          brandsByCategory.get(k)!.add(a.brand_id);
         }
-
-        const data = await fetchAllRows<CategoryReviewRow>(query);
-        setRows(data ?? []);
-      } catch (err: any) {
-        setError(err?.message || "Failed to load category reviews.");
-      } finally {
-        setLoading(false);
+        const ownedRetailerIds = nextRole === "rep"
+          ? new Set(retailers.filter((r) => r.rep_owner_user_id === user.id).map((r) => r.id))
+          : null;
+        setLookups({ retailerByName, retailerByMapping, brandsByCategory, ownedRetailerIds });
+      } catch (err) {
+        if (!cancelled) { setError(err instanceof Error ? err.message : "Failed to load category reviews."); setLoading(false); }
       }
-    }
+    })();
+    return () => { cancelled = true; };
+  }, [router]);
 
-    load();
-  }, []);
-
+  // Step 2: load only the reviews for the chosen range, one row per review.
   useEffect(() => {
-    if (role === "rep") {
-      setDateFilter("next90");
-    }
-  }, [role]);
+    if (!lookups) return;
+    let cancelled = false;
+    (async () => {
+      setLoading(true);
+      setError("");
+      try {
+        const today = todayISO();
+        const cal = await fetchAllRows<CalendarRow>((f, t) => {
+          let q = supabase.from("category_review_calendar").select(SELECT_CAL);
+          if (dateFilter === "window") q = q.gte("review_date", windowStart).lte("review_date", windowEnd);
+          else if (dateFilter === "past") q = q.gte("review_date", addDaysISO(today, -180)).lt("review_date", today);
+          else if (dateFilter === "missing") q = q.is("review_date", null);
+          return q.order("review_date", { ascending: true, nullsFirst: false }).order("id").range(f, t);
+        });
+        if (cancelled) return;
 
+        const out: CategoryReviewRow[] = [];
+        for (const c of cal) {
+          // Only reviews in a category at least one brand carries (what the view's inner join did).
+          if (!lookups.brandsByCategory.has(norm(c.universal_category))) continue;
+          const retailerId =
+            lookups.retailerByName.get(norm(c.retailer_name)) ??
+            lookups.retailerByMapping.get([norm(c.retailer_name), norm(c.retailer_category_review_name), norm(c.universal_category)].join("|")) ??
+            null;
+          if (lookups.ownedRetailerIds && (!retailerId || !lookups.ownedRetailerIds.has(retailerId))) continue;
+          out.push({
+            brand_id: "",
+            retailer_id: retailerId,
+            retailer_name: c.retailer_name,
+            retailer_category_review_name: c.retailer_category_review_name,
+            universal_department: c.universal_department,
+            universal_category: c.universal_category,
+            review_date: c.review_date,
+            reset_date: c.reset_date,
+            category_review_id: c.id,
+          });
+        }
+        setRows(out);
+      } catch (err) {
+        if (!cancelled) setError(err instanceof Error ? err.message : "Failed to load category reviews.");
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [lookups, dateFilter, windowStart, windowEnd]);
+
+  // Brands for a retailer's review: every brand carrying a category that this
+  // retailer reviews under the same review name (any date, not just this range).
   async function handleRowClick(row: CategoryReviewRow) {
-    if (!row.retailer_id) return;
+    if (!row.retailer_id || !lookups) return;
 
     setSelectedRow(row);
     setSelectedBrands([]);
@@ -208,46 +256,29 @@ export default function GlobalCategoryReviewPage() {
     setModalLoading(true);
 
     try {
-      const { data: reviewRows, error: reviewError } = await supabase
-        .from("brand_category_review_view")
-        .select("brand_id")
-        .eq("retailer_id", row.retailer_id)
-        .eq("retailer_category_review_name", row.retailer_category_review_name);
+      const esc = (v: string) => v.replace(/[\\%_]/g, (m) => `\\${m}`);
+      const { data: calRows, error: calError } = await supabase
+        .from("category_review_calendar")
+        .select("retailer_name,retailer_category_review_name,universal_category")
+        .ilike("retailer_name", esc(row.retailer_name.trim()));
+      if (calError) { setError(calError.message); return; }
 
-      if (reviewError) {
-        setError(reviewError.message);
-        setModalLoading(false);
-        return;
+      const brandIds = new Set<string>();
+      for (const c of (calRows ?? []) as Pick<CalendarRow, "retailer_name" | "retailer_category_review_name" | "universal_category">[]) {
+        if (norm(c.retailer_category_review_name) !== norm(row.retailer_category_review_name)) continue;
+        lookups.brandsByCategory.get(norm(c.universal_category))?.forEach((id) => brandIds.add(id));
       }
-
-      const brandIds = Array.from(
-        new Set((reviewRows ?? []).map((r: any) => r.brand_id).filter(Boolean))
-      );
-
-      if (brandIds.length === 0) {
-        setModalLoading(false);
-        return;
-      }
+      if (brandIds.size === 0) return;
 
       const { data: brandRows, error: brandError } = await supabase
         .from("brands")
         .select("id,name")
         .eq("archived", false)
-        .in("id", brandIds)
+        .in("id", [...brandIds])
         .order("name", { ascending: true });
+      if (brandError) { setError(brandError.message); return; }
 
-      if (brandError) {
-        setError(brandError.message);
-        setModalLoading(false);
-        return;
-      }
-
-      setSelectedBrands(
-        (brandRows ?? []).map((b: any) => ({
-          brand_id: b.id,
-          brand_name: b.name,
-        }))
-      );
+      setSelectedBrands(((brandRows ?? []) as { id: string; name: string }[]).map((b) => ({ brand_id: b.id, brand_name: b.name })));
     } finally {
       setModalLoading(false);
     }
@@ -257,7 +288,6 @@ export default function GlobalCategoryReviewPage() {
   // department + category + dates) repeats for every brand in it. Show each
   // distinct review once; clicking the retailer still lists all its brands.
   const uniqueLines = useMemo(() => {
-    const norm = (v: string | null) => (v ?? "").trim().toLowerCase();
     const byKey = new Map<string, ReviewLine>();
     for (const row of rows) {
       const key = [
@@ -278,36 +308,17 @@ export default function GlobalCategoryReviewPage() {
     return [...byKey.values()];
   }, [rows]);
 
+  // Dates are already narrowed when loading (window / past / missing / all); here only search applies.
   const finalRows = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const today = todayISO();
-    const next90 = addDaysISO(today, 90);
-    const last180 = addDaysISO(today, -180);
 
-    let filtered = uniqueLines.filter((row) => {
-      const matchesSearch =
-        !q ||
-        row.retailer_name.toLowerCase().includes(q) ||
-        (row.retailer_category_review_name ?? "").toLowerCase().includes(q) ||
-        row.universal_category.toLowerCase().includes(q) ||
-        (row.universal_department ?? "").toLowerCase().includes(q);
-
-      if (!matchesSearch) return false;
-
-      if (dateFilter === "all") return true;
-      if (dateFilter === "missing") return !row.review_date;
-      if (!row.review_date) return false;
-
-      if (dateFilter === "next90") {
-        return row.review_date >= today && row.review_date <= next90;
-      }
-
-      if (dateFilter === "past") {
-        return row.review_date >= last180 && row.review_date < today;
-      }
-
-      return true;
-    });
+    let filtered = uniqueLines.filter((row) =>
+      !q ||
+      row.retailer_name.toLowerCase().includes(q) ||
+      (row.retailer_category_review_name ?? "").toLowerCase().includes(q) ||
+      row.universal_category.toLowerCase().includes(q) ||
+      (row.universal_department ?? "").toLowerCase().includes(q)
+    );
 
     if (sortBy === "category") {
       filtered = [...filtered].sort((a, b) =>
@@ -328,7 +339,7 @@ export default function GlobalCategoryReviewPage() {
     }
 
     return filtered;
-  }, [uniqueLines, search, dateFilter, sortBy]);
+  }, [uniqueLines, search, sortBy]);
 
   const pendingCount = Object.values(pendingEdits).reduce((n, p) => n + Object.keys(p).length, 0);
 
@@ -474,12 +485,17 @@ export default function GlobalCategoryReviewPage() {
         <select
           className="border rounded px-3 py-2 bg-white"
           value={dateFilter}
-          onChange={(e) => setDateFilter(e.target.value)}
+          onChange={(e) => {
+            const v = e.target.value as typeof dateFilter;
+            if (v === "window") setWindowStart(todayISO());
+            setDateFilter(v);
+          }}
+          disabled={editMode}
         >
-          <option value="all">All Dates</option>
-          <option value="next90">Next 90 Days</option>
-          <option value="past">Past Due</option>
+          <option value="window">90-Day View</option>
+          <option value="past">Past Due (180 days)</option>
           <option value="missing">Missing Review Date</option>
+          <option value="all">All Dates</option>
         </select>
 
         <select
@@ -493,6 +509,39 @@ export default function GlobalCategoryReviewPage() {
           <option value="review_date">Review Date</option>
         </select>
       </div>
+
+      {dateFilter === "window" && (
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={() => setWindowStart((d) => addDaysISO(d, -WINDOW_DAYS))}
+            disabled={loading || editMode}
+            className="rounded-lg px-3 py-1.5 text-sm font-semibold disabled:opacity-50"
+            style={{ background: "#123b52", color: "#fff" }}
+          >
+            ‹ Previous 90 days
+          </button>
+          <div className="text-sm font-semibold" style={{ color: "#123b52" }}>
+            {prettyRange(windowStart, windowEnd)}
+            {!loading && <span className="ml-2 font-normal text-muted-foreground">({finalRows.length} review{finalRows.length !== 1 ? "s" : ""})</span>}
+          </div>
+          <button
+            type="button"
+            onClick={() => setWindowStart((d) => addDaysISO(d, WINDOW_DAYS))}
+            disabled={loading || editMode}
+            className="rounded-lg px-3 py-1.5 text-sm font-semibold disabled:opacity-50"
+            style={{ background: "#123b52", color: "#fff" }}
+          >
+            Next 90 days ›
+          </button>
+          {windowStart !== todayISO() && (
+            <button type="button" onClick={() => setWindowStart(todayISO())} disabled={loading || editMode}
+              className="text-sm underline text-muted-foreground hover:text-foreground disabled:opacity-50">
+              Back to today
+            </button>
+          )}
+        </div>
+      )}
 
       {loading ? (
         <div>Loading…</div>
