@@ -373,6 +373,17 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             );
           })()}
 
+          {role === "admin" ? (
+            <Link href="/admin/sales-ops" className={linkClass("/admin/sales-ops")}>
+              <span className="relative inline-block pb-1">
+                Sales Ops
+                {isActive("/admin/sales-ops") && (
+                  <span className="absolute -bottom-[17px] left-0 h-[3px] w-full rounded-full bg-primary" />
+                )}
+              </span>
+            </Link>
+          ) : null}
+
           <div className="ml-auto flex items-center gap-4">
             <Link
               href="/change-password"

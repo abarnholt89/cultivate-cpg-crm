@@ -21,6 +21,9 @@ type ComboboxProps = {
   /** Open the list in place under the box, pushing content below it down,
    *  instead of floating over the page. Used inside the Bulk Add sheet. */
   inline?: boolean
+  /** Let people add a value that isn't in the list: typing something new shows
+   *  an "Add “…”" choice, which calls onSelect with the typed text. */
+  creatable?: boolean
 }
 
 function Combobox({
@@ -33,8 +36,10 @@ function Combobox({
   inputClassName,
   inputStyle,
   inline = false,
+  creatable = false,
 }: ComboboxProps) {
-  const selectedLabel = options.find((o) => o.value === value)?.label ?? ""
+  // A created value isn't in options; show it as typed.
+  const selectedLabel = options.find((o) => o.value === value)?.label ?? (creatable ? value : "")
   const [query, setQuery] = React.useState(selectedLabel)
   const [open, setOpen] = React.useState(false)
   const [activeIndex, setActiveIndex] = React.useState(0)
@@ -54,8 +59,12 @@ function Combobox({
   const filtered = React.useMemo(() => {
     const q = query.trim().toLowerCase()
     if (!q || query === selectedLabel) return options
-    return options.filter((o) => o.label.toLowerCase().includes(q))
-  }, [options, query, selectedLabel])
+    const matches = options.filter((o) => o.label.toLowerCase().includes(q))
+    if (creatable && !options.some((o) => o.label.toLowerCase() === q)) {
+      return [...matches, { value: query.trim(), label: `Add “${query.trim()}”` }]
+    }
+    return matches
+  }, [options, query, selectedLabel, creatable])
 
   // Close and restore the selected label when clicking outside.
   React.useEffect(() => {
@@ -133,7 +142,7 @@ function Combobox({
   }
 
   function choose(option: ComboboxOption) {
-    setQuery(option.label)
+    setQuery(options.some((o) => o.value === option.value) ? option.label : option.value)
     setOpen(false)
     onSelect(option.value)
   }
