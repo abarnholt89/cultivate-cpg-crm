@@ -474,16 +474,18 @@ export default function GlobalCategoryReviewPage() {
         </div>
       )}
 
-      <div className="flex flex-col md:flex-row gap-3">
+      <div className="flex flex-col md:flex-row gap-2">
         <input
-          className="border rounded px-3 py-2 w-full"
+          className="h-9 w-full rounded-lg px-3 text-sm"
+          style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--foreground)" }}
           placeholder="Search retailer, review, category..."
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
 
         <select
-          className="border rounded px-3 py-2 bg-white"
+          className="h-9 rounded-lg px-2 text-sm"
+          style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--foreground)" }}
           value={dateFilter}
           onChange={(e) => {
             const v = e.target.value as typeof dateFilter;
@@ -499,7 +501,8 @@ export default function GlobalCategoryReviewPage() {
         </select>
 
         <select
-          className="border rounded px-3 py-2 bg-white"
+          className="h-9 rounded-lg px-2 text-sm"
+          style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--foreground)" }}
           value={sortBy}
           onChange={(e) => setSortBy(e.target.value)}
         >
@@ -543,60 +546,63 @@ export default function GlobalCategoryReviewPage() {
         </div>
       )}
 
+      <div
+        className="rounded-xl p-4"
+        style={{ border: "1px solid var(--border)", borderTop: "3px solid #123b52", background: "var(--card)" }}
+      >
       {loading ? (
-        <div>Loading…</div>
+        <div className="text-sm" style={{ color: "var(--muted-foreground)" }}>Loading…</div>
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="text-left border-b">
-                <th className="py-2 pr-4">Retailer</th>
-                <th className="py-2 pr-4">Review</th>
-                <th className="py-2 pr-4">Department</th>
-                <th className="py-2 pr-4">Category</th>
-                <th className="py-2 pr-4">Review Date</th>
-                <th className="py-2 pr-4">Reset Date</th>
+        finalRows.length === 0 ? (
+          <p className="text-sm" style={{ color: "var(--muted-foreground)" }}>No reviews match your current filters.</p>
+        ) : (
+        <div className="overflow-auto rounded-lg" style={{ border: "2px solid #123b52", maxHeight: "72vh" }}>
+          <table className="w-full text-xs [&_td+td]:border-l [&_td+td]:border-[#e2e8f0] [&_th+th]:border-l [&_th+th]:border-white/15">
+            <thead className="sticky top-0 z-10">
+              <tr style={{ background: "#123b52", color: "#fff" }}>
+                <th className="w-[130px] text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Retailer</th>
+                <th className="w-[200px] text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Retailer Review Name</th>
+                <th className="w-[110px] text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Department</th>
+                <th className="text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Universal Category</th>
+                <th className="w-[1%] whitespace-nowrap text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Review Date</th>
+                <th className="w-[1%] whitespace-nowrap text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Reset Date</th>
               </tr>
             </thead>
             <tbody>
-              {finalRows.map((row) => (
+              {finalRows.map((row, idx) => (
                 <tr
                   key={row.key}
-                  className="border-b last:border-b-0"
+                  className="bg-white transition-colors hover:bg-[#f8fafc]"
+                  style={{ borderBottom: idx < finalRows.length - 1 ? "1px solid #e2e8f0" : undefined }}
                 >
                   {editMode ? (
                     EDIT_COLS.map((c) => (
-                      <td key={c.field} className="py-2 pr-3">{editCell(row, c.field, c.kind)}</td>
+                      <td key={c.field} className="px-2 py-1.5 align-middle">{editCell(row, c.field, c.kind)}</td>
                     ))
                   ) : (<>
-                  <td className="py-3 pr-4">
+                  <td className="px-2 py-2 align-middle font-semibold" style={{ color: "#123b52" }}>
                     {row.retailer_id ? (
-                      <span
-                        onClick={() => handleRowClick(row)}
-                        className="underline hover:text-black cursor-pointer"
-                      >
+                      <button type="button" onClick={() => handleRowClick(row)} className="text-left font-semibold hover:underline" style={{ color: "#123b52" }}>
                         {row.retailer_name}
-                      </span>
+                      </button>
                     ) : (
                       row.retailer_name
                     )}
                   </td>
-                  <td className="py-3 pr-4">
-                    {row.retailer_category_review_name || "—"}
-                  </td>
-                  <td className="py-3 pr-4">
-                    {row.universal_department || "—"}
-                  </td>
-                  <td className="py-3 pr-4">{row.universal_category}</td>
-                  <td className="py-3 pr-4">{prettyDate(row.review_date)}</td>
-                  <td className="py-3 pr-4">{prettyDate(row.reset_date)}</td>
+                  <td className="px-2 py-2 align-middle" style={{ color: "var(--foreground)" }}>{row.retailer_category_review_name || "—"}</td>
+                  <td className="px-2 py-2 align-middle" style={{ color: "var(--muted-foreground)" }}>{row.universal_department || "—"}</td>
+                  <td className="px-2 py-2 align-middle" style={{ color: "var(--foreground)" }}>{row.universal_category}</td>
+                  <td className="whitespace-nowrap px-2 py-2 align-middle" style={{ color: "var(--foreground)" }}>{prettyDate(row.review_date)}</td>
+                  <td className="whitespace-nowrap px-2 py-2 align-middle" style={{ color: "var(--foreground)" }}>{prettyDate(row.reset_date)}</td>
                   </>)}
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
+        )
       )}
+      </div>
 
       {showModal && selectedRow ? (
         <div className="fixed inset-0 bg-black/40 flex items-center justify-center p-4">
