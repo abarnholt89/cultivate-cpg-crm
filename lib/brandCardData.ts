@@ -236,10 +236,15 @@ export async function loadBrandSignals(brandIds: string[]): Promise<Record<strin
   const today = isoDay(0);
   const next30 = isoDay(30);
   const since = new Date(Date.now() - 180 * 86400000).toISOString();
+  // Open tasks / Overdue count only the signed-in person's own tasks (assigned to them).
+  const { data: sess } = await supabase.auth.getSession();
+  const me = sess.session?.user.id ?? "";
   type Bid = { brand_id: string };
   const [tasks, cal, manual, msgs] = await Promise.all([
-    fetchByIds<Bid & { due_date: string | null }>(ids, (c, f, t) =>
-      supabase.from("tasks").select("brand_id,due_date").in("brand_id", c).eq("status", "open").order("brand_id").range(f, t)),
+    me
+      ? fetchByIds<Bid & { due_date: string | null }>(ids, (c, f, t) =>
+          supabase.from("tasks").select("brand_id,due_date").in("brand_id", c).eq("status", "open").eq("assigned_to", me).order("brand_id").range(f, t))
+      : Promise.resolve([] as (Bid & { due_date: string | null })[]),
     fetchByIds<Bid>(ids, (c, f, t) =>
       supabase.from("brand_category_review_view").select("brand_id").in("brand_id", c).gte("review_date", today).lte("review_date", next30).order("brand_id").range(f, t)),
     fetchByIds<Bid>(ids, (c, f, t) =>

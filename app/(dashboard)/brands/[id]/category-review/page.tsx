@@ -87,6 +87,11 @@ export default function BrandCategoryReviewPage() {
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
   const [dateFilter, setDateFilter] = useState("all");
+  // Deep link from the All Brands "Reviews · 30 days" chip: ?range=next30
+  useEffect(() => {
+    const range = new URLSearchParams(window.location.search).get("range");
+    if (range && ["next30", "next90", "past", "missing"].includes(range)) setDateFilter(range);
+  }, []);
   // Inline edit state: key → { field: "review_date"|"reset_date", value: string }
   const [dismissedSectionOpen, setDismissedSectionOpen] = useState(false);
 

@@ -245,7 +245,7 @@ export default function BrandsPage() {
               <tr style={{ background: "#123b52", color: "#fff" }}>
                 {([
                   ["name", "Brand"], ["lead", "Lead"], ["tier", "Tier"], ["status", "Status"], [null, "Categories"],
-                  ["open", "Open Tasks"], ["overdue", "Overdue"], ["reviews", "Reviews · 30d"], ["activity", "Last Activity"],
+                  ["open", "My Open Tasks"], ["overdue", "My Overdue"], ["reviews", "Reviews · 30d"], ["activity", "Last Activity"],
                 ] as [SortKey | null, string][]).map(([key, label]) => (
                   <th key={label} className="px-3 py-2.5 text-left text-xs font-semibold uppercase tracking-wide whitespace-nowrap">
                     {key ? (

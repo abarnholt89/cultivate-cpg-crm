@@ -158,10 +158,10 @@ export function BrandCard({
 
         {hideSummary && signals && (
           <div className="flex shrink-0 flex-wrap items-start gap-2 lg:justify-end">
-            <SignalChip label="Open tasks" value={signals.openTasks} />
-            <SignalChip label="Overdue" value={signals.overdue} alert={signals.overdue > 0} />
-            <SignalChip label="Reviews · 30 days" value={signals.reviewsSoon} alert={signals.reviewsSoon > 0} />
-            <SignalChip label="Last activity" value={signals.lastActivity ? new Date(signals.lastActivity).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "—"} />
+            <SignalChip label="My open tasks" value={signals.openTasks} href={`/brands/${brandId}/retailers?filter=open_tasks`} />
+            <SignalChip label="My overdue" value={signals.overdue} alert={signals.overdue > 0} href={`/brands/${brandId}/retailers?filter=overdue_tasks`} />
+            <SignalChip label="Reviews · 30 days" value={signals.reviewsSoon} alert={signals.reviewsSoon > 0} href={`/brands/${brandId}/category-review?range=next30`} />
+            <SignalChip label="Last activity" value={signals.lastActivity ? new Date(signals.lastActivity).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "—"} href={`/brands/${brandId}`} />
           </div>
         )}
         {!hideSummary && <div className="min-w-0 flex-1">
@@ -326,11 +326,11 @@ function BrandSwitcher({ brandId }: { brandId: string }) {
   );
 }
 
-function SignalChip({ label, value, alert }: { label: string; value: number | string; alert?: boolean }) {
+function SignalChip({ label, value, alert, href }: { label: string; value: number | string; alert?: boolean; href: string }) {
   return (
-    <div className="min-w-[84px] rounded-lg px-3 py-1.5 text-center" style={{ background: alert ? "rgba(229,72,77,0.18)" : "rgba(255,255,255,0.08)", border: `1px solid ${alert ? "rgba(229,72,77,0.55)" : "rgba(255,255,255,0.12)"}` }}>
+    <Link href={href} title={`Show ${label.toLowerCase()}`} className="block min-w-[84px] rounded-lg px-3 py-1.5 text-center transition hover:brightness-125 hover:ring-1 hover:ring-[#78f5cd]" style={{ background: alert ? "rgba(229,72,77,0.18)" : "rgba(255,255,255,0.08)", border: `1px solid ${alert ? "rgba(229,72,77,0.55)" : "rgba(255,255,255,0.12)"}` }}>
       <div className="text-lg font-bold leading-none" style={{ color: alert ? "#fecaca" : "#fff" }}>{value}</div>
       <div className="mt-1 text-[10px] leading-tight" style={{ color: "#cfe9e1" }}>{label}</div>
-    </div>
+    </Link>
   );
 }

@@ -124,6 +124,7 @@ type RetailerTask = {
   id: string;
   title: string;
   due_date: string | null;
+  assigned_to?: string | null;
   assigned_profile: { full_name: string | null } | null;
 };
 
@@ -287,6 +288,8 @@ const STATUS_FILTERS: Array<{ value: string; label: string }> = [
   { value: "submitted_any", label: "Submitted Accounts" },
   { value: "submitted_recent", label: "Recently Submitted (30d)" },
   { value: "authorized", label: "Authorized" },
+  { value: "open_tasks", label: "My Open Tasks" },
+  { value: "overdue_tasks", label: "My Overdue Tasks" },
 ];
 
 function BrandRetailersInner() {
@@ -751,7 +754,7 @@ function BrandRetailersInner() {
       if (resolvedRole === "admin" || resolvedRole === "rep") {
         const { data: tasksData } = await supabase
           .from("tasks")
-          .select("id,title,due_date,retailer_id,assigned_profile:profiles!assigned_to(full_name)")
+          .select("id,title,due_date,retailer_id,assigned_to,assigned_profile:profiles!assigned_to(full_name)")
           .eq("brand_id", brandId)
           .eq("status", "open")
           .order("due_date", { ascending: true, nullsFirst: false });
@@ -1771,6 +1774,15 @@ function BrandRetailersInner() {
         return !!authorizedMap[r.id];
       }
 
+      // Task filters (from the All Brands chips) only look at the signed-in person's own tasks.
+      if (selectedFilter === "open_tasks") {
+        return (retailerTasksMap[r.id] ?? []).some((task) => task.assigned_to === userId);
+      }
+
+      if (selectedFilter === "overdue_tasks") {
+        return (retailerTasksMap[r.id] ?? []).some((task) => task.assigned_to === userId && !!task.due_date && task.due_date.slice(0, 10) < t);
+      }
+
       // Direct status match (new + legacy values)
       return rows.some((row) => row.account_status === selectedFilter);
     }
@@ -1804,7 +1816,7 @@ function BrandRetailersInner() {
     }
 
     return retailers.filter((r) => matchesFilter(r) && matchesSearch(r) && matchesRep(r));
-  }, [retailers, pipelineMap, calendarMap, authorizedMap, submissionsMap, selectedFilter, query, selectedRep, repNameById]);
+  }, [retailers, pipelineMap, calendarMap, authorizedMap, submissionsMap, retailerTasksMap, userId, selectedFilter, query, selectedRep, repNameById]);
 
   // Scroll to the #retailer-<id> hash once the target card is actually
   // in the DOM. Notification emails deep-link to this hash; the original
@@ -2385,7 +2397,7 @@ function BrandRetailersInner() {
                       const filterLabels: Record<ActivityFilter, string> = {
                         all: "All Activity", timing: "Category Timing", messages: "Messages", tasks: "Tasks", submissions: "Submissions",
                       };
-                      const filter = activityFilter[r.id] ?? "all";
+                      const filter = activityFilter[r.id] ?? (selectedFilter === "open_tasks" || selectedFilter === "overdue_tasks" ? "tasks" : "all");
                       const actionBtn = (label: string, icon: React.ReactNode, onClick: () => void, count?: number) => (
                         <button
                           type="button"
@@ -2449,7 +2461,7 @@ function BrandRetailersInner() {
                       renderChat()
                     ) : (
                       (() => {
-                        const filter = activityFilter[r.id] ?? "all";
+                        const filter = activityFilter[r.id] ?? (selectedFilter === "open_tasks" || selectedFilter === "overdue_tasks" ? "tasks" : "all");
                         const show = (t: ActivityFilter) => filter === "all" || filter === t;
                         // Date-only strings ("2026-12-09") are shown as that calendar day, not shifted by timezone.
                         const fmtDay = (v: string | null | undefined) => {
@@ -2459,7 +2471,8 @@ function BrandRetailersInner() {
                           return Number.isNaN(d.getTime()) ? v : d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
                         };
                         const rowCls = "flex items-center gap-3 rounded-lg px-3 py-2";
-                        const rowStyle = { border: "1px solid var(--border)", background: "var(--card)" } as const;
+                        // Activity rows sit on a slightly darker teal-grey than the card so they stand apart.
+                        const rowStyle = { border: "1px solid #cfe0dc", background: "#e8f1ef" } as const;
                         const iconBox = (bg: string, fg: string, svg: React.ReactNode) => (
                           <div className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0" style={{ background: bg, color: fg }}>{svg}</div>
                         );
