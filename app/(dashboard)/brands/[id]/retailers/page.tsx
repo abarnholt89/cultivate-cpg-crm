@@ -22,6 +22,7 @@ type Retailer = {
   store_count: number | null;
   team_owner: string | null;
   rep_owner_user_id: string | null;
+  distributor?: string | null; // e.g. "UNFI-ROCKLIN"
 };
 
 type Role = "admin" | "rep" | "client" | null;
@@ -535,7 +536,7 @@ function BrandRetailersInner() {
       if (pipelineRetailerIds.length > 0) {
         const { data: retailerData, error: retailerError } = await supabase
           .from("retailers")
-          .select("id,name,banner,channel,hq_region,store_count,team_owner,rep_owner_user_id")
+          .select("id,name,banner,channel,hq_region,store_count,team_owner,rep_owner_user_id,distributor")
           .in("id", pipelineRetailerIds)
           .order("banner", { ascending: true });
         if (retailerError) {
@@ -2162,7 +2163,19 @@ function BrandRetailersInner() {
                     <div>
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex flex-wrap items-end gap-x-5 gap-y-1 min-w-0">
-                          <h2 className="text-2xl font-bold leading-tight tracking-tight" style={{ color: "var(--foreground)" }}>{headline}</h2>
+                          <div className="flex items-start gap-1.5">
+                            <h2 className="text-xl font-bold leading-tight tracking-tight" style={{ color: "var(--foreground)" }}>{headline}</h2>
+                            {/* Distributor (retailers.distributor), small and floating beside the name */}
+                            {r.distributor?.trim() && (
+                              <span title="Distributor" className="-mt-0.5 inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-semibold uppercase tracking-wide"
+                                style={{ background: "#CCFBF1", color: "#123b52", border: "1px solid #99e6d3" }}>
+                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                  <circle cx="12" cy="5" r="2.5" /><path d="M12 7.5V21M8 11h8M5 14a7 7 0 0 0 14 0" />
+                                </svg>
+                                {r.distributor.trim()}
+                              </span>
+                            )}
+                          </div>
                           {/* The rep owner right next to the retailer name (the My Retailers card already shows it on its left). */}
                           {!inTop && (
                             <div className="min-w-0 pb-0.5 pl-4" style={{ borderLeft: "2px solid #c9d4dc" }}>
