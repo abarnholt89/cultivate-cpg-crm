@@ -1419,6 +1419,13 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
                         const dirty = noteDrafts[nk] !== undefined && (noteDrafts[nk].trim() || null) !== (rows[nk]?.notes ?? null);
                         return (
                           <div className="flex flex-1 flex-col gap-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-medium text-muted-foreground">Notes</span>
+                              <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={close}
+                                className="rounded-md px-3 py-1 text-xs font-semibold" style={{ background: DARK_TEAL, color: "#fff" }}>
+                                Done
+                              </button>
+                            </div>
                             <textarea aria-label={`${b.name} notes`} placeholder="Write notes for this brand…" autoFocus
                               className="min-h-[14rem] w-full flex-1 resize-y rounded-md px-3 py-2 text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-teal-500"
                               style={fieldStyle}
@@ -1429,12 +1436,8 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
                                 if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); close(); }
                                 if (e.key === "Escape") { e.preventDefault(); close(); }
                               }} />
-                            <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                              <span>{dirty ? "Unsaved changes" : "Saved"} · ⌘/Ctrl + Enter or Esc to close</span>
-                              <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={close}
-                                className="rounded-md px-3 py-1 text-xs font-semibold" style={{ background: DARK_TEAL, color: "#fff" }}>
-                                Done
-                              </button>
+                            <div className="text-[11px] text-muted-foreground">
+                              {dirty ? "Unsaved changes" : "Saved"} · ⌘/Ctrl + Enter or Esc to close
                             </div>
                           </div>
                         );
