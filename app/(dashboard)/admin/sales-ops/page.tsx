@@ -1076,6 +1076,7 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
   const [query, setQuery] = useState("");
   const [saveError, setSaveError] = useState("");
   const [neededId, setNeededId] = useState<string | null>(null); // brand whose Still needed panel is open
+  const [notesId, setNotesId] = useState<string | null>(null); // brand whose card is expanded to edit notes
   const [pauseFor, setPauseFor] = useState<string | null>(null); // brand whose "pause until" picker is open
   const [pauseDate, setPauseDate] = useState("");
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
@@ -1299,10 +1300,11 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
               const manual = !!rows[`${b.id}|${OB_ADDED_KEY}`]?.done_on;
               const pausedUntil = rows[`${b.id}|${OB_PAUSED_KEY}`]?.done_on ?? null;
               const paused = !!pausedUntil && pausedUntil >= today;
+              const editingNotes = notesId === b.id;
               return (
                 <div key={b.id}
-                  className={`rounded-xl p-4 gap-3 flex flex-col min-w-0 ${paused
-                    ? "[&_textarea]:min-h-[5rem] [&_input]:!bg-gray-100 [&_textarea]:!bg-gray-100 [&_input]:!border-gray-400 [&_textarea]:!border-gray-400" : "md:aspect-square"}`}
+                  className={`rounded-xl p-4 gap-3 flex flex-col min-w-0 ${editingNotes ? "sm:col-span-2 md:row-span-2" : ""} ${paused
+                    ? "[&_textarea]:min-h-[5rem] [&_input]:!bg-gray-100 [&_textarea]:!bg-gray-100 [&_input]:!border-gray-400 [&_textarea]:!border-gray-400" : editingNotes ? "" : "md:aspect-square"}`}
                   style={paused
                     ? { border: "1px solid #9ca3af", background: "#d1d5db", borderLeft: "4px solid #4b5563", filter: "grayscale(1)" }
                     : { border: "1px solid var(--border)", background: "var(--card)", borderLeft: `4px solid ${tier ? TIERS[tier.tier].color : MINT}` }}>
@@ -1333,14 +1335,48 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
                         onChange={(e) => save(b.id, OB_KICKOFF_KEY, { done_on: e.target.value || null })} />
                     </label>
                     {(() => {
-                      const k = `${b.id}|${OB_BRAND_NOTES_KEY}`;
+                      // Click Notes to expand this card into a bigger notes box; otherwise a short preview.
+                      const nk = `${b.id}|${OB_BRAND_NOTES_KEY}`;
+                      const note = rows[nk]?.notes?.trim() ?? "";
+                      const close = () => { saveNote(b.id, OB_BRAND_NOTES_KEY); setNotesId(null); };
+                      if (editingNotes) {
+                        const dirty = noteDrafts[nk] !== undefined && (noteDrafts[nk].trim() || null) !== (rows[nk]?.notes ?? null);
+                        return (
+                          <div className="flex flex-1 flex-col gap-2">
+                            <textarea aria-label={`${b.name} notes`} placeholder="Write notes for this brand…" autoFocus
+                              className="min-h-[14rem] w-full flex-1 resize-y rounded-md px-3 py-2 text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-teal-500"
+                              style={fieldStyle}
+                              value={noteDrafts[nk] ?? rows[nk]?.notes ?? ""}
+                              onChange={(e) => setNoteDrafts((d) => ({ ...d, [nk]: e.target.value }))}
+                              onBlur={() => saveNote(b.id, OB_BRAND_NOTES_KEY)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); close(); }
+                                if (e.key === "Escape") { e.preventDefault(); close(); }
+                              }} />
+                            <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                              <span>{dirty ? "Unsaved changes" : "Saved"} · ⌘/Ctrl + Enter or Esc to close</span>
+                              <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={close}
+                                className="rounded-md px-3 py-1 text-xs font-semibold" style={{ background: DARK_TEAL, color: "#fff" }}>
+                                Done
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      }
                       return (
-                        <textarea aria-label={`${b.name} notes`} placeholder="Notes"
-                          className="flex-1 min-h-[3.5rem] w-full resize-none rounded-md px-2 py-1.5 text-sm leading-snug focus:outline-none focus:ring-2 focus:ring-teal-500"
-                          style={fieldStyle}
-                          value={noteDrafts[k] ?? rows[k]?.notes ?? ""}
-                          onChange={(e) => setNoteDrafts((d) => ({ ...d, [k]: e.target.value }))}
-                          onBlur={() => saveNote(b.id, OB_BRAND_NOTES_KEY)} />
+                        <button type="button" onClick={() => { if (notesId && notesId !== b.id) saveNote(notesId, OB_BRAND_NOTES_KEY); setNotesId(b.id); }} title={note ? "Expand notes" : "Add notes"}
+                          className="flex-1 min-h-[3.5rem] w-full rounded-md px-2 py-1.5 text-left text-sm leading-snug transition hover:opacity-85"
+                          style={fieldStyle}>
+                          <span className="flex items-center justify-between gap-2 text-xs font-medium text-muted-foreground">
+                            Notes
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
+                            </svg>
+                          </span>
+                          <span className={`mt-0.5 block line-clamp-2 whitespace-pre-wrap ${note ? "text-foreground" : "text-muted-foreground italic"}`}>
+                            {note || "Add notes…"}
+                          </span>
+                        </button>
                       );
                     })()}
                   </div>
