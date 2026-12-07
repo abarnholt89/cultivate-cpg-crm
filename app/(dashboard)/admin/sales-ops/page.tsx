@@ -289,15 +289,10 @@ function PersonCard({
     .filter((t) => t.done_on && brandOk(t.brand_id) && userOk(t.person_id)
       && matches(t.title, t.notes, t.brand?.name, t.assignee?.full_name, t.assigner?.full_name))
     .sort((a, b) => b.done_on!.localeCompare(a.done_on!));
-  // OB Updates: every ticked OB checklist item, newest first (archived brands and pre-OB_START brands left out).
-  // Only brands added since OB_START (the ones in OB Progress) count here.
+  // OB Updates: notes for brands in OB Progress (archived and pre-OB_START brands left out).
   const brandName = new Map(brands
     .filter((b) => isObBrand(b, obRows))
     .map((b) => [b.id, b.name]));
-  const obFeed = Object.values(obRows)
-    .filter((r) => r.done_on && r.item_key !== OB_KICKOFF_KEY && r.item_key !== OB_PAUSED_KEY && !r.item_key.startsWith(OB_XFER_PREFIX) && brandName.has(r.brand_id) && brandOk(r.brand_id)
-      && matches(brandName.get(r.brand_id), OB_SPECIAL_KEYS.has(r.item_key) ? "Brand Lead" : OB_LABEL.get(r.item_key), r.notes, r.updater?.full_name))
-    .sort((a, b) => b.done_on!.localeCompare(a.done_on!) || (brandName.get(a.brand_id) ?? "").localeCompare(brandName.get(b.brand_id) ?? ""));
   // OB Updates filters by Brand only; User applies to the other two tabs, Kind to All Updates.
   const filtering = !!q || showBrand !== "all" || (view !== "ob" && showUser !== "all") || (view === "brand" && showKind !== "all");
 
@@ -404,51 +399,23 @@ function PersonCard({
     </div>
   );
 
-  type Item = { key: string; when: string; dot: string; body: React.ReactNode; tail: React.ReactNode; group?: string };
+  // icon: shown in a small circle on the timeline line instead of the plain dot (OB Updates).
+  type Item = { key: string; when: string; dot: string; body: React.ReactNode; tail: React.ReactNode; group?: string; icon?: React.ReactNode; iconFg?: string };
   const itemRow = (it: Item) => (
     <div key={it.key} className="group relative flex items-start gap-3 rounded-lg px-2 py-2 hover:bg-[var(--muted)]">
-      <span className="absolute top-3.5 h-3 w-3 rounded-full" style={{ left: -27, background: it.dot, boxShadow: "0 0 0 3px var(--card)" }} />
+      {it.icon ? (
+        <span className="absolute top-2 flex h-5 w-5 items-center justify-center rounded-full"
+          style={{ left: -31, background: it.dot, color: it.iconFg ?? "#fff", boxShadow: "0 0 0 3px var(--card)" }}>
+          {it.icon}
+        </span>
+      ) : (
+        <span className="absolute top-3.5 h-3 w-3 rounded-full" style={{ left: -27, background: it.dot, boxShadow: "0 0 0 3px var(--card)" }} />
+      )}
       <div className="min-w-0 flex-1">{it.body}</div>
       <div className="flex items-center gap-2 shrink-0">{it.tail}</div>
     </div>
   );
 
-  // OB Updates with All Brands: one collapsible section per brand, most recently updated first.
-  function obGrouped(items: Item[], emptyText: string) {
-    const groups = new Map<string, Item[]>();
-    for (const it of items) {
-      const g = it.group ?? "";
-      if (!groups.has(g)) groups.set(g, []);
-      groups.get(g)!.push(it);
-    }
-    return (
-      <div className="space-y-2 max-h-[40vh] overflow-y-auto pr-1">
-        {items.length === 0 ? emptyBox(emptyText) : [...groups.entries()].map(([brandId, list]) => {
-          // Side color: the brand's follow-up tier if it has one, otherwise mint.
-          const b = brands.find((x) => x.id === brandId);
-          const t = b ? obTier(b, obRows) : null;
-          const side = t ? TIERS[t.tier].color : MINT;
-          const tint = t ? TIERS[t.tier].bg : "rgba(120,245,205,0.10)";
-          return (
-          <details key={brandId} className="group/ob rounded-xl overflow-hidden shadow-sm"
-            style={{ border: "1px solid var(--border)", borderLeft: `5px solid ${side}`, background: `linear-gradient(90deg, ${tint}, var(--card) 45%)` }}>
-            <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2.5 hover:opacity-90 [&::-webkit-details-marker]:hidden">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"
-                aria-hidden="true" className="shrink-0 text-muted-foreground transition-transform group-open/ob:rotate-90"><path d="m9 6 6 6-6 6" /></svg>
-              <span className="text-sm font-semibold text-foreground truncate">{brandName.get(brandId)}</span>
-              <span className="text-sm text-muted-foreground whitespace-nowrap">- {list.length} update{list.length === 1 ? "" : "s"}</span>
-              {t && <span className="hidden sm:inline"><TierChip tier={t.tier} /></span>}
-              <span className="ml-auto text-xs whitespace-nowrap" style={{ color: YEAR_BLUE }}>Latest {fmtDay(list[0].when)}</span>
-            </summary>
-            <div className="ml-5 mr-2 mb-2 pl-5 space-y-1" style={{ borderLeft: "2px solid var(--border)" }}>
-              {list.map(itemRow)}
-            </div>
-          </details>
-          );
-        })}
-      </div>
-    );
-  }
   // Timeline: a red "Now" line, then items newest first.
   function timeline(items: Item[], emptyText: string) {
     return (
@@ -526,43 +493,41 @@ function PersonCard({
     ),
   }));
 
-  const obItems: Item[] = obFeed.map((r) => ({
-    key: `ob-${obKey(r)}`,
-    when: r.done_on!,
-    group: r.brand_id,
-    dot: r.item_key === OB_BRAND_LEAD_KEY ? TIERS[3].color : r.item_key === OB_BL_REMOVED_KEY ? "#9ca3af" : MINT,
-    body: (
-      <>
-        {r.item_key === OB_BRAND_LEAD_KEY ? (
+  // OB Updates = notes: the brand card's notes and any notes on OB Checklist items, newest first.
+  // Only the latest version of each note is stored, so there's one entry per brand / item.
+  const obNoteItems: Item[] = Object.values(obRows)
+    .filter((r) => (r.item_key === OB_BRAND_NOTES_KEY || OB_LABEL.has(r.item_key)) && r.notes?.trim() && r.updated_at
+      && brandName.has(r.brand_id) && brandOk(r.brand_id)
+      && matches(brandName.get(r.brand_id), r.item_key === OB_BRAND_NOTES_KEY ? "brand notes" : OB_LABEL.get(r.item_key), r.notes, r.updater?.full_name))
+    .map((r) => ({
+      key: `obn-${obKey(r)}`,
+      when: r.updated_at!,
+      group: r.brand_id,
+      dot: "#fde68a",
+      iconFg: "#92400e",
+      icon: ObNoteIcon,
+      body: (
+        <>
           <div className="text-sm text-foreground">
-            <span className="font-semibold">{brandName.get(r.brand_id)}</span> pushed to{" "}
-            <span className="font-semibold" style={{ color: TIERS[3].color }}>Follow Up with Brand Leads</span>
+            <span className="font-semibold">{brandName.get(r.brand_id)}</span>
+            {r.item_key === OB_BRAND_NOTES_KEY ? (
+              <span className="text-muted-foreground"> · Brand notes</span>
+            ) : (
+              <span className="text-muted-foreground"> · Checklist: <span className="font-medium text-foreground">{OB_LABEL.get(r.item_key)}</span>
+                {!!r.done_on && <span className="ml-1 rounded-full px-1.5 py-px text-[10px] font-semibold" style={{ background: "#dcfce7", color: "#15803d" }}>Done</span>}
+              </span>
+            )}
           </div>
-        ) : r.item_key === OB_ADDED_KEY ? (
-          <div className="text-sm text-foreground">
-            <span className="font-semibold">{brandName.get(r.brand_id)}</span> added to OB Progress
+          <div className="mt-1 rounded-md px-2.5 py-1.5 text-sm leading-relaxed whitespace-pre-wrap break-words text-foreground" style={{ background: "#fffbeb", border: "1px solid #fde68a" }}>
+            {r.notes}
           </div>
-        ) : r.item_key === OB_BL_REMOVED_KEY ? (
-          <div className="text-sm text-foreground">
-            <span className="font-semibold">{brandName.get(r.brand_id)}</span> removed from{" "}
-            <span className="font-semibold">Follow Up with Brand Leads</span>
-          </div>
-        ) : (
-          <div className="text-sm text-foreground">
-            <span className="font-semibold">{brandName.get(r.brand_id)}</span> completed{" "}
-            <span className="font-semibold">{OB_LABEL.get(r.item_key) ?? r.item_key}</span>
-          </div>
-        )}
-        {r.notes && <div className="text-xs whitespace-pre-wrap text-foreground">{r.notes}</div>}
-        {r.updater?.full_name && (
-          <div className="text-xs text-muted-foreground">
-            {r.item_key === OB_BRAND_LEAD_KEY ? "Pushed" : r.item_key === OB_BL_REMOVED_KEY ? "Removed" : r.item_key === OB_ADDED_KEY ? "Added" : "Ticked"} by {r.updater.full_name}
-          </div>
-        )}
-      </>
-    ),
-    tail: <span className="text-sm whitespace-nowrap" style={{ color: YEAR_BLUE }}>{fmtDay(r.done_on)}</span>,
-  }));
+          {r.updater?.full_name && <div className="text-xs text-muted-foreground">Edited by {r.updater.full_name}</div>}
+        </>
+      ),
+      tail: <span className="text-sm whitespace-nowrap" style={{ color: YEAR_BLUE }}>{fmtDay(r.updated_at!.slice(0, 10))}</span>,
+    }));
+  const obItems: Item[] = obNoteItems.slice().sort((a, b) => b.when.localeCompare(a.when));
+  const obEmpty = filtering ? "Nothing matches these filters." : "No OB notes yet.";
 
   const taskItems: Item[] = doneFeed.map((t) => ({
     key: `t-${t.id}`,
@@ -754,18 +719,24 @@ function PersonCard({
 
         {/* Right: view tabs, search, filters, timeline */}
         <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-3 px-4 py-2.5" style={{ borderBottom: "1px solid var(--border)" }}>
-            <div role="tablist" aria-label="View" className="flex flex-wrap items-center gap-1.5">
-              {VIEWS.map((v) => (
-                <button key={v.value} type="button" role="tab" aria-selected={view === v.value}
-                  onClick={() => { setView(v.value); setCardError(""); }}
-                  className="rounded-full px-4 py-1.5 text-sm font-medium transition"
-                  style={view === v.value ? { background: DARK_TEAL, color: "#fff" } : { background: "var(--muted)", color: "var(--foreground)" }}>
-                  {v.label}
-                </button>
-              ))}
+          <div className="flex flex-wrap items-end gap-3 px-4 pt-2.5" style={{ borderBottom: `3px solid ${DARK_TEAL}` }}>
+            {/* File tabs, same look as the Rep Inbox tabs */}
+            <div role="tablist" aria-label="View" className="flex items-end gap-1 overflow-x-auto">
+              {VIEWS.map((v) => {
+                const on = view === v.value;
+                return (
+                  <button key={v.value} type="button" role="tab" aria-selected={on}
+                    onClick={() => { setView(v.value); setCardError(""); }}
+                    className="inline-flex shrink-0 items-center whitespace-nowrap rounded-t-[6px] px-3 text-xs font-semibold transition"
+                    style={on
+                      ? { background: DARK_TEAL, color: "#fff", borderTop: `3px solid ${MINT}`, paddingTop: 9, paddingBottom: 10 }
+                      : { background: "#2f5f78", color: "#d3ebe6", borderTop: "3px solid transparent", paddingTop: 7, paddingBottom: 7 }}>
+                    {v.label}
+                  </button>
+                );
+              })}
             </div>
-            <div className="relative ml-auto w-full sm:w-64">
+            <div className="relative ml-auto mb-2 w-full sm:w-64">
               <svg className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
                 <circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" />
               </svg>
@@ -860,9 +831,9 @@ function PersonCard({
                 {view === "brand"
                   ? timeline(updateItems, filtering ? "Nothing matches these filters." : "No updates yet.")
                   : view === "ob"
-                    ? (showBrand === "all"
-                      ? obGrouped(obItems, filtering ? "Nothing matches these filters." : "No OB checklist items completed yet.")
-                      : timeline(obItems, filtering ? "Nothing matches these filters." : "No OB checklist items completed yet."))
+                    ? (
+                      timeline(obItems, obEmpty)
+                    )
                     : timeline(taskItems, filtering ? "Nothing matches these filters." : "No completed tasks yet.")}
           </div>
         </div>
@@ -900,6 +871,15 @@ const OB_ITEMS: { key: string; label: string; hint?: string }[] = [
   { key: "intake_form", label: "Brand Intake Form" },
 ];
 
+type ObTile = "active" | "kickoff" | "stalled" | "paused" | "completed";
+const OB_TILES: { key: ObTile; label: string; color: string; bg: string; hint: string }[] = [
+  { key: "active", label: "In progress", color: "#123b52", bg: "#d6f9ee", hint: "Not complete and not paused" },
+  { key: "kickoff", label: "Kick off this week", color: "#1d4ed8", bg: "#dbeafe", hint: "Kick Off Date in the next 7 days" },
+  { key: "stalled", label: "Stalled", color: "#b45309", bg: "#fef3c7", hint: "Nothing checked off or edited in 14+ days" },
+  { key: "paused", label: "Paused", color: "#374151", bg: "#e5e7eb", hint: "Paused follow-ups" },
+  { key: "completed", label: "Completed", color: "#15803d", bg: "#dcfce7", hint: "Every checklist item done" },
+];
+
 type ObRow = {
   brand_id: string;
   item_key: string;
@@ -915,7 +895,11 @@ const OB_BRAND_LEAD_KEY = "__brand_lead__";
 // Taken out of "Follow Up with Brand Leads" by hand: stays out of follow-up until the
 // brand moves again (then the usual rules apply). done_on = the day it was removed.
 const OB_BL_REMOVED_KEY = "__brand_lead_removed__";
-const OB_SPECIAL_KEYS = new Set([OB_BRAND_LEAD_KEY, OB_BL_REMOVED_KEY]);
+const ObNoteIcon = (
+  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M4 4h12l4 4v12H4z" /><path d="M8 11h8M8 15h5" />
+  </svg>
+);
 // Brand-level OB info, also kept as special rows: the kick off date (done_on) and general notes (notes).
 const OB_KICKOFF_KEY = "__kickoff__";
 const OB_BRAND_NOTES_KEY = "__brand_notes__";
@@ -1080,6 +1064,7 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
   const [pauseFor, setPauseFor] = useState<string | null>(null); // brand whose "pause until" picker is open
   const [pauseDate, setPauseDate] = useState("");
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
+  const [kickoffEdit, setKickoffEdit] = useState<string | null>(null); // brand whose Kick Off Date picker is open
 
   const obBrands = useMemo(
     () => brands
@@ -1107,8 +1092,37 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
   const completedCount = obBrands.filter((b) => doneCount(b.id) === OB_ITEMS.length).length;
   // Sorted by the Sort picker; paused brands still go last.
   const isPaused = (brandId: string) => (rows[`${brandId}|${OB_PAUSED_KEY}`]?.done_on ?? "") >= todayISO();
+  // ── Summary tiles ──
+  const STALL_DAYS = 14;
+  const dayDiff = (fromISO: string, toISO: string) => {
+    const a = new Date(fromISO.slice(0, 10) + "T00:00:00"), b = new Date(toISO.slice(0, 10) + "T00:00:00");
+    return Math.round((b.getTime() - a.getTime()) / 86400000);
+  };
+  const kickoffOf = (brandId: string) => rows[`${brandId}|${OB_KICKOFF_KEY}`]?.done_on ?? null;
+  // Last time anything on the checklist moved (ticked, or edited); falls back to the OB start.
+  const lastMoveOf = (b: BrandOption) => {
+    let last = obStartOf(b, rows).slice(0, 10);
+    for (const it of OB_ITEMS) {
+      const r = rows[`${b.id}|${it.key}`];
+      for (const v of [r?.done_on, r?.updated_at]) if (v && v.slice(0, 10) > last) last = v.slice(0, 10);
+    }
+    return last;
+  };
+  const todayStr = todayISO();
+  const isDone = (id: string) => doneCount(id) === OB_ITEMS.length;
+  const stalledDays = (b: BrandOption) => (isDone(b.id) || isPaused(b.id) ? 0 : dayDiff(lastMoveOf(b), todayStr));
+  const tileTest: Record<ObTile, (b: BrandOption) => boolean> = {
+    active: (b) => !isDone(b.id) && !isPaused(b.id),
+    kickoff: (b) => { const k = kickoffOf(b.id); return !!k && !isDone(b.id) && dayDiff(todayStr, k) >= 0 && dayDiff(todayStr, k) <= 7; },
+    stalled: (b) => stalledDays(b) >= STALL_DAYS,
+    paused: (b) => !isDone(b.id) && isPaused(b.id),
+    completed: (b) => isDone(b.id),
+  };
+  const [obTile, setObTile] = useState<ObTile | null>(null);
+  const tileCount = (t: ObTile) => obBrands.filter(tileTest[t]).length;
+
   const list = obBrands
-    .filter((b) => (showCompleted || doneCount(b.id) < OB_ITEMS.length) && (!q || b.name.toLowerCase().includes(q)))
+    .filter((b) => (obTile ? tileTest[obTile](b) : showCompleted || doneCount(b.id) < OB_ITEMS.length) && (!q || b.name.toLowerCase().includes(q)))
     .sort((a, b) => {
       const p = Number(isPaused(a.id)) - Number(isPaused(b.id));
       if (p) return p;
@@ -1268,7 +1282,29 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
         </DialogContent>
       </Dialog>
       {loadError && <p className="px-5 pt-3 text-sm text-red-600">Couldn&apos;t load OB checklists: {loadError}</p>}
+      {/* Summary tiles: click one to show just those brands; click again to clear */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 px-5 pt-4">
+        {OB_TILES.map((t) => {
+          const on = obTile === t.key;
+          const n = tileCount(t.key);
+          return (
+            <button key={t.key} type="button" title={t.hint} aria-pressed={on}
+              onClick={() => setObTile(on ? null : t.key)}
+              className="flex flex-col items-start rounded-xl px-3 py-2 text-left transition hover:opacity-90"
+              style={{ background: on ? t.color : t.bg, color: on ? "#fff" : t.color, border: `1px solid ${on ? t.color : "transparent"}` }}>
+              <span className="text-2xl font-bold leading-none">{n}</span>
+              <span className="mt-1 text-xs font-semibold">{t.label}</span>
+            </button>
+          );
+        })}
+      </div>
       <div className="flex flex-wrap items-center gap-4 px-5 pt-3 text-xs text-muted-foreground">
+        {obTile && (
+          <span className="inline-flex items-center gap-1.5 rounded-full py-0.5 pl-2.5 pr-1 text-xs font-medium" style={{ background: "#d6f9ee", color: DARK_TEAL }}>
+            Showing: {OB_TILES.find((t) => t.key === obTile)?.label}
+            <button type="button" onClick={() => setObTile(null)} aria-label="Clear tile filter" className="rounded-full px-1 hover:bg-black/10">✕</button>
+          </span>
+        )}
         <label className="flex items-center gap-1.5">
           <span className="font-semibold text-foreground">Sort</span>
           <select value={obSort} onChange={(e) => setObSort(e.target.value as typeof obSort)}
@@ -1279,7 +1315,7 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
             <option value="oldest">Oldest added</option>
           </select>
         </label>
-        {completedCount > 0 && (
+        {completedCount > 0 && !obTile && (
           <label className="flex items-center gap-2 cursor-pointer w-fit">
             <input type="checkbox" className="h-3.5 w-3.5" checked={showCompleted} onChange={(e) => setShowCompleted(e.target.checked)} />
             Show completed ({completedCount})
@@ -1304,7 +1340,7 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
               return (
                 <div key={b.id}
                   className={`rounded-xl p-4 gap-3 flex flex-col min-w-0 ${editingNotes ? "sm:col-span-2 md:row-span-2" : ""} ${paused
-                    ? "[&_textarea]:min-h-[5rem] [&_input]:!bg-gray-100 [&_textarea]:!bg-gray-100 [&_input]:!border-gray-400 [&_textarea]:!border-gray-400" : editingNotes ? "" : "md:aspect-square"}`}
+                    ? "[&_textarea]:min-h-[5rem] [&_input]:!bg-gray-100 [&_textarea]:!bg-gray-100 [&_input]:!border-gray-400 [&_textarea]:!border-gray-400" : editingNotes ? "" : "min-h-[23rem]"}`}
                   style={paused
                     ? { border: "1px solid #9ca3af", background: "#d1d5db", borderLeft: "4px solid #4b5563", filter: "grayscale(1)" }
                     : { border: "1px solid var(--border)", background: "var(--card)", borderLeft: `4px solid ${tier ? TIERS[tier.tier].color : MINT}` }}>
@@ -1317,6 +1353,21 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
                       <div className="text-xs text-muted-foreground" title={manual ? "Date added to OB Progress" : "Date created"}>
                         {fmtDay(obStartOf(b, rows))} · {doneCount(b.id)}/{OB_ITEMS.length} done
                       </div>
+                      {(() => {
+                        const next = OB_ITEMS.find((it) => !rows[`${b.id}|${it.key}`]?.done_on);
+                        const st = stalledDays(b);
+                        return (
+                          <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs">
+                            {next && <span className="truncate font-medium" style={{ color: DARK_TEAL }} title={next.label}>Next: {next.label}</span>}
+                            {st >= STALL_DAYS && (
+                              <span className="shrink-0 rounded-full px-1.5 py-px text-[10px] font-semibold" style={{ background: "#fef3c7", color: "#b45309" }}
+                                title={`Nothing checked off or edited since ${fmtDay(lastMoveOf(b))}`}>
+                                Stalled {st}d
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
                   {paused && (
@@ -1328,12 +1379,37 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
                     </div>
                   )}
                   <div className="flex-1 min-h-0 flex flex-col gap-2">
-                    <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                      <span className="font-medium whitespace-nowrap">Kick Off Date</span>
-                      <input type="date" aria-label={`${b.name} kick off date`} className="h-7 rounded-md px-1.5 text-xs" style={fieldStyle}
-                        value={rows[`${b.id}|${OB_KICKOFF_KEY}`]?.done_on ?? ""}
-                        onChange={(e) => save(b.id, OB_KICKOFF_KEY, { done_on: e.target.value || null })} />
-                    </label>
+                    {(() => {
+                      // Kick off as a chip ("Kick off Dec 12 · in 5 days"); click to change the date.
+                      const k = kickoffOf(b.id);
+                      if (kickoffEdit === b.id || !k) {
+                        return (
+                          <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                            <span className="font-medium whitespace-nowrap">Kick Off Date</span>
+                            <input type="date" aria-label={`${b.name} kick off date`} className="h-7 rounded-md px-1.5 text-xs" style={fieldStyle}
+                              autoFocus={kickoffEdit === b.id}
+                              value={k ?? ""}
+                              onBlur={() => setKickoffEdit(null)}
+                              onChange={(e) => save(b.id, OB_KICKOFF_KEY, { done_on: e.target.value || null })} />
+                          </label>
+                        );
+                      }
+                      const d = dayDiff(todayStr, k);
+                      const when = d === 0 ? "today" : d === 1 ? "tomorrow" : d > 1 ? `in ${d} days` : d === -1 ? "yesterday" : `${-d} days ago`;
+                      const done = isDone(b.id);
+                      const style = done || d < 0
+                        ? (done ? { background: "#f3f4f6", color: "#4b5563" } : { background: "#fee2e2", color: "#b91c1c" })
+                        : d <= 7 ? { background: "#dbeafe", color: "#1d4ed8" } : { background: "var(--muted)", color: "var(--foreground)" };
+                      return (
+                        <button type="button" onClick={() => setKickoffEdit(b.id)} title="Change Kick Off Date"
+                          className="inline-flex w-fit items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition hover:opacity-85" style={style}>
+                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <rect x="3" y="5" width="18" height="16" rx="2" /><path d="M16 3v4M8 3v4M3 11h18" />
+                          </svg>
+                          Kick off {fmtDay(k)} · {when}
+                        </button>
+                      );
+                    })()}
                     {(() => {
                       // Click Notes to expand this card into a bigger notes box; otherwise a short preview.
                       const nk = `${b.id}|${OB_BRAND_NOTES_KEY}`;
@@ -1365,7 +1441,7 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
                       }
                       return (
                         <button type="button" onClick={() => { if (notesId && notesId !== b.id) saveNote(notesId, OB_BRAND_NOTES_KEY); setNotesId(b.id); }} title={note ? "Expand notes" : "Add notes"}
-                          className="flex-1 min-h-[3.5rem] w-full rounded-md px-2 py-1.5 text-left text-sm leading-snug transition hover:opacity-85"
+                          className="flex flex-1 min-h-[6rem] w-full flex-col items-stretch justify-start overflow-hidden rounded-md px-2.5 py-2 text-left text-sm leading-snug transition hover:opacity-85"
                           style={fieldStyle}>
                           <span className="flex items-center justify-between gap-2 text-xs font-medium text-muted-foreground">
                             Notes
@@ -1373,7 +1449,7 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
                               <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
                             </svg>
                           </span>
-                          <span className={`mt-0.5 block line-clamp-2 whitespace-pre-wrap ${note ? "text-foreground" : "text-muted-foreground italic"}`}>
+                          <span className={`mt-1 block line-clamp-4 whitespace-pre-wrap break-words ${note ? "text-foreground" : "text-muted-foreground italic"}`}>
                             {note || "Add notes…"}
                           </span>
                         </button>
