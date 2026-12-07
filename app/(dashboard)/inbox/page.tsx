@@ -459,12 +459,13 @@ const catTimingPromise =
         .from("tasks")
         .select("id,title,notes,due_date,assigned_to,brand_id,retailer_id,status,created_at,assigned_profile:profiles!assigned_to(full_name),created_profile:profiles!created_by(full_name),brand:brands(name),retailer:retailers(name,banner)")
         .eq("status", "open")
-        .order("due_date", { ascending: true, nullsFirst: false })
-        .limit(50);
+        .order("due_date", { ascending: true, nullsFirst: false });
 
+      // Admins load every open task (the Tasks tab can switch to All or another rep); the old
+      // 50-row cap could leave out the admin's own tasks and made the Pulse count stop at 50.
       const tasksQuery = scopeRole === "admin"
-        ? tasksBaseQuery
-        : tasksBaseQuery.eq("assigned_to", scopeId);
+        ? tasksBaseQuery.limit(2000)
+        : tasksBaseQuery.eq("assigned_to", scopeId).limit(500);
 
       const [
         followUpCountResult,
@@ -852,7 +853,8 @@ if (clientMessagesResult.error) {
           ? agingRows.filter((a) => nextRetailersById[a.retailer_id]?.rep_owner_user_id === scopeId).length
           : agingRows.length,
         upcoming: upcomingItems.length,
-        reminders: taskRows.length,
+        // Open Tasks = tasks assigned to the person whose inbox this is (not the whole company).
+        reminders: taskRows.filter((t) => t.assigned_to === scopeId).length,
         submissionsThisMonth: subMonthPairs.size,
       });
 
@@ -1092,6 +1094,8 @@ if (clientMessagesResult.error) {
 
   async function markTaskDone(id: string) {
     await fetch(`/api/tasks/${id}/done`, { method: "PATCH" });
+    const task = tasks.find((t) => t.id === id);
+    if (task && task.assigned_to === (viewAs ?? currentUserId)) setPulse((prev) => ({ ...prev, reminders: Math.max(0, prev.reminders - 1) }));
     setTasks((prev) => prev.filter((t) => t.id !== id));
   }
 
@@ -1115,8 +1119,10 @@ if (clientMessagesResult.error) {
       if (res.ok) {
         setNewTaskOpen(false);
         setNewTaskForm({ title: "", notes: "", due_date: "", assigned_to: "" });
-        // Optimistically update task count in pulse
-        setPulse((prev) => ({ ...prev, reminders: prev.reminders + 1 }));
+        // Optimistically update the Pulse count when the new task belongs to this inbox's person
+        if ((newTaskForm.assigned_to || currentUserId) === (viewAs ?? currentUserId)) {
+          setPulse((prev) => ({ ...prev, reminders: prev.reminders + 1 }));
+        }
       }
     } finally {
       setNewTaskSaving(false);
