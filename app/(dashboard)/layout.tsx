@@ -108,6 +108,13 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     loadInboxCount();
   }, [ready, pathname, role]);
 
+  // The Inbox page fires this after marking a message done/undone so the badge updates right away.
+  useEffect(() => {
+    const refresh = () => { loadInboxCount(); };
+    window.addEventListener("inbox-count-changed", refresh);
+    return () => window.removeEventListener("inbox-count-changed", refresh);
+  }, []);
+
   async function loadInboxCount() {
     const { data: authData } = await supabase.auth.getUser();
     const userId = authData?.user?.id;
@@ -155,20 +162,27 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
     const { data: messageRows, error: messagesError } = await supabase
       .from("brand_retailer_messages")
-      .select("id")
+      .select("id,sender_id,sender_name")
       .eq("visibility", "client")
       .in("retailer_id", retailerIds)
       .neq("sender_id", userId)
       .or("source.is.null,source.neq.gmail_addon")
       .order("created_at", { ascending: false })
-      .limit(100);
+      .limit(50);
 
     if (messagesError) {
       setInboxCount(0);
       return;
     }
 
-    const messages = (messageRows ?? []) as { id: string }[];
+    // Same rule as the Inbox page: only each sender's latest message counts.
+    const seenSenders = new Set<string>();
+    const messages = ((messageRows ?? []) as { id: string; sender_id: string | null; sender_name: string | null }[]).filter((m) => {
+      const who = m.sender_id ?? `name:${(m.sender_name ?? "").trim().toLowerCase()}`;
+      if (seenSenders.has(who)) return false;
+      seenSenders.add(who);
+      return true;
+    });
 
     if (messages.length === 0) {
       setInboxCount(0);
