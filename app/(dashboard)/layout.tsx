@@ -392,10 +392,10 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             );
           })()}
 
-          {role === "admin" ? (
+          {role === "admin" || role === "rep" ? (
             <Link href="/admin/sales-ops" className={linkClass("/admin/sales-ops")}>
               <span className="relative inline-block pb-1">
-                Sales Ops
+                {role === "rep" ? "OB Progress" : "Sales Ops"}
                 {isActive("/admin/sales-ops") && (
                   <span className="absolute -bottom-[17px] hidden md:block left-0 h-[3px] w-full rounded-full bg-primary" />
                 )}
