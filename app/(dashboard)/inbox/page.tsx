@@ -267,6 +267,14 @@ export default function RepInboxPage() {
   const [clientMessages, setClientMessages] = useState<ClientMessageInboxRow[]>([]);
   const [doneMessageIds, setDoneMessageIds] = useState<Set<string>>(new Set());
   const [showDoneMessages, setShowDoneMessages] = useState(false);
+  // Gmail-style Client Messages: search/brand filter + tick boxes for bulk read/unread.
+  const [msgSearch, setMsgSearch] = useState("");
+  const [msgBrand, setMsgBrand] = useState("");
+  const [msgRetailer, setMsgRetailer] = useState("");
+  const [msgFilterPos, setMsgFilterPos] = useState<{ top: number; right: number } | null>(null);
+  const msgFilterOpen = msgFilterPos !== null;
+  const [selectedMsgIds, setSelectedMsgIds] = useState<Set<string>>(new Set());
+  const [msgSelectMode, setMsgSelectMode] = useState(false);
   const [showOlderMessages, setShowOlderMessages] = useState(false);
   const [showOlderCompletedTasks, setShowOlderCompletedTasks] = useState(false);
   const [brandsById, setBrandsById] = useState<Record<string, Brand>>({});
@@ -1192,6 +1200,25 @@ if (clientMessagesResult.error) {
     window.dispatchEvent(new Event("inbox-count-changed"));
   }
 
+  // Bulk: mark the ticked messages read (done) or unread.
+  async function markSelectedMessages(read: boolean) {
+    if (!currentUserId) return;
+    const ids = visibleMessages.filter((m) => selectedMsgIds.has(m.id) && doneMessageIds.has(m.id) !== read).map((m) => m.id);
+    setSelectedMsgIds(new Set());
+    if (ids.length === 0) return;
+    const before = doneMessageIds;
+    setDoneMessageIds((prev) => {
+      const n = new Set(prev);
+      ids.forEach((id) => (read ? n.add(id) : n.delete(id)));
+      return n;
+    });
+    const { error } = read
+      ? await supabase.from("message_reads").upsert(ids.map((id) => ({ user_id: currentUserId, message_id: id })), { onConflict: "user_id,message_id" })
+      : await supabase.from("message_reads").delete().eq("user_id", currentUserId).in("message_id", ids);
+    if (error) { setStatus(error.message); setDoneMessageIds(before); }
+    window.dispatchEvent(new Event("inbox-count-changed"));
+  }
+
   async function unmarkMessageDone(messageId: string) {
     if (!currentUserId) return;
     setDoneMessageIds((prev) => { const n = new Set(prev); n.delete(messageId); return n; });
@@ -1363,6 +1390,34 @@ if (clientMessagesResult.error) {
 
   const twoWeeksAgoISO = addDaysISO(todayISO(), -14);
 
+  // Client Messages after the Unread/All switch, brand filter and search.
+  const visibleMessages = (() => {
+    const q = msgSearch.trim().toLowerCase();
+    return clientMessages.filter((m) => {
+      const isDone = doneMessageIds.has(m.id);
+      if (!showDoneMessages && isDone) return false;
+      if (isDone && m.created_at < twoWeeksAgoISO && !showOlderMessages) return false;
+      if (msgBrand && m.brand_id !== msgBrand) return false;
+      if (msgRetailer && m.retailer_id !== msgRetailer) return false;
+      if (q) {
+        const r = retailersById[m.retailer_id];
+        const hay = [m.sender_name, m.body, brandsById[m.brand_id]?.name, r?.banner, r?.name].join(" ").toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  })();
+  const messageBrandOptions = [...new Set(clientMessages.map((m) => m.brand_id))]
+    .map((id) => ({ id, name: brandsById[id]?.name ?? "Brand" }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const retailerLabel = (id: string) => { const r = retailersById[id]; return r?.banner?.trim() || r?.name || "Retailer"; };
+  const messageRetailerOptions = [...new Set(clientMessages.filter((m) => !msgBrand || m.brand_id === msgBrand).map((m) => m.retailer_id))]
+    .map((id) => ({ id, name: retailerLabel(id) }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const msgFilterCount = (msgBrand ? 1 : 0) + (msgRetailer ? 1 : 0) + (msgSearch.trim() ? 1 : 0);
+  const selectedVisible = msgSelectMode ? visibleMessages.filter((m) => selectedMsgIds.has(m.id)) : [];
+  const allVisibleSelected = visibleMessages.length > 0 && selectedVisible.length === visibleMessages.length;
+
   if (loading) {
     return (
       <div className="p-6 text-sm text-muted-foreground">
@@ -1508,11 +1563,22 @@ if (clientMessagesResult.error) {
                   <div style={SECTION_HEAD} className="-mx-4 -mt-4 px-4 py-2.5 [&_h2]:!text-white [&_button.text-muted-foreground]:!text-[#78f5cd] flex items-center justify-between gap-3">
                     <h2 className="text-lg font-semibold text-foreground">Client Messages</h2>
                     <div className="flex items-center gap-3">
-                      <label className="flex cursor-pointer items-center gap-1.5 text-sm whitespace-nowrap" style={{ color: MINT }}>
-                        <input type="checkbox" className="h-3.5 w-3.5" style={{ accentColor: MINT }}
-                          checked={showDoneMessages} onChange={(e) => setShowDoneMessages(e.target.checked)} />
-                        Show done
-                      </label>
+                      <div role="radiogroup" aria-label="Which messages" className="inline-flex overflow-hidden rounded-md text-xs font-semibold" style={{ border: `1px solid ${MINT}` }}>
+                        {([[false, "Unread"], [true, "All messages"]] as const).map(([all, label]) => (
+                          <button key={label} type="button" role="radio" aria-checked={showDoneMessages === all}
+                            onClick={() => { setShowDoneMessages(all); setSelectedMsgIds(new Set()); }}
+                            className="px-2.5 py-1 whitespace-nowrap transition"
+                            style={showDoneMessages === all ? { background: MINT, color: DARK_TEAL } : { background: "transparent", color: MINT }}>
+                            {label}
+                            {!all && (
+                              <span className="ml-1.5 rounded px-1 text-[10px] font-bold"
+                                style={showDoneMessages === all ? { background: DARK_TEAL, color: MINT } : { background: MINT, color: DARK_TEAL }}>
+                                {counts.messages}
+                              </span>
+                            )}
+                          </button>
+                        ))}
+                      </div>
                       {showDoneMessages && clientMessages.some((m) => doneMessageIds.has(m.id) && m.created_at < twoWeeksAgoISO) && (
                         <button
                           onClick={() => setShowOlderMessages((v) => !v)}
@@ -1524,22 +1590,139 @@ if (clientMessagesResult.error) {
                     </div>
                   </div>
 
+                  {clientMessages.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2 rounded-lg px-2 py-1.5" style={{ background: "#f1faf7", border: "1px solid #d6efe6" }}>
+                      <button type="button" aria-pressed={msgSelectMode} title={msgSelectMode ? "Stop selecting" : "Select messages"} aria-label="Select messages"
+                        onClick={() => { setMsgSelectMode((v) => !v); setSelectedMsgIds(new Set()); }}
+                        className="flex h-8 w-8 items-center justify-center rounded-md transition hover:opacity-85"
+                        style={msgSelectMode ? { background: DARK_TEAL, color: MINT } : { border: `1px solid ${DARK_TEAL}`, color: DARK_TEAL }}>
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <rect x="3" y="3" width="18" height="18" rx="3" /><path d="m8 12 3 3 5-6" />
+                        </svg>
+                      </button>
+                      {msgSelectMode && (
+                      <>
+                      <label className="flex cursor-pointer items-center gap-2 pl-1 pr-1 text-xs font-semibold" style={{ color: DARK_TEAL }}
+                        title={allVisibleSelected ? "Untick all" : "Tick every message shown (including under See more)"}>
+                        <input type="checkbox" className="h-4 w-4" style={{ accentColor: DARK_TEAL }}
+                          checked={allVisibleSelected}
+                          ref={(el) => { if (el) el.indeterminate = selectedVisible.length > 0 && !allVisibleSelected; }}
+                          disabled={visibleMessages.length === 0}
+                          onChange={() => {
+                            if (allVisibleSelected) { setSelectedMsgIds(new Set()); return; }
+                            setSelectedMsgIds(new Set(visibleMessages.map((m) => m.id)));
+                            setMessagesExpanded(true);
+                          }} />
+                        {selectedVisible.length > 0 ? `${selectedVisible.length} selected` : "Select all"}
+                      </label>
+                      {selectedVisible.length > 0 && (
+                        <>
+                          {selectedVisible.some((m) => !doneMessageIds.has(m.id)) && (
+                            <button type="button" onClick={() => markSelectedMessages(true)}
+                              className="rounded-md px-2.5 py-1 text-xs font-semibold" style={{ background: DARK_TEAL, color: "#fff" }}>
+                              ✓ Mark as read ({selectedVisible.filter((m) => !doneMessageIds.has(m.id)).length})
+                            </button>
+                          )}
+                          {selectedVisible.some((m) => doneMessageIds.has(m.id)) && (
+                            <button type="button" onClick={() => markSelectedMessages(false)}
+                              className="rounded-md px-2.5 py-1 text-xs font-semibold" style={{ border: `1px solid ${DARK_TEAL}`, color: DARK_TEAL }}>
+                              Mark as unread ({selectedVisible.filter((m) => doneMessageIds.has(m.id)).length})
+                            </button>
+                          )}
+                          <button type="button" onClick={() => setSelectedMsgIds(new Set())} className="text-xs underline text-muted-foreground hover:text-foreground">Clear</button>
+                        </>
+                      )}
+                      </>
+                      )}
+                      <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
+                        {/* What's filtered: one chip per active filter, ✕ to remove */}
+                        {msgBrand && (
+                          <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium" style={{ background: "#CCFBF1", color: DARK_TEAL }}>
+                            Brand: {brandsById[msgBrand]?.name ?? "Brand"}
+                            <button type="button" aria-label="Remove brand filter" className="font-bold hover:opacity-70" onClick={() => { setMsgBrand(""); setMsgRetailer(""); setSelectedMsgIds(new Set()); }}>✕</button>
+                          </span>
+                        )}
+                        {msgRetailer && (
+                          <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium" style={{ background: "#CCFBF1", color: DARK_TEAL }}>
+                            Retailer: {retailerLabel(msgRetailer)}
+                            <button type="button" aria-label="Remove retailer filter" className="font-bold hover:opacity-70" onClick={() => { setMsgRetailer(""); setSelectedMsgIds(new Set()); }}>✕</button>
+                          </span>
+                        )}
+                        {msgSearch.trim() && (
+                          <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium" style={{ background: "#CCFBF1", color: DARK_TEAL }}>
+                            “{msgSearch.trim()}”
+                            <button type="button" aria-label="Remove search" className="font-bold hover:opacity-70" onClick={() => { setMsgSearch(""); setSelectedMsgIds(new Set()); }}>✕</button>
+                          </span>
+                        )}
+                        <div className="relative">
+                          <button type="button" onClick={(e) => {
+                              if (msgFilterOpen) { setMsgFilterPos(null); return; }
+                              const r = e.currentTarget.getBoundingClientRect();
+                              setMsgFilterPos({ top: r.bottom + 6, right: Math.max(8, window.innerWidth - r.right) });
+                            }} aria-expanded={msgFilterOpen} aria-label="Filter messages" title="Filter messages"
+                            className="relative flex h-8 w-8 items-center justify-center rounded-md transition hover:opacity-85"
+                            style={msgFilterCount ? { background: DARK_TEAL, color: MINT } : { border: `1px solid ${DARK_TEAL}`, color: DARK_TEAL }}>
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8.5V19l-4 2v-7.5z" /></svg>
+                            {msgFilterCount > 0 && (
+                              <span className="absolute -right-1.5 -top-1.5 rounded-full px-1 text-[10px] font-bold leading-4" style={{ background: MINT, color: DARK_TEAL }}>{msgFilterCount}</span>
+                            )}
+                          </button>
+                          {msgFilterOpen && (
+                            <>
+                              <div className="fixed inset-0 z-40" onClick={() => setMsgFilterPos(null)} />
+                              <div className="fixed z-50 w-72 space-y-2.5 rounded-xl border p-3 shadow-xl"
+                                style={{ top: msgFilterPos?.top, right: msgFilterPos?.right, background: "var(--card)", borderColor: "var(--border)" }}>
+                                <label className="block text-xs font-semibold" style={{ color: DARK_TEAL }}>
+                                  Brand
+                                  <select value={msgBrand} onChange={(e) => { setMsgBrand(e.target.value); setMsgRetailer(""); setSelectedMsgIds(new Set()); }}
+                                    className="mt-1 h-8 w-full rounded-md px-2 text-xs font-normal" style={{ border: "1px solid var(--border)", background: "var(--card)", color: DARK_TEAL }}>
+                                    <option value="">All brands</option>
+                                    {messageBrandOptions.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+                                  </select>
+                                </label>
+                                <label className="block text-xs font-semibold" style={{ color: DARK_TEAL }}>
+                                  Retailer
+                                  <select value={msgRetailer} onChange={(e) => { setMsgRetailer(e.target.value); setSelectedMsgIds(new Set()); }}
+                                    className="mt-1 h-8 w-full rounded-md px-2 text-xs font-normal" style={{ border: "1px solid var(--border)", background: "var(--card)", color: DARK_TEAL }}>
+                                    <option value="">All retailers</option>
+                                    {messageRetailerOptions.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+                                  </select>
+                                </label>
+                                <label className="block text-xs font-semibold" style={{ color: DARK_TEAL }}>
+                                  Contains
+                                  <input type="search" value={msgSearch} onChange={(e) => { setMsgSearch(e.target.value); setSelectedMsgIds(new Set()); }}
+                                    placeholder="Sender or message text…"
+                                    className="mt-1 h-8 w-full rounded-md px-2 text-xs font-normal focus:outline-none focus:ring-2 focus:ring-[#78f5cd]"
+                                    style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--foreground)" }} />
+                                </label>
+                                <div className="flex items-center justify-between pt-1">
+                                  <button type="button" className="text-xs underline text-muted-foreground hover:text-foreground"
+                                    onClick={() => { setMsgBrand(""); setMsgRetailer(""); setMsgSearch(""); setSelectedMsgIds(new Set()); }}>
+                                    Clear filters
+                                  </button>
+                                  <button type="button" onClick={() => setMsgFilterPos(null)} className="rounded-md px-3 py-1 text-xs font-semibold" style={{ background: DARK_TEAL, color: "#fff" }}>
+                                    Done
+                                  </button>
+                                </div>
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
                   {clientMessages.length === 0 ? (
                     <p className="text-sm text-muted-foreground">No recent client messages.</p>
                   ) : (
                     <div className="space-y-2">
                       {(() => {
-                        // Unread messages (newest first), first 3, with "See more" to show the rest.
-                        // Tick "Show done" to bring back ones already marked done.
-                        const visible = clientMessages.filter((message) => {
-                          const isDone = doneMessageIds.has(message.id);
-                          if (!showDoneMessages && isDone) return false;
-                          if (isDone && message.created_at < twoWeeksAgoISO && !showOlderMessages) return false;
-                          return true;
-                        });
+                        // Messages after the Unread/All switch + filters (newest first), first 3, "See more" for the rest.
+                        const visible = visibleMessages;
                         const shown = messagesExpanded ? visible : visible.slice(0, 3);
                         if (visible.length === 0) {
-                          return <p className="text-sm text-muted-foreground">All caught up — no unread client messages.{doneMessageIds.size > 0 && !showDoneMessages ? " Tick “Show done” to see the ones you've cleared." : ""}</p>;
+                          if (msgFilterCount > 0) return <p className="text-sm text-muted-foreground">No messages match your filter.</p>;
+                          return <p className="text-sm text-muted-foreground">{showDoneMessages ? "No recent client messages." : "All caught up — no unread client messages."}{doneMessageIds.size > 0 && !showDoneMessages ? " Choose “All messages” to see the ones you've cleared." : ""}</p>;
                         }
                         return (
                           <>
@@ -1563,6 +1746,11 @@ if (clientMessagesResult.error) {
                               opacity: isDone ? 0.7 : 1,
                             }}
                           >
+                            {msgSelectMode && (
+                              <input type="checkbox" aria-label="Select message" className="mt-2.5 h-4 w-4 shrink-0" style={{ accentColor: DARK_TEAL }}
+                                checked={selectedMsgIds.has(message.id)}
+                                onChange={() => setSelectedMsgIds((prev) => { const n = new Set(prev); if (n.has(message.id)) n.delete(message.id); else n.add(message.id); return n; })} />
+                            )}
                             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-bold"
                               style={{ background: DARK_TEAL, color: MINT }} aria-hidden="true">
                               {(message.sender_name ?? "?").trim().charAt(0).toUpperCase() || "?"}
