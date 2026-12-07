@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabaseClient";
+import { AttachmentList, hideAttachmentPlaceholder, useMessageAttachments } from "@/components/messages/MessageAttachments";
 import BoardView from "@/components/board/BoardView";
 import StatusBadge from "@/components/StatusBadge";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
@@ -906,6 +907,15 @@ if (clientMessagesResult.error) {
     return () => { cancelled = true; };
   }, [openThreadKey]);
 
+  // Attachments for every message the Inbox shows (list, open thread, replies sent here).
+  const attachmentMessageIds = useMemo(() => [
+    ...clientMessages.map((m) => m.id),
+    ...(openThreadKey ? (threads[openThreadKey] ?? []).map((m) => m.id) : []),
+    ...Object.values(sentReplies).flat().map((x) => x.id),
+  ], [clientMessages, threads, openThreadKey, sentReplies]);
+  const { byMessage: attachmentsByMessage } = useMessageAttachments(attachmentMessageIds);
+  const bodyOf = (id: string, body: string) => (hideAttachmentPlaceholder(body, attachmentsByMessage[id]) ? "" : body);
+
   const filteredTasks = useMemo(() => {
     if (!taskRepFilter) return tasks;
     return tasks.filter((t) => t.assigned_to === taskRepFilter);
@@ -1091,8 +1101,10 @@ if (clientMessagesResult.error) {
           </div>
           <div className="rounded-2xl rounded-tr-sm px-3.5 py-2 text-left text-sm leading-relaxed whitespace-pre-wrap shadow-sm"
             style={{ background: DARK_TEAL, color: "#fff" }}>
-            {x.body && <div>{x.body}</div>}
-            {x.file_name && <div className={`text-xs ${x.body ? "mt-1.5" : ""}`} style={{ color: MINT }}>📄 {x.file_name}</div>}
+            {bodyOf(x.id, x.body) && <div>{bodyOf(x.id, x.body)}</div>}
+            {attachmentsByMessage[x.id]?.length
+              ? <AttachmentList items={attachmentsByMessage[x.id]} dark />
+              : x.file_name && <div className={`text-xs ${x.body ? "mt-1.5" : ""}`} style={{ color: MINT }}>📄 {x.file_name}</div>}
           </div>
         </div>
       </div>
@@ -1468,7 +1480,12 @@ if (clientMessagesResult.error) {
                               >
                                 <div className="rounded-2xl rounded-tl-sm px-3.5 py-2 text-sm leading-relaxed line-clamp-2 shadow-sm"
                                   style={{ background: "#e3f8f0", color: isDone ? "var(--muted-foreground)" : "#123b52", border: "1px solid #b8ead8" }}>
-                                  {message.body}
+                                  {bodyOf(message.id, message.body)}
+                                  {(attachmentsByMessage[message.id] ?? []).map((a) => (
+                                    <span key={a.id} className="mt-1 block truncate text-xs">
+                                      {a.mime_type?.startsWith("image/") ? "🖼" : "📎"} {a.file_name}
+                                    </span>
+                                  ))}
                                 </div>
                               </button>
                               <div className="flex flex-wrap items-center gap-2 pt-0.5">
@@ -1996,7 +2013,8 @@ if (clientMessagesResult.error) {
                       </div>
                       <div className="relative rounded-2xl rounded-tl-sm px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap shadow-sm"
                         style={{ background: "#e3f8f0", color: "#123b52", border: "1px solid #b8ead8" }}>
-                        {m.body}
+                        {bodyOf(m.id, m.body)}
+                        <AttachmentList items={attachmentsByMessage[m.id]} />
                       </div>
                     </div>
                   </div>
@@ -2021,17 +2039,19 @@ if (clientMessagesResult.error) {
                               <div className="text-xs text-muted-foreground">
                                 <span className="font-semibold text-foreground">{x.sender_name ?? "Unknown"}</span> · {prettyDateTime(x.created_at)}
                               </div>
-                              <div className="rounded-2xl rounded-tl-sm px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap line-clamp-4 shadow-sm"
+                              <div className="rounded-2xl rounded-tl-sm px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap shadow-sm"
                                 style={{ background: "#e3f8f0", color: "#123b52", border: "1px solid #b8ead8" }}>
-                                {x.body}
+                                <div className="line-clamp-4">{bodyOf(x.id, x.body)}</div>
+                                <AttachmentList items={attachmentsByMessage[x.id]} />
                               </div>
                             </div>
                           </div>
                         )
                       ) : (
-                        <button key={x.id} type="button" onClick={() => setOpenMessageId(x.id)}
+                        <div key={x.id} role="button" tabIndex={0} onClick={() => setOpenMessageId(x.id)}
+                          onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setOpenMessageId(x.id); } }}
                           title="Open this message"
-                          className="flex w-full items-start gap-2.5 text-left transition hover:opacity-85">
+                          className="flex w-full cursor-pointer items-start gap-2.5 text-left transition hover:opacity-85">
                           <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-bold"
                             style={{ background: MINT, color: DARK_TEAL }} aria-hidden="true">
                             {(x.sender_name ?? "?").trim().charAt(0).toUpperCase() || "?"}
@@ -2040,12 +2060,15 @@ if (clientMessagesResult.error) {
                             <div className="text-xs text-muted-foreground">
                               <span className="font-semibold text-foreground">{x.sender_name ?? "Unknown"}</span> · {prettyDateTime(x.created_at)}
                             </div>
-                            <div className="rounded-2xl rounded-tl-sm px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap line-clamp-4 shadow-sm"
+                            <div className="rounded-2xl rounded-tl-sm px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap shadow-sm"
                               style={{ background: "#e3f8f0", color: "#123b52", border: "1px solid #b8ead8" }}>
-                              {x.body}
+                              <div className="line-clamp-4">{bodyOf(x.id, x.body)}</div>
+                              <div onClick={(e) => e.stopPropagation()}>
+                                <AttachmentList items={attachmentsByMessage[x.id]} />
+                              </div>
                             </div>
                           </div>
-                        </button>
+                        </div>
                       ))}
                     </div>
                   )}
