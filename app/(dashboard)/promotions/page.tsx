@@ -109,6 +109,19 @@ type GroupEditForm = {
   notes: string;
 };
 
+// One promotion as editable strings for the group edit table.
+function rowToForm(r: PromotionRow): GroupEditForm {
+  const str = (v: string | number | null | undefined) => (v === null || v === undefined ? "" : String(v));
+  return {
+    promo_year: String(r.promo_year), promo_month: String(r.promo_month),
+    cultivate_rep: str(r.cultivate_rep), distributor: str(r.distributor),
+    promo_name: str(r.promo_name), promo_type: str(r.promo_type), promo_status: str(r.promo_status),
+    start_date: str(r.start_date).slice(0, 10), end_date: str(r.end_date).slice(0, 10),
+    discount_percent: str(r.discount_percent), discount_amount: str(r.discount_amount),
+    promo_text_raw: str(r.promo_text_raw), notes: str(r.notes),
+  };
+}
+
 type EditForm = {
   brand_id: string;
   retailer_name: string;
@@ -542,6 +555,12 @@ function PromotionsInner() {
   const [groupEditVaries, setGroupEditVaries] = useState<Partial<Record<keyof GroupEditForm, boolean>>>({});
   const [groupEditSaving, setGroupEditSaving] = useState(false);
   const [groupEditError, setGroupEditError] = useState("");
+  // Per-promotion rows in the group edit table (one per SKU row), keyed by promotion id.
+  const [groupRows, setGroupRows] = useState<Record<string, GroupEditForm>>({});
+  const [groupRowsInitial, setGroupRowsInitial] = useState<Record<string, GroupEditForm>>({});
+  // Ticked SKU rows: the top "all SKUs" row only fills these. Unticked rows keep their values.
+  const [groupTicked, setGroupTicked] = useState<Set<string>>(new Set());
+  const [groupConfirming, setGroupConfirming] = useState(false); // "review changes" step before saving
   const [syncingStatuses, setSyncingStatuses] = useState(false);
 
   // View mode (Feature 3)
@@ -1034,10 +1053,18 @@ function PromotionsInner() {
       }
     }
 
+    // One editable row per promotion in the group.
+    const rowsForm: Record<string, GroupEditForm> = {};
+    for (const r of pg.rows) rowsForm[r.id] = rowToForm(r);
+
     setGroupEditing({ pg, brandName, retailerName });
     setGroupEditForm(form);
     setGroupEditInitial({ ...form });
     setGroupEditVaries(varies);
+    setGroupRows(rowsForm);
+    setGroupRowsInitial(JSON.parse(JSON.stringify(rowsForm)));
+    setGroupTicked(new Set(pg.rows.map((r) => r.id)));
+    setGroupConfirming(false);
     setGroupEditError("");
   }
 
@@ -1087,97 +1114,63 @@ function PromotionsInner() {
     });
   }
 
+  // Saves the group edit table: each promotion row that changed is updated by id.
+  // (The "All SKUs" row at the top fills every row below, so its changes are included.)
   async function handleSaveGroupEdit() {
-    if (!groupEditing || !groupEditForm || !groupEditInitial) return;
-    const { pg, brandName, retailerName } = groupEditing;
+    if (!groupEditing) return;
+    const ids = Object.keys(groupRows).filter((id) => {
+      const a = groupRows[id], b = groupRowsInitial[id];
+      return !!a && !!b && (Object.keys(a) as Array<keyof GroupEditForm>).some((k) => a[k] !== b[k]);
+    });
+    if (ids.length === 0) { closeGroupEdit(); return; }
 
-    // Build payload from fields the user actually changed. Anything unchanged
-    // (including divergent fields the user didn't touch) is left alone.
-    const dirty = (Object.keys(groupEditForm) as Array<keyof GroupEditForm>)
-      .filter((k) => groupEditForm[k] !== groupEditInitial[k]);
-    if (dirty.length === 0) {
-      setGroupEditing(null); setGroupEditForm(null); setGroupEditInitial(null);
-      return;
-    }
-
-    const payload: Record<string, unknown> = {};
-    for (const k of dirty) {
-      const raw = groupEditForm[k].trim();
-      if (k === "promo_year") {
-        // Moving the whole promotion to another year; never blank it.
-        if (!/^\d{4}$/.test(raw)) continue;
-        payload[k] = Number(raw);
-      } else if (k === "promo_month") {
-        const m = Number(raw);
-        if (!Number.isInteger(m) || m < 1 || m > 12) continue;
-        payload[k] = m;
-      } else if (k === "discount_percent" || k === "discount_amount") {
-        payload[k] = raw === "" ? null : Number(raw);
-      } else if (k === "start_date" || k === "end_date") {
-        payload[k] = raw === "" ? null : raw;
-      } else if (k === "promo_type" || k === "promo_status") {
-        // Required-ish fields — refuse to blank them
-        if (raw === "") continue;
-        payload[k] = raw;
-      } else {
-        payload[k] = raw === "" ? null : raw;
+    const updates = ids.map((id) => {
+      const a = groupRows[id], b = groupRowsInitial[id];
+      const payload: Record<string, unknown> = {};
+      for (const k of Object.keys(a) as Array<keyof GroupEditForm>) {
+        if (a[k] === b[k]) continue;
+        const raw = a[k].trim();
+        if (k === "promo_year") { if (/^\d{4}$/.test(raw)) payload[k] = Number(raw); }
+        else if (k === "promo_month") { const m = Number(raw); if (Number.isInteger(m) && m >= 1 && m <= 12) payload[k] = m; }
+        else if (k === "discount_percent" || k === "discount_amount") payload[k] = raw === "" ? null : Number(raw);
+        else if (k === "promo_type" || k === "promo_status") { if (raw !== "") payload[k] = raw; }
+        else payload[k] = raw === "" ? null : raw;
       }
-    }
+      return { id, payload };
+    }).filter((u) => Object.keys(u.payload).length > 0);
 
     setGroupEditSaving(true);
     setGroupEditError("");
+    const results = await Promise.all(updates.map((u) =>
+      supabase.from("promotions_stage").update(u.payload).eq("id", u.id).select("id")));
+    const failed = results.find((r) => r.error || !r.data?.length);
+    const okIds = new Set(updates.filter((_, i) => !results[i].error && results[i].data?.length).map((u) => u.id));
 
-    // Match the full group key so two groups that differ only by promo_type or
-    // dates can't collide. Looser than handleDeletePromoGroup deliberately —
-    // UPDATE is more destructive than DELETE was here.
-    let q: any = supabase.from("promotions_stage").update(payload)
-      .eq("brand_name", brandName)
-      .eq("retailer_name", retailerName)
-      .eq("promo_year", pg.promo_year)
-      .eq("promo_month", pg.promo_month)
-      .eq("promo_type", pg.promo_type);
-    q = pg.promo_name != null ? q.eq("promo_name", pg.promo_name) : q.is("promo_name", null);
-    q = pg.start_date != null ? q.eq("start_date", pg.start_date) : q.is("start_date", null);
-    q = pg.end_date != null ? q.eq("end_date", pg.end_date) : q.is("end_date", null);
-
-    const { error } = await q;
-    if (error) {
-      setGroupEditError(error.message);
-      setGroupEditSaving(false);
-      return;
-    }
-
-    // Local-state mirror: apply the same payload to every matching row so the
-    // UI reflects the change without a refetch. Coerce nulls/numbers to match
-    // PromotionRow's shape.
+    // Mirror saved rows locally so the panel updates without a refetch.
+    const byId = new Map(updates.map((u) => [u.id, u.payload]));
     setPromotions((prev) => prev.map((r) => {
-      const matches =
-        r.brand_name === brandName &&
-        r.retailer_name === retailerName &&
-        r.promo_year === pg.promo_year &&
-        r.promo_month === pg.promo_month &&
-        r.promo_type === pg.promo_type &&
-        (r.promo_name ?? null) === (pg.promo_name ?? null) &&
-        (r.start_date ?? null) === (pg.start_date ?? null) &&
-        (r.end_date ?? null) === (pg.end_date ?? null);
-      if (!matches) return r;
-      const merged: PromotionRow = { ...r };
-      for (const k of dirty) {
-        const v = payload[k];
-        if (k === "promo_year") { if (typeof v === "number") merged.promo_year = v; }
-        else if (k === "promo_month") { if (typeof v === "number") merged.promo_month = v; }
-        else if (k === "discount_percent" || k === "discount_amount") merged[k] = v as number | null;
-        else if (k === "promo_type" || k === "promo_status") merged[k] = (v as string | null) ?? "";
-        else (merged as Record<string, unknown>)[k] = v;
-      }
-      return merged;
+      if (!okIds.has(r.id)) return r;
+      return { ...r, ...(byId.get(r.id) as Partial<PromotionRow>) };
     }));
 
     setGroupEditSaving(false);
+    if (failed) {
+      setGroupEditError(failed.error?.message ?? `Some rows weren't saved (${updates.length - okIds.size} of ${updates.length}). You may not have permission.`);
+      return;
+    }
+    closeGroupEdit();
+  }
+
+  function closeGroupEdit() {
     setGroupEditing(null);
     setGroupEditForm(null);
     setGroupEditInitial(null);
     setGroupEditVaries({});
+    setGroupRows({});
+    setGroupRowsInitial({});
+    setGroupTicked(new Set());
+    setGroupConfirming(false);
+    setGroupEditError("");
   }
 
   async function handleDeletePromoGroup(pg: RetailerPromoGroup, brandName: string, retailerName: string) {
@@ -2085,11 +2078,44 @@ function PromotionsInner() {
 
       {/* Bulk group edit modal — edits shared fields for every SKU in a promo group */}
       {groupEditing && groupEditForm && groupEditInitial && (() => {
-        const close = () => { setGroupEditing(null); setGroupEditForm(null); setGroupEditInitial(null); setGroupEditVaries({}); setGroupEditError(""); };
+        const close = closeGroupEdit;
         const { pg, brandName, retailerName } = groupEditing;
         const skuCount = uniqueSkuCount(pg.rows);
-        const set = (k: keyof GroupEditForm, v: string) =>
+        // Top "All SKUs" row: changing a field fills it into every promotion row below
+        // (blank / "(varies)" leaves each row's own value).
+        const set = (k: keyof GroupEditForm, v: string) => {
           setGroupEditForm((f) => f ? { ...f, [k]: v } : f);
+          if (v !== "" || k === "promo_name" || k === "cultivate_rep") {
+            // Only ticked rows take the top-row value; unticked rows go back to their own value.
+            setGroupRows((rows) => Object.fromEntries(Object.entries(rows).map(([id, r]) =>
+              [id, groupTicked.has(id) ? { ...r, [k]: v } : r])));
+          }
+        };
+        const toggleTick = (id: string, on: boolean) => setGroupTicked((t) => { const n = new Set(t); if (on) n.add(id); else n.delete(id); return n; });
+        const allTicked = pg.rows.length > 0 && pg.rows.every((r) => groupTicked.has(r.id));
+        const noneTicked = groupTicked.size === 0;
+        const topChanged = !!groupEditForm && !!groupEditInitial
+          && (Object.keys(groupEditForm) as Array<keyof GroupEditForm>).some((k) => groupEditForm[k] !== groupEditInitial[k]);
+        // What will change, per promotion (for the review step).
+        const FIELD_LABEL: Record<keyof GroupEditForm, string> = {
+          promo_year: "Year", promo_month: "Month", cultivate_rep: "Rep", distributor: "Distributor", promo_name: "Promo Name",
+          promo_type: "Type", promo_status: "Status", start_date: "Start", end_date: "End", discount_percent: "Discount %",
+          discount_amount: "Discount $", promo_text_raw: "Promo Text", notes: "Notes",
+        };
+        const changeList = pg.rows.map((r) => {
+          const a = groupRows[r.id], b = groupRowsInitial[r.id];
+          const diffs = a && b ? (Object.keys(a) as Array<keyof GroupEditForm>).filter((k) => a[k] !== b[k])
+            .map((k) => ({ label: FIELD_LABEL[k], from: k === "promo_month" ? monthLabel(Number(b[k])) : b[k], to: k === "promo_month" ? monthLabel(Number(a[k])) : a[k] })) : [];
+          return { row: r, diffs };
+        }).filter((c) => c.diffs.length > 0);
+        const setRow = (id: string, k: keyof GroupEditForm, v: string) =>
+          setGroupRows((rows) => ({ ...rows, [id]: { ...rows[id], [k]: v } }));
+        const changedCount = Object.keys(groupRows).filter((id) => {
+          const a = groupRows[id], b = groupRowsInitial[id];
+          return !!a && !!b && (Object.keys(a) as Array<keyof GroupEditForm>).some((k) => a[k] !== b[k]);
+        }).length;
+        const cell = "border px-0 align-middle";
+        const cellStyle = { borderColor: "var(--border)" };
         return (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40" onClick={close}>
             <div className="relative w-full max-w-[min(96vw,1800px)] mx-4 rounded-xl border border-border bg-card shadow-xl p-6 space-y-4 max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
@@ -2102,11 +2128,16 @@ function PromotionsInner() {
                   {brandName} · {retailerName} · {monthLabel(pg.promo_month)} {pg.promo_year} · {skuCount} SKU{skuCount === 1 ? "" : "s"}
                 </div>
                 <div className="text-xs text-muted-foreground mt-0.5">
-                  Only fields you change will be written. Untouched fields keep their per-SKU values.
+                  Top row: change a field to apply it to the ticked SKUs below (unticked ones keep their values). Or edit any row on its own. Only changed rows are saved.
                 </div>
               </div>
 
               {groupEditError && <div className="text-sm text-red-600">{groupEditError}</div>}
+              {noneTicked && (
+                <div className="rounded-md px-3 py-2 text-sm" style={{ background: "#fef3c7", color: "#92400e", border: "1px solid #fcd34d" }}>
+                  ⚠ No SKUs are ticked, so changes in the top row won&apos;t apply to any promotion. Tick at least one SKU below, or edit rows one by one.
+                </div>
+              )}
 
               <EditSheet cols={[
                 { label: "Promo Name", width: 130, node: (
@@ -2155,12 +2186,143 @@ function PromotionsInner() {
               {Object.values(groupEditVaries).some(Boolean) && (
                 <div className="text-xs text-muted-foreground">&quot;(varies)&quot; means the SKUs have different values. Leave it blank to keep each SKU&apos;s own value.</div>
               )}
+
+              {/* Every promotion in the group, editable row by row */}
+              <div>
+                <div className="mb-1.5 text-sm font-semibold">Promotions ({pg.rows.length}) · <span className="font-normal text-muted-foreground">{groupTicked.size} ticked</span></div>
+                <div className="overflow-x-auto rounded-md border" style={{ borderColor: "var(--border)" }}>
+                  <table className="border-collapse text-[13px] table-fixed" style={{ width: 1760 }}>
+                    <thead>
+                      <tr className="bg-muted text-left">
+                        <th className="border px-2 h-[30px] text-center" style={{ ...cellStyle, width: 40 }}>
+                          <input type="checkbox" className="h-4 w-4 cursor-pointer accent-teal-700" checked={allTicked} aria-label="Tick all SKUs"
+                            title={allTicked ? "Untick all" : "Tick all"}
+                            onChange={(e) => setGroupTicked(e.target.checked ? new Set(pg.rows.map((r) => r.id)) : new Set())} />
+                        </th>
+                        {[["SKU", 260], ["Type", 110], ["Promo Name", 130], ["Status", 110], ["Rep", 150], ["Start Date", 140], ["End Date", 140],
+                          [pg.promo_type === "Distributor OI" ? "Disc % (OI)" : "Discount %", 100], ["Discount $", 100], ["Promo Text", 240], ["Notes", 240]].map(([label, w]) => (
+                          <th key={label as string} className="border px-2 h-[30px] font-semibold" style={{ ...cellStyle, width: w as number }}>{label}</th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {pg.rows.map((r) => {
+                        const f = groupRows[r.id];
+                        if (!f) return null;
+                        const init = groupRowsInitial[r.id];
+                        const changed = !!init && (Object.keys(f) as Array<keyof GroupEditForm>).some((k) => f[k] !== init[k]);
+                        return (
+                          <tr key={r.id} style={changed ? { background: "rgba(120,245,205,0.15)" } : !groupTicked.has(r.id) ? { opacity: 0.7 } : undefined}>
+                            <td className="border px-2 py-1 text-center align-middle" style={cellStyle}>
+                              <input type="checkbox" className="h-4 w-4 cursor-pointer accent-teal-700" checked={groupTicked.has(r.id)}
+                                aria-label={`Apply top-row changes to ${r.sku_description}`}
+                                onChange={(e) => toggleTick(r.id, e.target.checked)} />
+                            </td>
+                            <td className="border px-2 py-1 align-middle" style={cellStyle}>
+                              <div className="truncate font-medium" title={r.sku_description}>{r.sku_description}</div>
+                              {r.unit_upc && <div className="text-[11px] text-muted-foreground">UPC {r.unit_upc}</div>}
+                            </td>
+                            <td className={cell} style={cellStyle}>
+                              <select className={EDIT_CELL} value={f.promo_type} onChange={(e) => setRow(r.id, "promo_type", e.target.value)}>
+                                {withCurrent(PROMO_TYPE_OPTIONS, f.promo_type).map((v) => <option key={v} value={v}>{v}</option>)}
+                              </select>
+                            </td>
+                            <td className={cell} style={cellStyle}>
+                              <select className={EDIT_CELL} value={f.promo_name} onChange={(e) => setRow(r.id, "promo_name", e.target.value)}>
+                                <option value="">—</option>
+                                {withCurrent(PROMO_NAME_OPTIONS, f.promo_name).map((v) => <option key={v} value={v}>{v}</option>)}
+                              </select>
+                            </td>
+                            <td className={cell} style={cellStyle}>
+                              <select className={EDIT_CELL} value={f.promo_status} onChange={(e) => setRow(r.id, "promo_status", e.target.value)}>
+                                {withCurrent(["planned", "submitted", "live", "completed"], f.promo_status).map((v) => <option key={v} value={v}>{v}</option>)}
+                              </select>
+                            </td>
+                            <td className={cell} style={cellStyle}>
+                              <select className={EDIT_CELL} value={f.cultivate_rep} onChange={(e) => setRow(r.id, "cultivate_rep", e.target.value)}>
+                                <option value="">—</option>
+                                {withCurrent(repProfiles.map((p) => p.full_name), f.cultivate_rep).map((v) => <option key={v} value={v}>{v}</option>)}
+                              </select>
+                            </td>
+                            <td className={cell} style={cellStyle}>
+                              <input type="date" className={EDIT_CELL} value={f.start_date} onChange={(e) => setRow(r.id, "start_date", e.target.value)} />
+                            </td>
+                            <td className={cell} style={cellStyle}>
+                              <input type="date" className={EDIT_CELL} value={f.end_date} onChange={(e) => setRow(r.id, "end_date", e.target.value)} />
+                            </td>
+                            <td className={cell} style={cellStyle}>
+                              <input type="number" step="0.01" className={EDIT_CELL} value={f.discount_percent} onChange={(e) => setRow(r.id, "discount_percent", e.target.value)} />
+                            </td>
+                            <td className={cell} style={cellStyle}>
+                              <input type="number" step="0.01" className={EDIT_CELL} value={f.discount_amount} onChange={(e) => setRow(r.id, "discount_amount", e.target.value)} />
+                            </td>
+                            <td className={cell} style={cellStyle}>
+                              <input className={EDIT_CELL} value={f.promo_text_raw} onChange={(e) => setRow(r.id, "promo_text_raw", e.target.value)} />
+                            </td>
+                            <td className={cell} style={cellStyle}>
+                              <input className={EDIT_CELL} value={f.notes} onChange={(e) => setRow(r.id, "notes", e.target.value)} />
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
               <div className="flex items-center gap-3 pt-2">
-                <button type="button" onClick={handleSaveGroupEdit} disabled={groupEditSaving} className="px-4 py-2 rounded text-sm font-medium text-white disabled:opacity-50" style={{ background: "var(--foreground)" }}>
-                  {groupEditSaving ? "Saving…" : `Save Changes to ${skuCount} SKU${skuCount === 1 ? "" : "s"}`}
+                <button type="button" onClick={() => {
+                    if (changeList.length === 0) {
+                      setGroupEditError(topChanged && noneTicked ? "No SKUs are ticked, so nothing changed. Tick SKUs or edit rows first." : "Nothing changed yet.");
+                      return;
+                    }
+                    setGroupEditError("");
+                    setGroupConfirming(true);
+                  }} disabled={groupEditSaving} className="px-4 py-2 rounded text-sm font-medium text-white disabled:opacity-50" style={{ background: "var(--foreground)" }}>
+                  {groupEditSaving ? "Saving…" : changedCount ? `Save ${changedCount} changed promotion${changedCount === 1 ? "" : "s"}` : "Save"}
                 </button>
                 <button type="button" onClick={close} className="px-4 py-2 rounded text-sm border border-border text-muted-foreground hover:text-foreground">Cancel</button>
               </div>
+
+              {/* Review step: what will change, before saving */}
+              {groupConfirming && (
+                <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40" onClick={() => { if (!groupEditSaving) setGroupConfirming(false); }}>
+                  <div className="w-full max-w-2xl mx-4 max-h-[80vh] overflow-y-auto rounded-xl border border-border bg-card p-5 shadow-xl space-y-3" onClick={(e) => e.stopPropagation()}>
+                    <h3 className="text-base font-semibold">Save these changes?</h3>
+                    <div className="text-xs text-muted-foreground">
+                      {changeList.length} of {pg.rows.length} promotion{pg.rows.length === 1 ? "" : "s"} will change.
+                      {pg.rows.length - changeList.length > 0 && ` ${pg.rows.length - changeList.length} stay as they are.`}
+                    </div>
+                    {noneTicked && topChanged && (
+                      <div className="rounded-md px-3 py-2 text-xs" style={{ background: "#fef3c7", color: "#92400e", border: "1px solid #fcd34d" }}>
+                        ⚠ No SKUs are ticked, so the top-row changes aren&apos;t included. Only the rows you edited one by one are saved.
+                      </div>
+                    )}
+                    <ul className="space-y-2">
+                      {changeList.map(({ row, diffs }) => (
+                        <li key={row.id} className="rounded-md border px-3 py-2 text-sm" style={{ borderColor: "var(--border)" }}>
+                          <div className="font-medium">{row.sku_description}{row.unit_upc ? <span className="ml-1 text-xs font-normal text-muted-foreground">· {row.unit_upc}</span> : null}</div>
+                          <ul className="mt-1 space-y-0.5 text-xs">
+                            {diffs.map((d) => (
+                              <li key={d.label}>
+                                <span className="font-semibold">{d.label}:</span>{" "}
+                                <span className="text-muted-foreground line-through">{d.from || "—"}</span> → <span className="font-medium">{d.to || "—"}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </li>
+                      ))}
+                    </ul>
+                    <div className="flex justify-end gap-2 pt-1">
+                      <button type="button" disabled={groupEditSaving} onClick={() => setGroupConfirming(false)}
+                        className="px-4 py-2 rounded text-sm border border-border text-muted-foreground hover:text-foreground">Go back</button>
+                      <button type="button" disabled={groupEditSaving} onClick={async () => { await handleSaveGroupEdit(); setGroupConfirming(false); }}
+                        className="px-4 py-2 rounded text-sm font-medium text-white disabled:opacity-50" style={{ background: "var(--foreground)" }}>
+                        {groupEditSaving ? "Saving…" : `Yes, save ${changeList.length}`}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         );
