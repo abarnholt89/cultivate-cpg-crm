@@ -234,6 +234,9 @@ function PersonCard({
   // Editing a posted update in place.
   const [editId, setEditId] = useState<string | null>(null);
   const [edit, setEdit] = useState({ brand_id: "", about: "", notes: "" });
+  // Editing a task in place (Task Updates).
+  const [taskEditId, setTaskEditId] = useState<string | null>(null);
+  const [taskEdit, setTaskEdit] = useState({ brand_id: "", title: "", due_date: "", notes: "", person_id: "" });
 
   const brandOptions = [{ value: "", label: "— No brand —" }, ...brands.map((b) => ({ value: b.id, label: b.name }))];
   const adminOptions = admins.map((a) => ({ value: a.id, label: a.id === person.id ? `${a.full_name} (me)` : a.full_name }));
@@ -285,10 +288,16 @@ function PersonCard({
     .filter((u) => brandOk(u.brand_id) && userOk(u.created_by) && (showKind === "all" || u.about.trim().toLowerCase() === showKind)
       && matches(u.about, u.notes, u.brand?.name, u.author?.full_name))
     .sort((a, b) => b.created_at.localeCompare(a.created_at));
-  const doneFeed = allTasks
-    .filter((t) => t.done_on && brandOk(t.brand_id) && userOk(t.person_id)
+  // Task Updates: every task, open or done. Open first (overdue / soonest due on top, no due date last),
+  // then done tasks, most recently done first.
+  const taskFeed = allTasks
+    .filter((t) => brandOk(t.brand_id) && userOk(t.person_id)
       && matches(t.title, t.notes, t.brand?.name, t.assignee?.full_name, t.assigner?.full_name))
-    .sort((a, b) => b.done_on!.localeCompare(a.done_on!));
+    .sort((a, b) => {
+      if (!!a.done_on !== !!b.done_on) return a.done_on ? 1 : -1;
+      if (a.done_on && b.done_on) return b.done_on.localeCompare(a.done_on);
+      return (a.due_date ?? "9999").localeCompare(b.due_date ?? "9999") || a.title.localeCompare(b.title);
+    });
   // OB Updates: notes for brands in OB Progress (archived and pre-OB_START brands left out).
   const brandName = new Map(brands
     .filter((b) => isObBrand(b, obRows))
@@ -358,6 +367,29 @@ function PersonCard({
     setCardError("");
   }
 
+  function startTaskEdit(t: TaskRow) {
+    setTaskEditId(t.id);
+    setTaskEdit({ brand_id: t.brand_id ?? "", title: t.title, due_date: t.due_date ?? "", notes: t.notes ?? "", person_id: t.person_id ?? "" });
+    setCardError("");
+  }
+
+  async function saveTaskEdit() {
+    if (!taskEditId) return;
+    if (!taskEdit.title.trim()) { setCardError("Task title is required."); return; }
+    setSaving("task"); setCardError("");
+    const { data, error } = await supabase.from("sales_ops_tasks")
+      .update({
+        brand_id: taskEdit.brand_id || null, title: taskEdit.title.trim(), due_date: taskEdit.due_date || null,
+        notes: taskEdit.notes.trim() || null, ...(taskEdit.person_id ? { person_id: taskEdit.person_id } : {}),
+      })
+      .eq("id", taskEditId).select("id");
+    setSaving("");
+    if (error || !data?.length) { setCardError(error?.message ?? "Not saved: you don't have permission to edit this task."); return; }
+    setTaskEditId(null);
+    flash("Task saved");
+    await onChanged();
+  }
+
   async function saveEdit() {
     if (!editId) return;
     if (!edit.about.trim()) { setCardError("About is required."); return; }
@@ -417,6 +449,28 @@ function PersonCard({
   );
 
   // Timeline: a red "Now" line, then items newest first.
+  // Task Updates: open tasks always on top ("To do"), done tasks pushed below ("Done").
+  function taskSections(open: Item[], done: Item[], emptyText: string) {
+    const head = (label: string, n: number, color: string) => (
+      <div className="flex items-center gap-2 pl-1">
+        <span className="text-xs font-bold uppercase tracking-wider" style={{ color }}>{label}</span>
+        <span className="rounded-full px-1.5 text-[10px] font-semibold" style={{ background: "var(--muted)", color }}>{n}</span>
+        <span className="h-px flex-1" style={{ background: "var(--border)" }} />
+      </div>
+    );
+    if (open.length + done.length === 0) return <div className="max-h-[40vh] overflow-y-auto pr-1">{emptyBox(emptyText)}</div>;
+    return (
+      <div className="space-y-3 max-h-[40vh] overflow-y-auto pr-1">
+        {head("To do", open.length, DARK_TEAL)}
+        {open.length === 0
+          ? <div className="pl-1 text-sm text-muted-foreground">Nothing open.</div>
+          : <div className="ml-2 pl-5 space-y-1" style={{ borderLeft: "2px solid var(--border)" }}>{open.map(itemRow)}</div>}
+        {done.length > 0 && head("Done", done.length, "#15803d")}
+        {done.length > 0 && <div className="ml-2 pl-5 space-y-1" style={{ borderLeft: "2px solid var(--border)" }}>{done.map(itemRow)}</div>}
+      </div>
+    );
+  }
+
   function timeline(items: Item[], emptyText: string) {
     return (
       <div className="space-y-4 max-h-[40vh] overflow-y-auto pr-1">
@@ -529,25 +583,91 @@ function PersonCard({
   const obItems: Item[] = obNoteItems.slice().sort((a, b) => b.when.localeCompare(a.when));
   const obEmpty = filtering ? "Nothing matches these filters." : "No OB notes yet.";
 
-  const taskItems: Item[] = doneFeed.map((t) => ({
+  const taskEditForm = (
+    <div className="space-y-2">
+      <div className="grid grid-cols-1 md:grid-cols-[180px_1fr_150px] gap-2">
+        <Combobox options={brandOptions} value={taskEdit.brand_id} onSelect={(v) => setTaskEdit((d) => ({ ...d, brand_id: v }))}
+          placeholder="Brand…" emptyText="No matching brand." />
+        <input className={field} style={fieldStyle} placeholder="Task *" value={taskEdit.title} autoFocus
+          onChange={(e) => setTaskEdit((d) => ({ ...d, title: e.target.value }))} />
+        <input type="date" title="Due date" className={field} style={fieldStyle} value={taskEdit.due_date}
+          onChange={(e) => setTaskEdit((d) => ({ ...d, due_date: e.target.value }))} />
+      </div>
+      <textarea rows={2} className={field} style={fieldStyle} placeholder="Notes (optional)" value={taskEdit.notes}
+        onChange={(e) => setTaskEdit((d) => ({ ...d, notes: e.target.value }))} />
+      <label className="block space-y-1">
+        <span className="text-xs font-medium text-muted-foreground">Assigned to</span>
+        <Combobox options={adminOptions} value={taskEdit.person_id} onSelect={(v) => setTaskEdit((d) => ({ ...d, person_id: v }))}
+          placeholder="Search admins…" emptyText="No match." />
+      </label>
+      <div className="flex justify-end gap-2">
+        <button type="button" onClick={() => setTaskEditId(null)} className="px-3 py-1.5 rounded-lg text-sm" style={smallBtnStyle}>Cancel</button>
+        <button type="button" onClick={saveTaskEdit} disabled={saving !== ""}
+          className="px-4 py-1.5 rounded-lg text-sm font-medium disabled:opacity-50" style={{ background: DARK_TEAL, color: "#fff" }}>
+          {saving === "task" ? "Saving…" : "Save"}
+        </button>
+      </div>
+    </div>
+  );
+  const editTaskBtn = (t: TaskRow) => (
+    <button type="button" title="Edit task" aria-label={`Edit ${t.title}`} className={smallBtn} style={smallBtnStyle}
+      onClick={() => startTaskEdit(t)}>{PencilIcon}</button>
+  );
+
+  const taskItems: Item[] = taskFeed.map((t) => {
+    if (taskEditId === t.id) {
+      return { key: `t-${t.id}`, when: t.due_date ?? t.done_on ?? "", dot: DARK_TEAL, body: taskEditForm, tail: null };
+    }
+    const meta = [t.assignee?.full_name ? `${t.done_on ? "by" : "for"} ${t.assignee.full_name}` : "", t.brand?.name, t.notes,
+      t.assigner?.full_name && t.assigner.full_name !== t.assignee?.full_name ? `assigned by ${t.assigner.full_name}` : ""].filter(Boolean).join(" · ");
+    if (!t.done_on) {
+      const overdue = !!t.due_date && t.due_date < today;
+      return {
+        key: `t-${t.id}`,
+        when: t.due_date ?? "",
+        dot: overdue ? "#dc2626" : "#f59e0b",
+        body: (
+          <div className="flex items-start gap-2.5">
+            <input type="checkbox" className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer" title="Mark done (today)"
+              aria-label={`Mark "${t.title}" done`} checked={false} onChange={() => setDone(t, today)} />
+            <div className="min-w-0">
+              <div className="text-sm font-semibold text-foreground">{t.title}</div>
+              {meta && <div className="text-xs text-muted-foreground">{meta}</div>}
+            </div>
+          </div>
+        ),
+        tail: (
+          <>
+            {t.due_date
+              ? <span className={`text-xs whitespace-nowrap ${overdue ? "text-red-600 font-semibold" : "text-muted-foreground"}`}>{overdue ? "Overdue · " : "Due "}{fmtDay(t.due_date)}</span>
+              : <span className="text-xs text-muted-foreground whitespace-nowrap">No due date</span>}
+            {editTaskBtn(t)}
+            <button type="button" title="Delete task" aria-label={`Delete ${t.title}`} className={smallBtn} style={smallBtnStyle}
+              onClick={() => remove("sales_ops_tasks", t.id, `the task "${t.title}"`)}>{TrashIcon}</button>
+          </>
+        ),
+      };
+    }
+    return {
     key: `t-${t.id}`,
-    when: t.done_on!,
+    when: t.done_on,
     dot: MINT,
     body: (
       <>
         <div className="text-sm font-semibold text-foreground">Done: {t.title}</div>
-        <div className="text-xs text-muted-foreground">
-          {[t.assignee?.full_name ? `by ${t.assignee.full_name}` : "", t.brand?.name, t.notes,
-            t.assigner?.full_name && t.assigner.full_name !== t.assignee?.full_name ? `assigned by ${t.assigner.full_name}` : ""].filter(Boolean).join(" · ")}
-        </div>
+        {meta && <div className="text-xs text-muted-foreground">{meta}</div>}
         <button type="button" className="text-xs underline text-muted-foreground" onClick={() => setDone(t, null)}>Mark not done</button>
       </>
     ),
     tail: (
-      <input type="date" title="Done date" className="rounded-md px-1.5 py-0.5 text-sm" style={{ ...fieldStyle, color: YEAR_BLUE }}
-        value={t.done_on ?? ""} onChange={(e) => { if (e.target.value) setDone(t, e.target.value); }} />
+      <>
+        <input type="date" title="Done date" className="rounded-md px-1.5 py-0.5 text-sm" style={{ ...fieldStyle, color: YEAR_BLUE }}
+          value={t.done_on ?? ""} onChange={(e) => { if (e.target.value) setDone(t, e.target.value); }} />
+        {editTaskBtn(t)}
+      </>
     ),
-  }));
+    };
+  });
 
   const stat = (label: string, value: React.ReactNode) => (
     <div className="flex-1 rounded-lg px-2 py-1.5 text-center" style={{ background: "var(--muted)", border: "1px solid var(--border)" }}>
@@ -590,44 +710,12 @@ function PersonCard({
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.4fr)]">
-        {/* Left: person details + upcoming tasks */}
+        {/* Left: person details, OB follow-ups, kick offs (tasks live in the Task Updates tab) */}
         <div className="p-5 space-y-5 min-w-0 lg:border-r lg:max-h-[58vh] lg:overflow-y-auto" style={{ borderColor: "var(--border)" }}>
           <div className="flex gap-2">
             {stat("Open tasks", openTasks.length)}
             {stat("Overdue", <span className={overdueCount ? "text-red-600" : ""}>{overdueCount}</span>)}
             {stat("Updates", allUpdates.filter((u) => u.created_by === person.id).length)}
-          </div>
-
-          <div className="space-y-2">
-            <div className="text-sm font-semibold text-foreground">My Upcoming Tasks</div>
-            {openTasks.length === 0 ? (
-              <div className="text-sm text-muted-foreground">No open tasks.</div>
-            ) : (
-              <ul className="space-y-1.5">
-                {openTasks.map((t) => {
-                  const overdue = !!t.due_date && t.due_date < today;
-                  return (
-                    <li key={t.id} className="flex items-start gap-2.5 rounded-lg px-2.5 py-2" style={{ background: "var(--muted)", border: "1px solid var(--border)" }}>
-                      <input type="checkbox" className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer" title="Mark done (today)"
-                        aria-label={`Mark "${t.title}" done`} checked={false} onChange={() => setDone(t, today)} />
-                      <div className="min-w-0 flex-1">
-                        <div className="text-sm font-medium text-foreground">{t.title}</div>
-                        <div className="text-xs text-muted-foreground">
-                          {[t.brand?.name, t.notes, t.assigner?.full_name && t.assigner.full_name !== person.full_name ? `Assigned by ${t.assigner.full_name}` : ""].filter(Boolean).join(" · ")}
-                        </div>
-                      </div>
-                      {t.due_date && (
-                        <div className={`text-xs whitespace-nowrap ${overdue ? "text-red-600 font-semibold" : "text-muted-foreground"}`}>
-                          Due {fmtDay(t.due_date)}
-                        </div>
-                      )}
-                      <button type="button" title="Delete task" aria-label={`Delete ${t.title}`} className={smallBtn} style={smallBtnStyle}
-                        onClick={() => remove("sales_ops_tasks", t.id, `the task "${t.title}"`)}>{TrashIcon}</button>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
           </div>
 
           {/* Brands needing an OB follow-up: opens in a side panel */}
@@ -834,7 +922,10 @@ function PersonCard({
                     ? (
                       timeline(obItems, obEmpty)
                     )
-                    : timeline(taskItems, filtering ? "Nothing matches these filters." : "No completed tasks yet.")}
+                    : taskSections(
+                        taskItems.filter((_, i) => !taskFeed[i].done_on),
+                        taskItems.filter((_, i) => !!taskFeed[i].done_on),
+                        filtering ? "Nothing matches these filters." : "No tasks yet.")}
           </div>
         </div>
       </div>
@@ -843,7 +934,7 @@ function PersonCard({
 }
 
 // OB brands: those added from the 2nd week of November 2026 on (brands.created_at).
-const OB_START = "2026-11-08";
+const OB_START = "2026-11-01";
 
 // Brand onboarding checklist. Keys are stored in brand_onboarding_checklist.item_key,
 // so don't change a key once it's in use (the label can change freely).
@@ -909,15 +1000,18 @@ const PAUSE_WARN_DAYS = 7;
 // A brand added to OB Progress by hand (e.g. one created before OB_START). done_on = the day it was added,
 // which then counts as its OB start.
 const OB_ADDED_KEY = "__ob_added__";
+// A brand taken off OB Progress by hand (done_on = the day it was removed). Adding it back clears this.
+const OB_REMOVED_KEY = "__ob_removed__";
 // "Transferred to Master Copy / the Hub" per checklist item, kept as its own row with key
 // `__xfer__:<item_key>` (done_on = the day it was transferred). Not counted in progress or follow-ups.
 const OB_XFER_PREFIX = "__xfer__:";
 const xferKey = (itemKey: string) => `${OB_XFER_PREFIX}${itemKey}`;
 const OB_LABEL = new Map(OB_ITEMS.map((it) => [it.key, it.label]));
 const obKey = (r: { brand_id: string; item_key: string }) => `${r.brand_id}|${r.item_key}`;
-// In OB Progress: added since OB_START, or added to it by hand.
+// In OB Progress: added since OB_START, or added to it by hand, and not removed by hand.
 const isObBrand = (b: BrandOption, rows: Record<string, ObRow>) =>
-  !!rows[`${b.id}|${OB_ADDED_KEY}`]?.done_on || (!!b.created_at && b.created_at.slice(0, 10) >= OB_START);
+  !rows[`${b.id}|${OB_REMOVED_KEY}`]?.done_on
+  && (!!rows[`${b.id}|${OB_ADDED_KEY}`]?.done_on || (!!b.created_at && b.created_at.slice(0, 10) >= OB_START));
 // When a brand's OB started: the day it was added by hand, else the day the brand was created.
 const obStartOf = (b: BrandOption, rows: Record<string, ObRow>) =>
   rows[`${b.id}|${OB_ADDED_KEY}`]?.done_on ?? b.created_at ?? "";
@@ -1268,7 +1362,10 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
                     <td className="px-3 py-2 align-middle text-foreground">{b.name}</td>
                     <td className="px-3 py-2 align-middle text-muted-foreground whitespace-nowrap">{fmtDay(b.created_at)}</td>
                     <td className="px-3 py-2 align-middle text-right">
-                      <button type="button" onClick={() => save(b.id, OB_ADDED_KEY, { done_on: todayISO() })}
+                      <button type="button" onClick={async () => {
+                        if (rows[`${b.id}|${OB_REMOVED_KEY}`]?.done_on) await save(b.id, OB_REMOVED_KEY, { done_on: null });
+                        await save(b.id, OB_ADDED_KEY, { done_on: todayISO() });
+                      }}
                         className="inline-flex items-center gap-1 rounded-md px-3 py-1 text-xs font-semibold transition hover:opacity-85"
                         style={{ background: DARK_TEAL, color: "#fff" }}>
                         + Add
@@ -1344,7 +1441,15 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
                   style={paused
                     ? { border: "1px solid #9ca3af", background: "#d1d5db", borderLeft: "4px solid #4b5563", filter: "grayscale(1)" }
                     : { border: "1px solid var(--border)", background: "var(--card)", borderLeft: `4px solid ${tier ? TIERS[tier.tier].color : MINT}` }}>
-                  <div className="flex items-center gap-3">
+                  <div className="relative flex items-center gap-3 pr-6">
+                    <button type="button" title="Remove from OB Progress" aria-label={`Remove ${b.name} from OB Progress`}
+                      onClick={() => {
+                        if (!window.confirm(`Remove ${b.name} from OB Progress?\n\nIts checklist and notes are kept. You can add it back with + Add Brand.`)) return;
+                        save(b.id, OB_REMOVED_KEY, { done_on: today });
+                      }}
+                      className="absolute -right-1 -top-1 flex h-6 w-6 items-center justify-center rounded-full text-muted-foreground transition hover:bg-red-50 hover:text-red-600">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
+                    </button>
                     <ProgressRing pct={p} label={`${b.name} onboarding progress`} />
                     <div className="min-w-0">
                       <Link href={`/brands/${b.id}`} className="block text-xl font-semibold leading-tight text-foreground truncate hover:underline" title={b.name}>
