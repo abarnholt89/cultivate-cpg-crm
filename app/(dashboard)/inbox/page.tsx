@@ -266,7 +266,7 @@ export default function RepInboxPage() {
   const [repLinkCopied, setRepLinkCopied] = useState(false);
   const [clientMessages, setClientMessages] = useState<ClientMessageInboxRow[]>([]);
   const [doneMessageIds, setDoneMessageIds] = useState<Set<string>>(new Set());
-  const [hideDoneMessages, setHideDoneMessages] = useState(false);
+  const [showDoneMessages, setShowDoneMessages] = useState(false);
   const [showOlderMessages, setShowOlderMessages] = useState(false);
   const [showOlderCompletedTasks, setShowOlderCompletedTasks] = useState(false);
   const [brandsById, setBrandsById] = useState<Record<string, Brand>>({});
@@ -425,10 +425,10 @@ const clientMessagesPromise =
         .select("id,brand_id,retailer_id,sender_id,sender_name,body,created_at")
         .eq("visibility", "client")
         .in("retailer_id", ownedRetailerIds)
-        .neq("sender_id", scopeId)
+        .or(`sender_id.is.null,sender_id.neq.${scopeId}`)
         .or("source.is.null,source.neq.gmail_addon")
         .order("created_at", { ascending: false })
-        .limit(50);
+        .limit(150);
 
 const calendarPromise =
   ownedRetailerIds.length === 0
@@ -1350,26 +1350,15 @@ if (clientMessagesResult.error) {
   );
   const subFilterCount = (subBrandFilter ? 1 : 0) + (subRetailerFilter ? 1 : 0);
 
-  // Compact Client Messages: only each sender's most recent message (list is newest-first).
-  // Older ones stay reachable through "Other recent messages" / the side panel.
-  const latestPerSender = useMemo(() => {
-    const seen = new Set<string>();
-    return clientMessages.filter((m) => {
-      const who = m.sender_id ?? `name:${(m.sender_name ?? "").trim().toLowerCase()}`;
-      if (seen.has(who)) return false;
-      seen.add(who);
-      return true;
-    });
-  }, [clientMessages]);
 
   const counts = useMemo(
     () => ({
-      messages: latestPerSender.filter((m) => !doneMessageIds.has(m.id)).length,
+      messages: clientMessages.filter((m) => !doneMessageIds.has(m.id)).length,
       nudges: filteredTasks.length,
       upcoming: upcoming.length,
       aging: filteredAgingAccounts.length,
     }),
-    [latestPerSender, doneMessageIds, filteredTasks, upcoming, filteredAgingAccounts]
+    [clientMessages, doneMessageIds, filteredTasks, upcoming, filteredAgingAccounts]
   );
 
   const twoWeeksAgoISO = addDaysISO(todayISO(), -14);
@@ -1519,15 +1508,12 @@ if (clientMessagesResult.error) {
                   <div style={SECTION_HEAD} className="-mx-4 -mt-4 px-4 py-2.5 [&_h2]:!text-white [&_button.text-muted-foreground]:!text-[#78f5cd] flex items-center justify-between gap-3">
                     <h2 className="text-lg font-semibold text-foreground">Client Messages</h2>
                     <div className="flex items-center gap-3">
-                      {doneMessageIds.size > 0 && (
-                        <button
-                          onClick={() => setHideDoneMessages((v) => !v)}
-                          className="text-sm text-muted-foreground hover:text-foreground transition-colors whitespace-nowrap"
-                        >
-                          {hideDoneMessages ? "Show done" : "Hide done"}
-                        </button>
-                      )}
-                      {latestPerSender.some((m) => doneMessageIds.has(m.id) && m.created_at < twoWeeksAgoISO) && (
+                      <label className="flex cursor-pointer items-center gap-1.5 text-sm whitespace-nowrap" style={{ color: MINT }}>
+                        <input type="checkbox" className="h-3.5 w-3.5" style={{ accentColor: MINT }}
+                          checked={showDoneMessages} onChange={(e) => setShowDoneMessages(e.target.checked)} />
+                        Show done
+                      </label>
+                      {showDoneMessages && clientMessages.some((m) => doneMessageIds.has(m.id) && m.created_at < twoWeeksAgoISO) && (
                         <button
                           onClick={() => setShowOlderMessages((v) => !v)}
                           className="text-sm text-muted-foreground hover:text-foreground transition-colors whitespace-nowrap"
@@ -1543,14 +1529,18 @@ if (clientMessagesResult.error) {
                   ) : (
                     <div className="space-y-2">
                       {(() => {
-                        // Compact list: latest message per sender, first 3, with "See more" to show the rest.
-                        const visible = latestPerSender.filter((message) => {
+                        // Unread messages (newest first), first 3, with "See more" to show the rest.
+                        // Tick "Show done" to bring back ones already marked done.
+                        const visible = clientMessages.filter((message) => {
                           const isDone = doneMessageIds.has(message.id);
-                          if (hideDoneMessages && isDone) return false;
+                          if (!showDoneMessages && isDone) return false;
                           if (isDone && message.created_at < twoWeeksAgoISO && !showOlderMessages) return false;
                           return true;
                         });
                         const shown = messagesExpanded ? visible : visible.slice(0, 3);
+                        if (visible.length === 0) {
+                          return <p className="text-sm text-muted-foreground">All caught up — no unread client messages.{doneMessageIds.size > 0 && !showDoneMessages ? " Tick “Show done” to see the ones you've cleared." : ""}</p>;
+                        }
                         return (
                           <>
                       {shown.map((message) => {

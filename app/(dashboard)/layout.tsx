@@ -162,27 +162,21 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
     const { data: messageRows, error: messagesError } = await supabase
       .from("brand_retailer_messages")
-      .select("id,sender_id,sender_name")
+      .select("id")
       .eq("visibility", "client")
       .in("retailer_id", retailerIds)
-      .neq("sender_id", userId)
+      .or(`sender_id.is.null,sender_id.neq.${userId}`)
       .or("source.is.null,source.neq.gmail_addon")
       .order("created_at", { ascending: false })
-      .limit(50);
+      .limit(150);
 
     if (messagesError) {
       setInboxCount(0);
       return;
     }
 
-    // Same rule as the Inbox page: only each sender's latest message counts.
-    const seenSenders = new Set<string>();
-    const messages = ((messageRows ?? []) as { id: string; sender_id: string | null; sender_name: string | null }[]).filter((m) => {
-      const who = m.sender_id ?? `name:${(m.sender_name ?? "").trim().toLowerCase()}`;
-      if (seenSenders.has(who)) return false;
-      seenSenders.add(who);
-      return true;
-    });
+    // Same rule as the Inbox page: every client message not yet marked done counts.
+    const messages = (messageRows ?? []) as { id: string }[];
 
     if (messages.length === 0) {
       setInboxCount(0);
