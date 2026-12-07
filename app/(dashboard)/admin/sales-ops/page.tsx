@@ -295,7 +295,7 @@ function PersonCard({
     .filter((b) => isObBrand(b, obRows))
     .map((b) => [b.id, b.name]));
   const obFeed = Object.values(obRows)
-    .filter((r) => r.done_on && r.item_key !== OB_KICKOFF_KEY && r.item_key !== OB_PAUSED_KEY && brandName.has(r.brand_id) && brandOk(r.brand_id)
+    .filter((r) => r.done_on && r.item_key !== OB_KICKOFF_KEY && r.item_key !== OB_PAUSED_KEY && !r.item_key.startsWith(OB_XFER_PREFIX) && brandName.has(r.brand_id) && brandOk(r.brand_id)
       && matches(brandName.get(r.brand_id), OB_SPECIAL_KEYS.has(r.item_key) ? "Brand Lead" : OB_LABEL.get(r.item_key), r.notes, r.updater?.full_name))
     .sort((a, b) => b.done_on!.localeCompare(a.done_on!) || (brandName.get(a.brand_id) ?? "").localeCompare(brandName.get(b.brand_id) ?? ""));
   // OB Updates filters by Brand only; User applies to the other two tabs, Kind to All Updates.
@@ -925,6 +925,10 @@ const PAUSE_WARN_DAYS = 7;
 // A brand added to OB Progress by hand (e.g. one created before OB_START). done_on = the day it was added,
 // which then counts as its OB start.
 const OB_ADDED_KEY = "__ob_added__";
+// "Transferred to Master Copy / the Hub" per checklist item, kept as its own row with key
+// `__xfer__:<item_key>` (done_on = the day it was transferred). Not counted in progress or follow-ups.
+const OB_XFER_PREFIX = "__xfer__:";
+const xferKey = (itemKey: string) => `${OB_XFER_PREFIX}${itemKey}`;
 const OB_LABEL = new Map(OB_ITEMS.map((it) => [it.key, it.label]));
 const obKey = (r: { brand_id: string; item_key: string }) => `${r.brand_id}|${r.item_key}`;
 // In OB Progress: added since OB_START, or added to it by hand.
@@ -1125,14 +1129,25 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
     }
   }
 
-  // Bulk edit in the OB Checklist: pick items, then mark them done on one date (or clear them).
-  const [bulk, setBulk] = useState<{ brandId: string; keys: string[] }>({ brandId: "", keys: [] });
+  // OB Checklist: the left box marks an item done on this date (today by default);
+  // the bar's buttons apply it to the whole list.
   const [bulkDate, setBulkDate] = useState(todayISO());
-  const bulkKeys = (brandId: string) => (bulk.brandId === brandId ? bulk.keys : []);
-  const toggleBulk = (brandId: string, key: string) => setBulk((b) => {
-    const keys = b.brandId === brandId ? b.keys : [];
-    return { brandId, keys: keys.includes(key) ? keys.filter((k) => k !== key) : [...keys, key] };
+  // Notes column in the OB Checklist: collapsed to a small icon column by default; remembered in this browser.
+  // (Read lazily: the checklist sheet only renders after a click, so there's no server/client mismatch.)
+  const [notesOpen, setNotesOpenState] = useState(() => {
+    try { return typeof window !== "undefined" && localStorage.getItem("hub:obNotesOpen") === "1"; } catch { return false; }
   });
+  // Each saved note shows as a one-line preview until clicked open (keys `${brand_id}|${item_key}`).
+  const [openNoteKeys, setOpenNoteKeys] = useState<Set<string>>(new Set());
+  const toggleNote = (k: string, open: boolean) => setOpenNoteKeys((cur) => {
+    const next = new Set(cur);
+    if (open) next.add(k); else next.delete(k);
+    return next;
+  });
+  const setNotesOpen = (v: boolean) => {
+    setNotesOpenState(v);
+    try { localStorage.setItem("hub:obNotesOpen", v ? "1" : "0"); } catch { /* ignore */ }
+  };
 
   async function saveMany(brandId: string, itemKeys: string[], doneOn: string | null) {
     if (itemKeys.length === 0) return;
@@ -1152,7 +1167,6 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
       { onConflict: "brand_id,item_key" },
     );
     if (error) { setRows(before); setSaveError(error.message); return; }
-    setBulk({ brandId: "", keys: [] });
   }
 
   function saveNote(brandId: string, itemKey: string) {
@@ -1434,7 +1448,7 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
                               </td>
                               <td className="px-3 py-1.5 align-middle leading-snug">
                                 {r?.notes ? (
-                                  <span className="text-foreground">
+                                  <span className="text-foreground whitespace-pre-wrap">
                                     {r.notes}
                                     {r.updater?.full_name && <span className="text-muted-foreground"> ({r.updater.full_name})</span>}
                                   </span>
@@ -1487,34 +1501,31 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
                 </div>
               </SheetHeader>
               {(() => {
-                const sel = bulkKeys(cb.id);
-                const allSelected = sel.length === OB_ITEMS.length;
+                const notDone = OB_ITEMS.filter((it) => !rows[`${cb.id}|${it.key}`]?.done_on).map((it) => it.key);
+                const doneNotMoved = OB_ITEMS.filter((it) => rows[`${cb.id}|${it.key}`]?.done_on && !rows[`${cb.id}|${xferKey(it.key)}`]?.done_on).map((it) => it.key);
+                const anyDone = notDone.length < OB_ITEMS.length;
                 return (
                   <div className="flex flex-wrap items-center gap-2 px-4 py-2 text-xs" style={{ borderBottom: "1px solid var(--border)", background: "var(--muted)" }}>
-                    <span className="font-semibold text-foreground">Bulk edit</span>
-                    <button type="button" className="underline text-muted-foreground hover:text-foreground"
-                      onClick={() => setBulk({ brandId: cb.id, keys: allSelected ? [] : OB_ITEMS.map((it) => it.key) })}>
-                      {allSelected ? "Select none" : "Select all"}
-                    </button>
-                    <button type="button" className="underline text-muted-foreground hover:text-foreground"
-                      onClick={() => setBulk({ brandId: cb.id, keys: OB_ITEMS.filter((it) => !rows[`${cb.id}|${it.key}`]?.done_on).map((it) => it.key) })}>
-                      Select not done
-                    </button>
-                    <span className="text-muted-foreground">· {sel.length} selected</span>
+                    <label className="flex items-center gap-1.5 text-muted-foreground">
+                      <span className="font-semibold text-foreground">Done on</span>
+                      <input type="date" className="h-7 rounded-md px-1.5 text-xs" style={fieldStyle} value={bulkDate}
+                        onChange={(e) => setBulkDate(e.target.value || todayISO())} aria-label="Date used when ticking items" />
+                    </label>
+                    <span className="text-muted-foreground">Tick a box on the left to mark it done on this date.</span>
                     <span className="ml-auto flex flex-wrap items-center gap-2">
-                      <label className="flex items-center gap-1.5 text-muted-foreground">
-                        Done on
-                        <input type="date" className="h-7 rounded-md px-1.5 text-xs" style={fieldStyle} value={bulkDate}
-                          onChange={(e) => setBulkDate(e.target.value)} aria-label="Bulk done date" />
-                      </label>
-                      <button type="button" disabled={sel.length === 0 || !bulkDate} onClick={() => saveMany(cb.id, sel, bulkDate)}
+                      <button type="button" disabled={notDone.length === 0} onClick={() => saveMany(cb.id, notDone, bulkDate)}
                         className="h-7 rounded-md px-3 font-semibold disabled:opacity-40" style={{ background: DARK_TEAL, color: "#fff" }}>
-                        Mark done
+                        Mark all done{notDone.length ? ` (${notDone.length})` : ""}
                       </button>
-                      <button type="button" disabled={sel.length === 0}
-                        onClick={() => { if (window.confirm(`Clear ${sel.length} item${sel.length === 1 ? "" : "s"} back to not done?`)) saveMany(cb.id, sel, null); }}
+                      <button type="button" disabled={doneNotMoved.length === 0} onClick={() => saveMany(cb.id, doneNotMoved.map(xferKey), bulkDate)}
+                        title="Mark every completed item as transferred to the Master Copy / Hub on this date"
+                        className="h-7 rounded-md px-3 font-semibold disabled:opacity-40" style={{ background: MINT, color: DARK_TEAL }}>
+                        Mark done items transferred{doneNotMoved.length ? ` (${doneNotMoved.length})` : ""}
+                      </button>
+                      <button type="button" disabled={!anyDone}
+                        onClick={() => { if (window.confirm("Clear every item back to not done?")) saveMany(cb.id, OB_ITEMS.map((it) => it.key), null); }}
                         className="h-7 rounded-md px-3 font-semibold disabled:opacity-40" style={{ border: "1px solid var(--border)", color: "var(--foreground)", background: "var(--card)" }}>
-                        Clear
+                        Clear all
                       </button>
                     </span>
                   </div>
@@ -1525,12 +1536,26 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
                 <table className="w-full text-xs">
                   <thead className="sticky top-0 z-10" style={{ background: "#fdf3d7", color: DARK_TEAL }}>
                     <tr>
-                      <th className="pl-3 pr-1 py-1.5 align-middle w-8" title="Select for bulk edit">
-                        <span className="sr-only">Select</span>
+                      <th className="pl-3 pr-1 py-1.5 align-middle w-8" title="Done">
+                        <span className="sr-only">Done</span>
                       </th>
                       <th className="px-2 py-1.5 align-middle text-left font-bold">Documents/Assets Needed</th>
                       <th className="px-2 py-1.5 align-middle text-left font-bold w-36">Mark When Complete</th>
-                      <th className="px-3 py-1.5 align-middle text-left font-bold w-[30%]">Notes</th>
+                      <th className="px-2 py-1.5 align-middle text-left font-bold w-36 leading-tight" title="Transferred to the Master Copy or the Hub">
+                        Transferred<span className="block text-[10px] font-medium opacity-75">Master Copy / Hub</span>
+                      </th>
+                      <th className={`py-1.5 align-middle text-left font-bold ${notesOpen ? "px-3 w-[30%]" : "px-1 w-20"}`}>
+                        <button type="button" onClick={() => setNotesOpen(!notesOpen)} aria-expanded={notesOpen}
+                          title={notesOpen ? "Collapse notes" : "Expand notes"}
+                          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-black/5">
+                          <span className="text-[10px]">{notesOpen ? "▾" : "▸"}</span>
+                          Notes
+                          {!notesOpen && (() => {
+                            const n = OB_ITEMS.filter((it) => rows[`${cb.id}|${it.key}`]?.notes).length;
+                            return n ? <span className="rounded px-1 text-[10px] font-bold" style={{ background: DARK_TEAL, color: "#fff" }}>{n}</span> : null;
+                          })()}
+                        </button>
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1539,35 +1564,103 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
                       const r = rows[k];
                       const done = !!r?.done_on;
                       return (
-                        <tr key={it.key} style={{ borderTop: "1px solid var(--border)", background: bulkKeys(cb.id).includes(it.key) ? "rgba(18,59,82,0.08)" : done ? "rgba(120,245,205,0.12)" : undefined }}>
+                        <tr key={it.key} style={{ borderTop: "1px solid var(--border)", background: done ? "rgba(120,245,205,0.12)" : undefined }}>
                           <td className="pl-3 pr-1 py-1 align-middle">
-                            <input type="checkbox" className="h-3.5 w-3.5 cursor-pointer accent-slate-600" checked={bulkKeys(cb.id).includes(it.key)}
-                              onChange={() => toggleBulk(cb.id, it.key)} aria-label={`Select ${it.label} for bulk edit`} title="Select for bulk edit" />
+                            <input type="checkbox" className="h-4 w-4 cursor-pointer accent-teal-700" checked={done}
+                              onChange={(e) => save(cb.id, it.key, { done_on: e.target.checked ? bulkDate : null })}
+                              aria-label={`${it.label} complete`} title={done ? "Untick to mark not done" : `Mark done on ${fmtDay(bulkDate)}`} />
                           </td>
                           <td className="px-2 py-1 align-middle leading-tight" title={it.hint ? `${it.label}: ${it.hint}` : it.label}>
                             <span className={done ? "text-muted-foreground line-through" : "text-foreground"}>{it.label}</span>
                             {it.hint && <span className="text-muted-foreground"> · {it.hint}</span>}
                           </td>
                           <td className="px-2 py-1 align-middle">
-                            <div className="flex items-center gap-2">
-                              <input type="checkbox" className="h-4 w-4 cursor-pointer" checked={done}
-                                aria-label={`${it.label} complete`}
-                                onChange={(e) => save(cb.id, it.key, { done_on: e.target.checked ? today : null })} />
-                              {done && (
-                                <input type="date" title="Completed on" aria-label={`${it.label} completed on`}
-                                  className="h-6 rounded-md px-1 text-xs" style={fieldStyle} value={r!.done_on ?? ""}
-                                  onChange={(e) => { if (e.target.value) save(cb.id, it.key, { done_on: e.target.value }); }} />
-                              )}
-                            </div>
+                            {/* Completed date only (set by the box on the left; editable here). */}
+                            {done ? (
+                              <input type="date" title={`Completed on${r?.updater?.full_name ? ` · marked by ${r.updater.full_name}` : ""}`} aria-label={`${it.label} completed on`}
+                                className="h-6 rounded-md px-1 text-xs" style={fieldStyle} value={r!.done_on ?? ""}
+                                onChange={(e) => { if (e.target.value) save(cb.id, it.key, { done_on: e.target.value }); }} />
+                            ) : (
+                              <span className="text-muted-foreground">—</span>
+                            )}
                           </td>
+                          <td className="px-2 py-1 align-middle">
+                            {(() => {
+                              const xr = rows[`${cb.id}|${xferKey(it.key)}`];
+                              const moved = !!xr?.done_on;
+                              return (
+                                <div className="flex items-center gap-2">
+                                  <input type="checkbox" className="h-4 w-4 cursor-pointer accent-teal-700" checked={moved}
+                                    aria-label={`${it.label} transferred to Master Copy or Hub`}
+                                    title={moved ? `Transferred ${fmtDay(xr!.done_on!)}${xr?.updater?.full_name ? ` by ${xr.updater.full_name}` : ""}` : "Mark as transferred to the Master Copy or the Hub"}
+                                    onChange={(e) => save(cb.id, xferKey(it.key), { done_on: e.target.checked ? today : null })} />
+                                  {moved && (
+                                    <input type="date" title="Transferred on" aria-label={`${it.label} transferred on`}
+                                      className="h-6 rounded-md px-1 text-xs" style={fieldStyle} value={xr!.done_on ?? ""}
+                                      onChange={(e) => { if (e.target.value) save(cb.id, xferKey(it.key), { done_on: e.target.value }); }} />
+                                  )}
+                                </div>
+                              );
+                            })()}
+                          </td>
+                          {!notesOpen ? (
+                            <td className="px-1 py-1 align-middle">
+                              {/* Collapsed: an icon shows there's a note (hover to read); click to open the Notes column. */}
+                              <button type="button" onClick={() => setNotesOpen(true)}
+                                title={r?.notes ? r.notes : "Add a note"} aria-label={r?.notes ? `${it.label} note: ${r.notes}` : `Add a note for ${it.label}`}
+                                className="ml-1.5 inline-flex h-6 w-6 items-center justify-center rounded-md transition hover:opacity-80"
+                                style={r?.notes ? { background: DARK_TEAL, color: MINT } : { color: "var(--muted-foreground)", border: "1px dashed var(--border)" }}>
+                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 4h16v12H8l-4 4z" /></svg>
+                              </button>
+                            </td>
+                          ) : (
                           <td className="px-3 py-1 align-middle">
-                            <input className="h-6 w-full rounded-md px-2 text-xs focus:outline-none focus:ring-2 focus:ring-teal-500" style={fieldStyle}
-                              placeholder="Add a note" aria-label={`${it.label} notes`}
-                              value={noteDrafts[k] ?? r?.notes ?? ""}
-                              onChange={(e) => setNoteDrafts((d) => ({ ...d, [k]: e.target.value }))}
-                              onBlur={() => saveNote(cb.id, it.key)}
-                              onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} />
+                            {/* Multi-line: Enter starts a new line (blank line = paragraph break); the box grows with the text.
+                                Saved when you click away, or Ctrl/Cmd+Enter. */}
+                            {(() => {
+                              const val = noteDrafts[k] ?? r?.notes ?? "";
+                              const saved = r?.notes ?? "";
+                              // Collapsed: first line + how much more; click to open and edit.
+                              if (saved && !openNoteKeys.has(k) && noteDrafts[k] === undefined) {
+                                const lines = saved.split("\n").filter((l) => l.trim());
+                                const more = lines.length - 1;
+                                return (
+                                  <button type="button" onClick={() => toggleNote(k, true)} title="Click to open the note"
+                                    className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs transition hover:bg-black/5"
+                                    style={{ border: "1px solid var(--border)", background: "var(--card)" }}>
+                                    <span className="text-[10px] text-muted-foreground">▸</span>
+                                    <span className="min-w-0 flex-1 truncate text-foreground">{lines[0] ?? saved}</span>
+                                    {(more > 0 || (lines[0] ?? "").length > 60) && (
+                                      <span className="shrink-0 rounded px-1 text-[10px] font-semibold" style={{ background: "#CCFBF1", color: DARK_TEAL }}>
+                                        {more > 0 ? `+${more} line${more === 1 ? "" : "s"}` : "more"}
+                                      </span>
+                                    )}
+                                  </button>
+                                );
+                              }
+                              return (
+                                <div className="flex items-start gap-1">
+                                {saved && (
+                                  <button type="button" onClick={() => { saveNote(cb.id, it.key); toggleNote(k, false); }}
+                                    title="Collapse note" aria-label="Collapse note"
+                                    className="mt-1 text-[10px] text-muted-foreground hover:text-foreground">▾</button>
+                                )}
+                                <textarea
+                                  autoFocus={!!saved}
+                                  className="block w-full resize-y rounded-md px-2 py-1 text-xs leading-relaxed focus:outline-none focus:ring-2 focus:ring-teal-500"
+                                  style={{ ...fieldStyle, minHeight: 24, whiteSpace: "pre-wrap" }}
+                                  rows={Math.max(1, val.split("\n").length)}
+                                  placeholder="Add a note" aria-label={`${it.label} notes`}
+                                  value={val}
+                                  onChange={(e) => setNoteDrafts((d) => ({ ...d, [k]: e.target.value }))}
+                                  onBlur={() => { saveNote(cb.id, it.key); toggleNote(k, false); }}
+                                  onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) e.currentTarget.blur(); }}
+                                />
+                                </div>
+                              );
+                            })()}
                           </td>
+                          )}
                         </tr>
                       );
                     })}

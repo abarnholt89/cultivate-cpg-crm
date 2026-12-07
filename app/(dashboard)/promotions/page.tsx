@@ -7,6 +7,7 @@ import AddPromotionSheet, { type AddPromotionInitial } from "@/components/promot
 import { Combobox } from "@/components/ui/combobox";
 import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
+import { useViewAsClient, effectiveRole } from "@/lib/viewAsClient";
 import * as XLSX from "xlsx";
 import { exportPromoMatrixExcel } from "@/lib/promoMatrixExport";
 import PromoMatrixGrouped from "@/components/promotions/PromoMatrixGrouped";
@@ -490,7 +491,11 @@ function PromotionsInner() {
   const brandIdParam = routeBrandId ?? searchParams.get("brand");
   const addParam = searchParams.get("add");
 
-  const [role, setRole] = useState<Role>(null);
+  const [realRole, setRole] = useState<Role>(null);
+  // Inside a brand page, follow the Admin | Client toggle so admins see exactly what
+  // clients see (no Add / Edit / Copy / Delete / Bulk / Sync). The data loaded is unchanged.
+  const [viewAsClient] = useViewAsClient();
+  const role: Role = embedded ? effectiveRole(realRole, viewAsClient) : realRole;
   const [userId, setUserId] = useState<string | null>(null);
   const [promotions, setPromotions] = useState<PromotionRow[]>([]);
   const [filtered, setFiltered] = useState<PromotionRow[]>([]);
