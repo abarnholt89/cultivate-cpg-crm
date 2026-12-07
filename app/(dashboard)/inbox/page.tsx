@@ -1166,6 +1166,7 @@ if (clientMessagesResult.error) {
     await supabase
       .from("message_reads")
       .upsert({ user_id: currentUserId, message_id: messageId }, { onConflict: "user_id,message_id" });
+    window.dispatchEvent(new Event("inbox-count-changed"));
   }
 
   async function unmarkMessageDone(messageId: string) {
@@ -1176,6 +1177,7 @@ if (clientMessagesResult.error) {
       .delete()
       .eq("user_id", currentUserId)
       .eq("message_id", messageId);
+    window.dispatchEvent(new Event("inbox-count-changed"));
   }
 
   async function markTaskDone(id: string) {
