@@ -881,6 +881,30 @@ if (clientMessagesResult.error) {
 
   const openMessage = clientMessages.find((m) => m.id === openMessageId) ?? null;
 
+  // Full client-facing thread for the open message's brand + retailer, including
+  // Cultivate's own replies (the inbox list itself leaves those out).
+  type ThreadMsg = ClientMessageInboxRow;
+  const [threads, setThreads] = useState<Record<string, ThreadMsg[]>>({});
+  const openThreadKey = openMessage ? `${openMessage.brand_id}|${openMessage.retailer_id}` : null;
+  useEffect(() => {
+    if (!openThreadKey) return;
+    const [brandId, retailerId] = openThreadKey.split("|");
+    let cancelled = false;
+    (async () => {
+      const { data } = await supabase
+        .from("brand_retailer_messages")
+        .select("id,brand_id,retailer_id,sender_id,sender_name,body,created_at")
+        .eq("brand_id", brandId)
+        .eq("retailer_id", retailerId)
+        .eq("visibility", "client")
+        .order("created_at", { ascending: false })
+        .limit(40);
+      const rows = (data ?? []) as ClientMessageInboxRow[];
+      if (!cancelled) setThreads((prev) => ({ ...prev, [openThreadKey]: rows }));
+    })();
+    return () => { cancelled = true; };
+  }, [openThreadKey]);
+
   const filteredTasks = useMemo(() => {
     if (!taskRepFilter) return tasks;
     return tasks.filter((t) => t.assigned_to === taskRepFilter);
@@ -1239,14 +1263,26 @@ if (clientMessagesResult.error) {
   );
   const subFilterCount = (subBrandFilter ? 1 : 0) + (subRetailerFilter ? 1 : 0);
 
+  // Compact Client Messages: only each sender's most recent message (list is newest-first).
+  // Older ones stay reachable through "Other recent messages" / the side panel.
+  const latestPerSender = useMemo(() => {
+    const seen = new Set<string>();
+    return clientMessages.filter((m) => {
+      const who = m.sender_id ?? `name:${(m.sender_name ?? "").trim().toLowerCase()}`;
+      if (seen.has(who)) return false;
+      seen.add(who);
+      return true;
+    });
+  }, [clientMessages]);
+
   const counts = useMemo(
     () => ({
-      messages: clientMessages.filter((m) => !doneMessageIds.has(m.id)).length,
+      messages: latestPerSender.filter((m) => !doneMessageIds.has(m.id)).length,
       nudges: filteredTasks.length,
       upcoming: upcoming.length,
       aging: filteredAgingAccounts.length,
     }),
-    [clientMessages, doneMessageIds, filteredTasks, upcoming, filteredAgingAccounts]
+    [latestPerSender, doneMessageIds, filteredTasks, upcoming, filteredAgingAccounts]
   );
 
   const twoWeeksAgoISO = addDaysISO(todayISO(), -14);
@@ -1362,7 +1398,7 @@ if (clientMessagesResult.error) {
                           {hideDoneMessages ? "Show done" : "Hide done"}
                         </button>
                       )}
-                      {clientMessages.some((m) => doneMessageIds.has(m.id) && m.created_at < twoWeeksAgoISO) && (
+                      {latestPerSender.some((m) => doneMessageIds.has(m.id) && m.created_at < twoWeeksAgoISO) && (
                         <button
                           onClick={() => setShowOlderMessages((v) => !v)}
                           className="text-sm text-muted-foreground hover:text-foreground transition-colors whitespace-nowrap"
@@ -1378,8 +1414,8 @@ if (clientMessagesResult.error) {
                   ) : (
                     <div className="space-y-2">
                       {(() => {
-                        // Compact list: the latest 3, with "See more" to show the rest.
-                        const visible = clientMessages.filter((message) => {
+                        // Compact list: latest message per sender, first 3, with "See more" to show the rest.
+                        const visible = latestPerSender.filter((message) => {
                           const isDone = doneMessageIds.has(message.id);
                           if (hideDoneMessages && isDone) return false;
                           if (isDone && message.created_at < twoWeeksAgoISO && !showOlderMessages) return false;
@@ -1430,7 +1466,7 @@ if (clientMessagesResult.error) {
                                 className="block max-w-[90%] text-left transition hover:opacity-85"
                               >
                                 <div className="rounded-2xl rounded-tl-sm px-3.5 py-2 text-sm leading-relaxed line-clamp-2 shadow-sm"
-                                  style={{ background: "#eef2f5", color: isDone ? "var(--muted-foreground)" : "#1f2937", border: "1px solid #dde4e9" }}>
+                                  style={{ background: "#e3f8f0", color: isDone ? "var(--muted-foreground)" : "#123b52", border: "1px solid #b8ead8" }}>
                                   {message.body}
                                 </div>
                               </button>
@@ -1932,8 +1968,14 @@ if (clientMessagesResult.error) {
             const retailer = retailersById[m.retailer_id];
             const headline = retailer?.banner?.trim() ? retailer.banner : retailer?.name ?? "Retailer";
             const brandName = brandsById[m.brand_id]?.name ?? "Brand";
-            // Other client messages already loaded for the same brand + retailer, newest first.
-            const others = clientMessages.filter((x) => x.id !== m.id && x.brand_id === m.brand_id && x.retailer_id === m.retailer_id);
+            // The rest of the client-facing thread (client + Cultivate replies), newest first.
+            // Until the full thread loads, fall back to the client messages already in the inbox.
+            const tKey = `${m.brand_id}|${m.retailer_id}`;
+            const justSent = new Set((sentReplies[tKey] ?? []).map((x) => x.id));
+            const others: ThreadMsg[] = (threads[tKey]
+              ?? clientMessages.filter((x) => x.brand_id === m.brand_id && x.retailer_id === m.retailer_id))
+              .filter((x) => x.id !== m.id && !justSent.has(x.id));
+            const inInbox = new Set(clientMessages.map((x) => x.id));
             return (
               <>
                 <SheetHeader className="px-5 py-4 pr-12 gap-1" style={{ background: DARK_TEAL, color: "#fff", borderBottom: `3px solid ${MINT}` }}>
@@ -1952,7 +1994,7 @@ if (clientMessagesResult.error) {
                         <span className="font-semibold text-foreground">{m.sender_name ?? "Unknown"}</span> · {prettyDateTime(m.created_at)}
                       </div>
                       <div className="relative rounded-2xl rounded-tl-sm px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap shadow-sm"
-                        style={{ background: "#eef2f5", color: "#1f2937", border: "1px solid #dde4e9" }}>
+                        style={{ background: "#e3f8f0", color: "#123b52", border: "1px solid #b8ead8" }}>
                         {m.body}
                       </div>
                     </div>
@@ -1967,7 +2009,25 @@ if (clientMessagesResult.error) {
                       <div className="text-xs font-semibold uppercase tracking-wider" style={{ color: DARK_TEAL }}>
                         Other recent messages ({others.length})
                       </div>
-                      {others.map((x) => (
+                      {others.map((x) => (!!currentUserId && x.sender_id === currentUserId) || !inInbox.has(x.id) ? (
+                        !!currentUserId && x.sender_id === currentUserId ? sentBubble({ id: x.id, body: x.body, created_at: x.created_at, sender_name: x.sender_name ?? "Cultivate" }) : (
+                          <div key={x.id} className="flex w-full items-start gap-2.5">
+                            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-bold"
+                              style={{ background: MINT, color: DARK_TEAL }} aria-hidden="true">
+                              {(x.sender_name ?? "?").trim().charAt(0).toUpperCase() || "?"}
+                            </div>
+                            <div className="min-w-0 max-w-[85%] space-y-1">
+                              <div className="text-xs text-muted-foreground">
+                                <span className="font-semibold text-foreground">{x.sender_name ?? "Unknown"}</span> · {prettyDateTime(x.created_at)}
+                              </div>
+                              <div className="rounded-2xl rounded-tl-sm px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap line-clamp-4 shadow-sm"
+                                style={{ background: "#e3f8f0", color: "#123b52", border: "1px solid #b8ead8" }}>
+                                {x.body}
+                              </div>
+                            </div>
+                          </div>
+                        )
+                      ) : (
                         <button key={x.id} type="button" onClick={() => setOpenMessageId(x.id)}
                           title="Open this message"
                           className="flex w-full items-start gap-2.5 text-left transition hover:opacity-85">
@@ -1980,7 +2040,7 @@ if (clientMessagesResult.error) {
                               <span className="font-semibold text-foreground">{x.sender_name ?? "Unknown"}</span> · {prettyDateTime(x.created_at)}
                             </div>
                             <div className="rounded-2xl rounded-tl-sm px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap line-clamp-4 shadow-sm"
-                              style={{ background: "rgba(120,245,205,0.18)", color: "#1f2937", border: "1px solid rgba(18,59,82,0.12)" }}>
+                              style={{ background: "#e3f8f0", color: "#123b52", border: "1px solid #b8ead8" }}>
                               {x.body}
                             </div>
                           </div>

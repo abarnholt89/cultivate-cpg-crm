@@ -1982,13 +1982,15 @@ function BrandRetailersInner() {
                             </div>
                           ) : (
                             thread.map((m) => {
-                              // Team (rep/admin) on the right in a light bubble; the client on the left in a dark one.
+                              // Same as the Rep Inbox: your own messages on the right in a dark bubble; the
+                              // client and everyone else on the left in a light one. In the admin's client
+                              // preview nobody is "me", so the client's messages take the right/dark side.
                               const mine = !!me && m.sender_id === me;
                               const senderRole = m.sender_id ? senderRoles[m.sender_id] : undefined;
                               const fromClient = (!isRepOrAdmin && mine)
                                 || (!!m.sender_id && brandClients.some((c) => c.id === m.sender_id))
                                 || (senderRole !== undefined && senderRole !== "" && senderRole !== "admin" && senderRole !== "rep");
-                              const right = !fromClient;
+                              const right = clientPreview ? fromClient : mine;
                               const attachments = cardAttachments[r.id]?.[m.id] ?? [];
                               const hideBody = m.body === "[Attachment]" && attachments.length > 0;
                               if (isInternal) {
@@ -2038,8 +2040,8 @@ function BrandRetailersInner() {
                                   <div
                                     className={`px-3 py-2 text-sm whitespace-pre-wrap break-words space-y-1.5 ${right ? "rounded-2xl rounded-br-md" : "rounded-2xl rounded-bl-md"}`}
                                     style={right
-                                      ? { background: "#e3f8f0", color: "#123b52", border: "1px solid #b8ead8" }
-                                      : { background: "#123b52", color: "#fff" }}
+                                      ? { background: "#123b52", color: "#fff" }
+                                      : { background: "#e3f8f0", color: "#123b52", border: "1px solid #b8ead8" }}
                                   >
                                     {!hideBody && <div>{m.body}</div>}
                                     {attachments.map((a) => (
@@ -2054,7 +2056,7 @@ function BrandRetailersInner() {
                                         type="button"
                                         onClick={() => openAttachment(a.storage_path)}
                                         className="flex items-center gap-1 text-xs underline text-left"
-                                        style={{ color: right ? "#123b52" : "#78f5cd" }}
+                                        style={{ color: right ? "#78f5cd" : "#123b52" }}
                                       >
                                         📎 {a.file_name}{a.file_size ? ` (${formatFileSize(a.file_size)})` : ""}
                                       </button>
