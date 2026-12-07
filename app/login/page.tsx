@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { supabase } from "@/lib/supabaseClient";
 
@@ -15,6 +15,22 @@ function LoginInner() {
   const [loading, setLoading] = useState(false);
   const [showForgot, setShowForgot] = useState(false);
   const [forgotEmail, setForgotEmail] = useState("");
+
+  // Arriving from a one-time login link (e.g. admin "Open as rep"): Supabase may send the
+  // browser here with the session in the URL. If we're already signed in, go straight in;
+  // if the link was used/expired, say so.
+  useEffect(() => {
+    const hash = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+    const linkError = hash.get("error_description");
+    let done = false;
+    const go = () => { if (!done) { done = true; router.replace(next); router.refresh(); } };
+    supabase.auth.getSession().then(({ data }) => {
+      if (data.session) go();
+      else if (linkError) setStatus({ type: "error", message: `${linkError.replace(/\+/g, " ")}. Get a new link and try again.` });
+    });
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => { if (session) go(); });
+    return () => sub.subscription.unsubscribe();
+  }, [router, next]);
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
