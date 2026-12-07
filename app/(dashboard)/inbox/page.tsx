@@ -448,6 +448,7 @@ const catTimingPromise =
           .from("brand_retailer_category_timing")
           .select("id,brand_id,retailer_id,category,category_review_date,reset_date")
           .in("retailer_id", ownedRetailerIds)
+          .is("dismissed_at", null)
           .not("category_review_date", "is", null)
           .gte("category_review_date", prev30)
           .lte("category_review_date", next30);

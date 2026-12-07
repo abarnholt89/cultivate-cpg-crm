@@ -665,7 +665,8 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
       supabase
         .from("brand_retailer_category_timing")
         .select("id, retailer_id, category, category_review_date, reset_date")
-        .eq("brand_id", brandId),
+        .eq("brand_id", brandId)
+        .is("dismissed_at", null),
     ]);
 
     if (retailerRes.error) {
@@ -1100,6 +1101,7 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
           category,
           category_review_date: reviewDate || null,
           reset_date: resetDate || null,
+          dismissed_at: null, // saving dates again brings a dismissed review back
         },
         { onConflict: "brand_id,retailer_id,category" }
       );

@@ -95,7 +95,7 @@ async function loadPanelData(brandId: string): Promise<PanelData> {
       .from("brand_category_review_view")
       .select("retailer_id,retailer_name,retailer_category_review_name,universal_category,review_date,category_review_id")
       .eq("brand_id", brandId),
-    supabase.from("brand_retailer_category_timing").select("id,retailer_id,category,category_review_date").eq("brand_id", brandId),
+    supabase.from("brand_retailer_category_timing").select("id,retailer_id,category,category_review_date").eq("brand_id", brandId).is("dismissed_at", null),
     supabase.from("submissions").select("retailer_id,submitted_at,category,retailers(name,banner)").eq("brand_id", brandId),
     supabase.from("authorized_accounts_with_brand_id").select("retailer_id,retailer_name,authorized_item_count").eq("brand_id", brandId),
     supabase
