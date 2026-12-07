@@ -6,7 +6,6 @@ import Link from "next/link";
 import { supabase } from "@/lib/supabaseClient";
 import { notInBrandIdsFilter } from "@/lib/activeBrands";
 import { Combobox } from "@/components/ui/combobox";
-import { MultiPicker } from "@/components/ui/multi-picker";
 
 type Role = "admin" | "rep" | "client" | "owner" | null;
 
@@ -299,7 +298,6 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [reps, setReps] = useState<RepProfile[]>([]);
-  const [clientUserIds, setClientUserIds] = useState<Set<string>>(new Set());
   const [repFilter, setRepFilter] = useState<string>("");
   const [retailerRepMap, setRetailerRepMap] = useState<Record<string, string>>({});
   const repFilterInitialized = useRef(false);
@@ -314,11 +312,8 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
 
   const [search, setSearch] = useState("");
   // Filters drop-down: one brand and/or one retailer (both searchable pickers).
-  // Any number of brands / retailers (empty = all).
-  const [brandFilter, setBrandFilter] = useState<string[]>([]);
-  const [retailerFilter, setRetailerFilter] = useState<string[]>([]);
-  const brandSet = useMemo(() => new Set(brandFilter), [brandFilter]);
-  const retailerSet = useMemo(() => new Set(retailerFilter), [retailerFilter]);
+  const [brandFilter, setBrandFilter] = useState("");
+  const [retailerFilter, setRetailerFilter] = useState("");
   // Inbox (embedded) layout: short brand list → retailers side panel → edit side panel.
   const [panelBrandId, setPanelBrandId] = useState<string | null>(null);
   const [showAllBrands, setShowAllBrands] = useState(false);
@@ -494,7 +489,7 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
 
     // Everything else in one parallel round. In the Inbox (scopeIds set) each query only
     // asks for the rep's own retailers instead of the whole company's.
-    const [timingRes, workedResult, repsRes, retailerRepRes, msgActivityRes, clientProfilesRes] = await Promise.all([
+    const [timingRes, workedResult, repsRes, retailerRepRes, msgActivityRes] = await Promise.all([
       fetchAllScoped<TimingRow>(scopeIds, (withCount, chunk) => {
         let q = supabase
           .from("brand_retailer_timing")
@@ -536,8 +531,6 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
         if (archivedBrandFilter) q = q.not("brand_id", "in", archivedBrandFilter);
         return q.order("id");
       }),
-      // Client logins — their own messages don't count as account activity.
-      supabase.from("profiles").select("id").in("role", ["client", "owner"]),
     ]);
 
     if (timingRes.error) { setError(timingRes.error); setLoading(false); return; }
@@ -557,13 +550,12 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
       if (!msgLastActivity[m.brand_id] || m.created_at > msgLastActivity[m.brand_id]) {
         msgLastActivity[m.brand_id] = m.created_at;
       }
-      if (m.retailer_id) {
-        const sender = m.sender_id ?? "";
+      if (m.sender_id && m.retailer_id) {
         if (!msgByBrandRetailerSender[m.brand_id]) msgByBrandRetailerSender[m.brand_id] = {};
         if (!msgByBrandRetailerSender[m.brand_id][m.retailer_id]) msgByBrandRetailerSender[m.brand_id][m.retailer_id] = {};
-        const existing = msgByBrandRetailerSender[m.brand_id][m.retailer_id][sender];
+        const existing = msgByBrandRetailerSender[m.brand_id][m.retailer_id][m.sender_id];
         if (!existing || m.created_at > existing) {
-          msgByBrandRetailerSender[m.brand_id][m.retailer_id][sender] = m.created_at;
+          msgByBrandRetailerSender[m.brand_id][m.retailer_id][m.sender_id] = m.created_at;
         }
       }
     });
@@ -590,7 +582,6 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
     setMsgByBrandRetailerSenderMap(msgByBrandRetailerSender);
 
     if (!repsRes.error) setReps((repsRes.data ?? []) as RepProfile[]);
-    if (!clientProfilesRes.error) setClientUserIds(new Set((clientProfilesRes.data ?? []).map((p) => p.id as string)));
 
     if (!retailerRepRes.error) {
       const map: Record<string, string> = {};
@@ -946,15 +937,7 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
 
     if (error) { setSaveStatus((s) => ({ ...s, [key]: error.message })); return; }
 
-    if (visibility === "client") {
-      setClientNoteText("");
-      // Count it on the Board clock right away (no reload needed).
-      const nowIso = new Date().toISOString();
-      setMsgByBrandRetailerSenderMap((prev) => ({
-        ...prev,
-        [brandId]: { ...prev[brandId], [retailerId]: { ...prev[brandId]?.[retailerId], [userId!]: nowIso } },
-      }));
-    }
+    if (visibility === "client") setClientNoteText("");
     else setInternalNoteText("");
 
     if (visibility === "client") {
@@ -1166,11 +1149,9 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
 
   // ── Filter ────────────────────────────────────────────────────────────────
 
-  // Per-retailer activity clock: brand×retailer → epoch ms of the most recent touch =
-  // MAX(owning rep's brand_date_worked, latest client-facing note). Any client-facing note
-  // counts — whoever posted it (admin, rep, Gmail add-on, approval) — except messages
-  // written by client logins, so a client writing in doesn't hide a neglected account.
-  // Null when there is no recorded activity on this account.
+  // Per-retailer activity clock: brand×retailer → epoch ms of the OWNING rep's
+  // most recent touch = MAX(brand_date_worked, client message) for that owner.
+  // Null when the owning rep has no recorded activity on this account.
   // Note: brand-level brand_date_worked entries (null retailer_id) are not
   // included here — they don't map to a specific account.
   const perRetailerClockMap = useMemo<Map<string, number | null>>(() => {
@@ -1185,16 +1166,6 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
       if (cur === undefined || epoch > cur) workedMax.set(k, epoch);
     }
 
-    const latestClientNote = (brandId: string, retailerId: string): number | null => {
-      let best: number | null = null;
-      for (const [senderId, at] of Object.entries(msgByBrandRetailerSenderMap[brandId]?.[retailerId] ?? {})) {
-        if (senderId && clientUserIds.has(senderId)) continue;
-        const e = toEpoch(at);
-        if (e !== null && (best === null || e > best)) best = e;
-      }
-      return best;
-    };
-
     const map = new Map<string, number | null>();
     for (const [brandId, rows] of Object.entries(timingByBrand)) {
       for (const t of rows) {
@@ -1202,15 +1173,18 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
         if (map.has(key)) continue; // dedupe — multiple timing rows per retailer
         const ownerRepId = retailerRepMap[t.retailer_id];
         if (!ownerRepId) { map.set(key, null); continue; }
-        const candidates = [
-          workedMax.get(`${brandId}:${t.retailer_id}:${ownerRepId}`) ?? null,
-          latestClientNote(brandId, t.retailer_id),
-        ].filter((e): e is number => e !== null);
-        map.set(key, candidates.length ? Math.max(...candidates) : null);
+        const workedEpoch = workedMax.get(`${brandId}:${t.retailer_id}:${ownerRepId}`) ?? null;
+        const msgStr = msgByBrandRetailerSenderMap[brandId]?.[t.retailer_id]?.[ownerRepId] ?? null;
+        const msgEpoch = toEpoch(msgStr);
+        const clock =
+          workedEpoch !== null && msgEpoch !== null ? Math.max(workedEpoch, msgEpoch)
+          : workedEpoch !== null ? workedEpoch
+          : msgEpoch;
+        map.set(key, clock);
       }
     }
     return map;
-  }, [workedEntries, timingByBrand, retailerRepMap, msgByBrandRetailerSenderMap, clientUserIds]);
+  }, [workedEntries, timingByBrand, retailerRepMap, msgByBrandRetailerSenderMap]);
 
   // Per-brand rollup of per-retailer clocks, mode-aware.
   // Excludes not_a_target_account and retailer_declined from all clock math
@@ -1277,8 +1251,8 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
 
   const filteredSummaries = useMemo(() => {
     let result = brandSummaries;
-    if (brandSet.size) result = result.filter((b) => brandSet.has(b.id));
-    if (retailerSet.size) result = result.filter((b) => (timingByBrand[b.id] ?? []).some((t) => retailerSet.has(t.retailer_id)));
+    if (brandFilter) result = result.filter((b) => b.id === brandFilter);
+    if (retailerFilter) result = result.filter((b) => (timingByBrand[b.id] ?? []).some((t) => t.retailer_id === retailerFilter));
     if (search.trim()) {
       const q = search.trim().toLowerCase();
       result = result.filter((b) => brandMatchesSearch(b, q));
@@ -1326,7 +1300,7 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
     });
     return result;
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [brandSummaries, search, brandSet, retailerSet, retailerNames, repFilter, retailerRepMap, timingByBrand, userId, activityByBrand]);
+  }, [brandSummaries, search, brandFilter, retailerFilter, retailerNames, repFilter, retailerRepMap, timingByBrand, userId, activityByBrand]);
 
   // Picker options: brands in the current rep scope; retailers of the picked brand (or all in scope).
   const brandOptions = useMemo(() => brandSummaries
@@ -1337,21 +1311,21 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
   const retailerOptions = useMemo(() => {
     const ids = new Set<string>();
     for (const b of brandSummaries) {
-      if (brandSet.size && !brandSet.has(b.id)) continue;
+      if (brandFilter && b.id !== brandFilter) continue;
       for (const t of timingByBrand[b.id] ?? []) if (retailerInScope(t.retailer_id)) ids.add(t.retailer_id);
     }
     return [...ids].map((id) => ({ value: id, label: retailerNames[id] ?? "Unknown Retailer" })).sort((a, b) => a.label.localeCompare(b.label));
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [brandSummaries, brandSet, timingByBrand, retailerNames, repFilter, retailerRepMap, userId]);
+  }, [brandSummaries, brandFilter, timingByBrand, retailerNames, repFilter, retailerRepMap, userId]);
 
   // Picking a brand or retailer opens the matching brands; clearing both closes them again.
   const prevPickRef = useRef("");
   useEffect(() => {
     if (embedded || (role !== null && role !== "client")) return;
-    const pick = `${brandFilter.join(",")}|${retailerFilter.join(",")}`;
+    const pick = `${brandFilter}|${retailerFilter}`;
     const hadPick = prevPickRef.current !== "" && prevPickRef.current !== "|";
     prevPickRef.current = pick;
-    if (brandFilter.length || retailerFilter.length) {
+    if (brandFilter || retailerFilter) {
       const ids = filteredSummaries.map((b) => b.id);
       setExpandedBrandIds(new Set(ids));
       ids.forEach((id) => { if (!brandRows[id]) loadBrandRows(id); });
@@ -1380,7 +1354,7 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
   // Team members get the card layout on /board too; clients keep the expanded list below.
   const cardLayout = embedded || role === "admin" || role === "rep";
   const BRAND_PREVIEW = 4; // Inbox tab only; /board lists every brand
-  const narrowed = !!(search.trim() || brandFilter.length || retailerFilter.length);
+  const narrowed = !!(search.trim() || brandFilter || retailerFilter);
   const shownBrands = !embedded || narrowed || showAllBrands ? filteredSummaries : filteredSummaries.slice(0, BRAND_PREVIEW);
 
   const embeddedView = loading ? (
@@ -1431,7 +1405,7 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
         const pq = panelRetailerSearch.trim().toLowerCase();
         const scoped = raw === null ? null : raw.filter((r) =>
           retailerInScope(r.retailerId) &&
-          (!retailerSet.size || retailerSet.has(r.retailerId)) &&
+          (!retailerFilter || r.retailerId === retailerFilter) &&
           (!sq || brand.name.toLowerCase().includes(sq) || r.banner.toLowerCase().includes(sq)));
         // Panel search box: retailer name or category.
         const rows = scoped === null ? null : !pq ? scoped : scoped.filter((r) =>
@@ -1568,34 +1542,27 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
                   emptyText="No reps"
                   inputClassName={pickCls}
                   inputStyle={pickStyle(!!repFilter)}
-                  onSelect={(v) => { setRepFilter(v); setBrandFilter([]); setRetailerFilter([]); }}
+                  onSelect={(v) => { setRepFilter(v); setBrandFilter(""); setRetailerFilter(""); }}
                 />
               )}
-              <MultiPicker
+              <Combobox
                 options={brandOptions}
-                values={brandFilter}
-                noun="brand"
+                value={brandFilter}
                 placeholder="All brands"
-                className={pickCls}
-                buttonStyle={pickStyle(brandFilter.length > 0)}
-                onChange={(v) => {
-                  setBrandFilter(v);
-                  // Drop picked retailers that none of the picked brands carry.
-                  if (v.length && retailerFilter.length) {
-                    const keep = new Set(v.flatMap((bid) => (timingByBrand[bid] ?? []).map((t) => t.retailer_id)));
-                    setRetailerFilter((cur) => cur.filter((rid) => keep.has(rid)));
-                  }
-                }}
+                emptyText="No brands"
+                inputClassName={pickCls}
+                inputStyle={pickStyle(!!brandFilter)}
+                onSelect={(v) => { setBrandFilter(v); if (v && retailerFilter && !(timingByBrand[v] ?? []).some((t) => t.retailer_id === retailerFilter)) setRetailerFilter(""); }}
               />
               {!embedded && (
-                <MultiPicker
+                <Combobox
                   options={retailerOptions}
-                  values={retailerFilter}
-                  noun="retailer"
+                  value={retailerFilter}
                   placeholder="All retailers"
-                  className={pickCls}
-                  buttonStyle={pickStyle(retailerFilter.length > 0)}
-                  onChange={setRetailerFilter}
+                  emptyText="No retailers"
+                  inputClassName={pickCls}
+                  inputStyle={pickStyle(!!retailerFilter)}
+                  onSelect={(v) => setRetailerFilter(v)}
                 />
               )}
             </>
@@ -1615,9 +1582,9 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
       )} {/* end role !== "client" filter row */}
 
       {/* What's filtered: one removable chip per active filter */}
-      {role !== "client" && (brandFilter.length > 0 || retailerFilter.length > 0 || search.trim() || (!lockedRepId && repFilter)) && (() => {
-        const chip = (label: string, value: string, clear: () => void, key = label) => (
-          <span key={key} className="inline-flex items-center gap-1.5 rounded-full py-1 pl-3 pr-1.5 text-xs font-medium"
+      {role !== "client" && (brandFilter || retailerFilter || search.trim() || (!lockedRepId && repFilter)) && (() => {
+        const chip = (label: string, value: string, clear: () => void) => (
+          <span key={label} className="inline-flex items-center gap-1.5 rounded-full py-1 pl-3 pr-1.5 text-xs font-medium"
             style={{ background: "#CCFBF1", color: "#123b52", border: "1px solid #78f5cd" }}>
             <span className="opacity-70">{label}:</span>
             <span className="max-w-[220px] truncate font-semibold">{value}</span>
@@ -1628,11 +1595,11 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
         return (
           <div className="flex flex-wrap items-center gap-2">
             {!lockedRepId && repFilter && chip("Rep", repFilter === MY_TEAM ? "My Team" : reps.find((r) => r.id === repFilter)?.full_name ?? "—", () => setRepFilter(""))}
-            {brandFilter.map((id) => chip("Brand", brandSummaries.find((b) => b.id === id)?.name ?? "—", () => setBrandFilter((cur) => cur.filter((x) => x !== id)), `b-${id}`))}
-            {retailerFilter.map((id) => chip("Retailer", retailerNames[id] ?? "—", () => setRetailerFilter((cur) => cur.filter((x) => x !== id)), `r-${id}`))}
+            {brandFilter && chip("Brand", brandSummaries.find((b) => b.id === brandFilter)?.name ?? "—", () => setBrandFilter(""))}
+            {retailerFilter && chip("Retailer", retailerNames[retailerFilter] ?? "—", () => setRetailerFilter(""))}
             {search.trim() && chip("Search", `“${search.trim()}”`, () => setSearch(""))}
             <button type="button" className="text-xs underline" style={{ color: "var(--muted-foreground)" }}
-              onClick={() => { setBrandFilter([]); setRetailerFilter([]); setSearch(""); if (!lockedRepId) setRepFilter(""); }}>
+              onClick={() => { setBrandFilter(""); setRetailerFilter(""); setSearch(""); if (!lockedRepId) setRepFilter(""); }}>
               Clear all
             </button>
             <span className="text-xs" style={{ color: "var(--muted-foreground)" }}>
@@ -1649,7 +1616,7 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
         <p className="text-sm" style={{ color: "var(--muted-foreground)" }}>Loading…</p>
       ) : filteredSummaries.length === 0 ? (
         <p className="text-sm" style={{ color: "var(--muted-foreground)" }}>
-          {search || brandFilter.length || retailerFilter.length ? "No brands match your search or filters." : "No retailer data found."}
+          {search || brandFilter || retailerFilter ? "No brands match your search or filters." : "No retailer data found."}
         </p>
       ) : (
         <div className="space-y-2">
@@ -1686,7 +1653,7 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
                   : rawRows;
             const sq = search.trim().toLowerCase();
             const rows = rowsByRep === null ? null : rowsByRep.filter((r) =>
-              (!retailerSet.size || retailerSet.has(r.retailerId)) &&
+              (!retailerFilter || r.retailerId === retailerFilter) &&
               // Search: a brand-name match shows all its retailers; otherwise only matching retailers.
               (!sq || brand.name.toLowerCase().includes(sq) || r.banner.toLowerCase().includes(sq)));
             const isFetching = loadingBrand[brand.id] ?? false;
