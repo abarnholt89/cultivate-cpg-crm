@@ -111,6 +111,7 @@ type ManualReviewRow = {
   category_review_date: string | null;
   reset_date: string | null;
   notes: string | null;
+  dismissed_at?: string | null;
 };
 
 type ActivityFilter = "all" | "timing" | "messages" | "tasks" | "submissions";
@@ -334,6 +335,8 @@ function BrandRetailersInner() {
   // Category review dismissals
   const [dismissedReviewIds, setDismissedReviewIds] = useState<Set<string>>(new Set());
   const [cardDismissedOpen, setCardDismissedOpen] = useState<Record<string, boolean>>({});
+  // Brand-only reviews that were dismissed, per retailer (shown in the Dismissed list, restorable).
+  const [dismissedManualReviews, setDismissedManualReviews] = useState<Record<string, ManualReviewRow[]>>({});
   // Retailer whose Category Review Timing popup is open (null = closed).
   const [timingPopupFor, setTimingPopupFor] = useState<string | null>(null);
   // Staged edits to saved manual reviews in the timing popup (saved with the popup's Save).
@@ -669,15 +672,19 @@ function BrandRetailersInner() {
 
       const { data: manualData } = await supabase
         .from("brand_retailer_category_timing")
-        .select("id,brand_id,retailer_id,category,category_review_date,reset_date,notes")
+        .select("id,brand_id,retailer_id,category,category_review_date,reset_date,notes,dismissed_at")
         .eq("brand_id", brandId);
 
+      // Dismissed brand-only reviews go to the card's Dismissed list (restorable).
       const nextSavedManual: Record<string, ManualReviewRow[]> = {};
+      const nextDismissedManual: Record<string, ManualReviewRow[]> = {};
       ((manualData ?? []) as ManualReviewRow[]).forEach((row) => {
-        if (!nextSavedManual[row.retailer_id]) nextSavedManual[row.retailer_id] = [];
-        nextSavedManual[row.retailer_id].push(row);
+        const bucket = row.dismissed_at ? nextDismissedManual : nextSavedManual;
+        if (!bucket[row.retailer_id]) bucket[row.retailer_id] = [];
+        bucket[row.retailer_id].push(row);
       });
       setSavedManualReviews(nextSavedManual);
+      setDismissedManualReviews(nextDismissedManual);
       setPendingManualReviews({});
 
       const { data: authorizedData } = await supabase
@@ -1097,16 +1104,18 @@ function BrandRetailersInner() {
     // Insert pending manual review rows (non-empty category only)
     const drafts = (pendingManualReviews[retailerId] ?? []).filter((d) => d.category.trim());
     for (const draft of drafts) {
+      // Upsert: adding a category that was dismissed earlier brings that row back.
       const { data: inserted, error: manualError } = await supabase
         .from("brand_retailer_category_timing")
-        .insert({
+        .upsert({
           brand_id: brandId,
           retailer_id: retailerId,
           category: draft.category.trim(),
           category_review_date: draft.category_review_date || null,
           reset_date: draft.reset_date || null,
           notes: draft.notes || null,
-        })
+          dismissed_at: null,
+        }, { onConflict: "brand_id,retailer_id,category" })
         .select("id,brand_id,retailer_id,category,category_review_date,reset_date,notes")
         .single();
 
@@ -1116,10 +1125,12 @@ function BrandRetailersInner() {
       }
 
       if (inserted) {
+        const ins = inserted as ManualReviewRow;
         setSavedManualReviews((prev) => ({
           ...prev,
-          [retailerId]: [...(prev[retailerId] ?? []), inserted as ManualReviewRow],
+          [retailerId]: [...(prev[retailerId] ?? []).filter((x) => x.id !== ins.id), ins],
         }));
+        setDismissedManualReviews((prev) => ({ ...prev, [retailerId]: (prev[retailerId] ?? []).filter((x) => x.id !== ins.id) }));
       }
     }
     setPendingManualReviews((prev) => ({ ...prev, [retailerId]: [] }));
@@ -1492,16 +1503,35 @@ function BrandRetailersInner() {
     }
   }
 
+  // Brand-only reviews are dismissed (hidden for this brand), not deleted; Restore brings them back.
   async function deleteManualReview(retailerId: string, rowId: string) {
-    const { error } = await supabase
+    const row = (savedManualReviews[retailerId] ?? []).find((r) => r.id === rowId);
+    const now = new Date().toISOString();
+    const { data, error } = await supabase
       .from("brand_retailer_category_timing")
-      .delete()
-      .eq("id", rowId);
+      .update({ dismissed_at: now })
+      .eq("id", rowId)
+      .select("id");
     if (error) { setStatus(error.message); return; }
+    if (!data?.length) { setStatus("Not dismissed: you don't have permission to change this review."); return; }
     setSavedManualReviews((prev) => ({
       ...prev,
       [retailerId]: (prev[retailerId] ?? []).filter((r) => r.id !== rowId),
     }));
+    if (row) setDismissedManualReviews((prev) => ({ ...prev, [retailerId]: [...(prev[retailerId] ?? []), { ...row, dismissed_at: now }] }));
+  }
+
+  async function restoreManualReview(retailerId: string, rowId: string) {
+    const row = (dismissedManualReviews[retailerId] ?? []).find((r) => r.id === rowId);
+    const { data, error } = await supabase
+      .from("brand_retailer_category_timing")
+      .update({ dismissed_at: null })
+      .eq("id", rowId)
+      .select("id");
+    if (error) { setStatus(error.message); return; }
+    if (!data?.length) { setStatus("Not restored: you don't have permission to change this review."); return; }
+    setDismissedManualReviews((prev) => ({ ...prev, [retailerId]: (prev[retailerId] ?? []).filter((r) => r.id !== rowId) }));
+    if (row) setSavedManualReviews((prev) => ({ ...prev, [retailerId]: [...(prev[retailerId] ?? []), { ...row, dismissed_at: null }] }));
   }
 
   async function getClientEmails(): Promise<string[]> {
@@ -2589,22 +2619,18 @@ function BrandRetailersInner() {
                                     {isRepOrAdmin && (
                                       <button
                                         type="button"
-                                        title={l.target.kind === "calendar" ? "Remove this review from this brand" : "Delete this review"}
-                                        aria-label={`Delete ${l.name}`}
-                                        className="shrink-0 flex h-6 w-6 items-center justify-center rounded-md transition hover:opacity-80"
+                                        title="Dismiss for this brand. Restore it from Category Timing → Dismissed."
+                                        aria-label={`Dismiss ${l.name}`}
+                                        className="shrink-0 rounded-md px-2 py-0.5 text-xs font-medium transition hover:bg-red-50 hover:text-red-700"
                                         style={{ border: "1px solid var(--border)", color: "var(--foreground)" }}
                                         onClick={() => {
-                                          if (l.target.kind === "calendar") {
-                                            // Shared-calendar reviews are hidden for this brand only (can be restored).
-                                            if (window.confirm(`Remove "${l.name}" from this brand's timing? Other brands keep it, and you can restore it later.`)) dismissReview(l.target.review);
-                                          } else if (window.confirm(`Delete "${l.name}"? This can't be undone.`)) {
-                                            deleteManualReview(r.id, l.target.row.id);
-                                          }
+                                          // Both kinds are dismissed for this brand only, and can be restored from Dismissed.
+                                          if (!window.confirm(`Dismiss "${l.name}" for this brand? Other brands keep it. Restore it any time from Category Timing → Dismissed.`)) return;
+                                          if (l.target.kind === "calendar") dismissReview(l.target.review);
+                                          else deleteManualReview(r.id, l.target.row.id);
                                         }}
                                       >
-                                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                          <path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6" />
-                                        </svg>
+                                        Dismiss
                                       </button>
                                     )}
                                   </div>
@@ -2820,8 +2846,8 @@ function BrandRetailersInner() {
                                             onChange={(e) => setManual(mr.id, { notes: e.target.value || null })} />
                                         </td>
                                         <td className="text-center" style={td}>
-                                          <button type="button" title="Delete this review" className="hover:text-red-600" style={{ color: "var(--muted-foreground)" }}
-                                            onClick={() => { if (window.confirm("Delete this review? This can't be undone.")) deleteManualReview(r.id, mr.id); }}>×</button>
+                                          <button type="button" title="Dismiss from this brand's view" className="hover:text-red-600" style={{ color: "var(--muted-foreground)" }}
+                                            onClick={() => deleteManualReview(r.id, mr.id)}>×</button>
                                         </td>
                                       </tr>
                                     );
@@ -2870,7 +2896,7 @@ function BrandRetailersInner() {
                         })()}
 
                         {/* Dismissed category reviews — collapsible, reps/admins only */}
-                        {isRepOrAdmin && dismissedCardRows.length > 0 && (
+                        {isRepOrAdmin && dismissedCardRows.length + (dismissedManualReviews[r.id]?.length ?? 0) > 0 && (
                           <div>
                             <button
                               className="text-xs"
@@ -2879,7 +2905,7 @@ function BrandRetailersInner() {
                                 setCardDismissedOpen((prev) => ({ ...prev, [r.id]: !prev[r.id] }))
                               }
                             >
-                              {cardDismissedOpen[r.id] ? "▾" : "▸"} Dismissed ({dismissedCardRows.length})
+                              {cardDismissedOpen[r.id] ? "▾" : "▸"} Dismissed ({dismissedCardRows.length + (dismissedManualReviews[r.id]?.length ?? 0)})
                             </button>
                             {cardDismissedOpen[r.id] && (
                               <div className="mt-2 space-y-2">
@@ -2904,6 +2930,22 @@ function BrandRetailersInner() {
                                       style={{ color: "var(--muted-foreground)" }}
                                       onClick={() => restoreReview(review)}
                                     >
+                                      Restore
+                                    </button>
+                                  </div>
+                                ))}
+                                {(dismissedManualReviews[r.id] ?? []).map((mr) => (
+                                  <div key={`dismissed-manual-${mr.id}`}
+                                    className="rounded-lg px-3 py-2 text-sm flex items-center justify-between gap-3"
+                                    style={{ border: "1px solid var(--border)", background: "var(--muted)", opacity: 0.6 }}>
+                                    <div className="min-w-0">
+                                      <span className="font-medium" style={{ color: "var(--foreground)" }}>{mr.category}</span>
+                                      {mr.category_review_date && (
+                                        <span className="ml-2 text-xs" style={{ color: "var(--muted-foreground)" }}>{prettyDate(mr.category_review_date)}</span>
+                                      )}
+                                    </div>
+                                    <button className="text-xs underline shrink-0" style={{ color: "var(--muted-foreground)" }}
+                                      onClick={() => restoreManualReview(r.id, mr.id)}>
                                       Restore
                                     </button>
                                   </div>

@@ -127,7 +127,7 @@ export async function loadBrandCardData(brandIds: string[], opts: { light?: bool
     fetchByIds<Bid>(ids, (c, f, t) =>
       supabase.from("brand_category_review_view").select("brand_id").in("brand_id", c).gte("review_date", today).lte("review_date", next90).order("brand_id").range(f, t)),
     fetchByIds<Bid>(ids, (c, f, t) =>
-      supabase.from("brand_retailer_category_timing").select("brand_id").in("brand_id", c).gte("category_review_date", today).lte("category_review_date", next90).order("brand_id").range(f, t)),
+      supabase.from("brand_retailer_category_timing").select("brand_id").in("brand_id", c).is("dismissed_at", null).gte("category_review_date", today).lte("category_review_date", next90).order("brand_id").range(f, t)),
     fetchByIds<Bid & { retailer_id: string }>(ids, (c, f, t) =>
       supabase.from("submissions").select("brand_id,retailer_id").in("brand_id", c).order("brand_id").range(f, t)),
     fetchByIds<Bid & { retailer_id: string }>(ids, (c, f, t) =>
@@ -248,7 +248,7 @@ export async function loadBrandSignals(brandIds: string[]): Promise<Record<strin
     fetchByIds<Bid>(ids, (c, f, t) =>
       supabase.from("brand_category_review_view").select("brand_id").in("brand_id", c).gte("review_date", today).lte("review_date", next30).order("brand_id").range(f, t)),
     fetchByIds<Bid>(ids, (c, f, t) =>
-      supabase.from("brand_retailer_category_timing").select("brand_id").in("brand_id", c).gte("category_review_date", today).lte("category_review_date", next30).order("brand_id").range(f, t)),
+      supabase.from("brand_retailer_category_timing").select("brand_id").in("brand_id", c).is("dismissed_at", null).gte("category_review_date", today).lte("category_review_date", next30).order("brand_id").range(f, t)),
     fetchByIds<Bid & { created_at: string }>(ids, (c, f, t) =>
       supabase.from("brand_retailer_messages").select("brand_id,created_at").in("brand_id", c).gte("created_at", since).order("brand_id").range(f, t)),
   ]);

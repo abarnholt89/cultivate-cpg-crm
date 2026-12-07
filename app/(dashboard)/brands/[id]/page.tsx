@@ -258,7 +258,8 @@ export default function BrandDashboardPage() {
           supabase
             .from("brand_retailer_category_timing")
             .select("id,retailer_id,category,category_review_date,reset_date")
-            .eq("brand_id", brandId),
+            .eq("brand_id", brandId)
+            .is("dismissed_at", null),
           supabase
             .from("promotions_stage")
             .select("id,retailer_name,promo_name,promo_type,start_date,end_date")
