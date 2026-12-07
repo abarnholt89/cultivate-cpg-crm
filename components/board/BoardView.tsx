@@ -6,6 +6,7 @@ import Link from "next/link";
 import { supabase } from "@/lib/supabaseClient";
 import { notInBrandIdsFilter } from "@/lib/activeBrands";
 import { Combobox } from "@/components/ui/combobox";
+import { MultiPicker } from "@/components/ui/multi-picker";
 
 type Role = "admin" | "rep" | "client" | "owner" | null;
 
@@ -312,8 +313,11 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
 
   const [search, setSearch] = useState("");
   // Filters drop-down: one brand and/or one retailer (both searchable pickers).
-  const [brandFilter, setBrandFilter] = useState("");
-  const [retailerFilter, setRetailerFilter] = useState("");
+  // Any number of brands / retailers (empty = all).
+  const [brandFilter, setBrandFilter] = useState<string[]>([]);
+  const [retailerFilter, setRetailerFilter] = useState<string[]>([]);
+  const brandSet = useMemo(() => new Set(brandFilter), [brandFilter]);
+  const retailerSet = useMemo(() => new Set(retailerFilter), [retailerFilter]);
   // Inbox (embedded) layout: short brand list → retailers side panel → edit side panel.
   const [panelBrandId, setPanelBrandId] = useState<string | null>(null);
   const [showAllBrands, setShowAllBrands] = useState(false);
@@ -1251,8 +1255,8 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
 
   const filteredSummaries = useMemo(() => {
     let result = brandSummaries;
-    if (brandFilter) result = result.filter((b) => b.id === brandFilter);
-    if (retailerFilter) result = result.filter((b) => (timingByBrand[b.id] ?? []).some((t) => t.retailer_id === retailerFilter));
+    if (brandSet.size) result = result.filter((b) => brandSet.has(b.id));
+    if (retailerSet.size) result = result.filter((b) => (timingByBrand[b.id] ?? []).some((t) => retailerSet.has(t.retailer_id)));
     if (search.trim()) {
       const q = search.trim().toLowerCase();
       result = result.filter((b) => brandMatchesSearch(b, q));
@@ -1300,7 +1304,7 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
     });
     return result;
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [brandSummaries, search, brandFilter, retailerFilter, retailerNames, repFilter, retailerRepMap, timingByBrand, userId, activityByBrand]);
+  }, [brandSummaries, search, brandSet, retailerSet, retailerNames, repFilter, retailerRepMap, timingByBrand, userId, activityByBrand]);
 
   // Picker options: brands in the current rep scope; retailers of the picked brand (or all in scope).
   const brandOptions = useMemo(() => brandSummaries
@@ -1311,21 +1315,21 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
   const retailerOptions = useMemo(() => {
     const ids = new Set<string>();
     for (const b of brandSummaries) {
-      if (brandFilter && b.id !== brandFilter) continue;
+      if (brandSet.size && !brandSet.has(b.id)) continue;
       for (const t of timingByBrand[b.id] ?? []) if (retailerInScope(t.retailer_id)) ids.add(t.retailer_id);
     }
     return [...ids].map((id) => ({ value: id, label: retailerNames[id] ?? "Unknown Retailer" })).sort((a, b) => a.label.localeCompare(b.label));
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [brandSummaries, brandFilter, timingByBrand, retailerNames, repFilter, retailerRepMap, userId]);
+  }, [brandSummaries, brandSet, timingByBrand, retailerNames, repFilter, retailerRepMap, userId]);
 
   // Picking a brand or retailer opens the matching brands; clearing both closes them again.
   const prevPickRef = useRef("");
   useEffect(() => {
     if (embedded || (role !== null && role !== "client")) return;
-    const pick = `${brandFilter}|${retailerFilter}`;
+    const pick = `${brandFilter.join(",")}|${retailerFilter.join(",")}`;
     const hadPick = prevPickRef.current !== "" && prevPickRef.current !== "|";
     prevPickRef.current = pick;
-    if (brandFilter || retailerFilter) {
+    if (brandFilter.length || retailerFilter.length) {
       const ids = filteredSummaries.map((b) => b.id);
       setExpandedBrandIds(new Set(ids));
       ids.forEach((id) => { if (!brandRows[id]) loadBrandRows(id); });
@@ -1354,7 +1358,7 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
   // Team members get the card layout on /board too; clients keep the expanded list below.
   const cardLayout = embedded || role === "admin" || role === "rep";
   const BRAND_PREVIEW = 4; // Inbox tab only; /board lists every brand
-  const narrowed = !!(search.trim() || brandFilter || retailerFilter);
+  const narrowed = !!(search.trim() || brandFilter.length || retailerFilter.length);
   const shownBrands = !embedded || narrowed || showAllBrands ? filteredSummaries : filteredSummaries.slice(0, BRAND_PREVIEW);
 
   const embeddedView = loading ? (
@@ -1405,7 +1409,7 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
         const pq = panelRetailerSearch.trim().toLowerCase();
         const scoped = raw === null ? null : raw.filter((r) =>
           retailerInScope(r.retailerId) &&
-          (!retailerFilter || r.retailerId === retailerFilter) &&
+          (!retailerSet.size || retailerSet.has(r.retailerId)) &&
           (!sq || brand.name.toLowerCase().includes(sq) || r.banner.toLowerCase().includes(sq)));
         // Panel search box: retailer name or category.
         const rows = scoped === null ? null : !pq ? scoped : scoped.filter((r) =>
@@ -1542,27 +1546,34 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
                   emptyText="No reps"
                   inputClassName={pickCls}
                   inputStyle={pickStyle(!!repFilter)}
-                  onSelect={(v) => { setRepFilter(v); setBrandFilter(""); setRetailerFilter(""); }}
+                  onSelect={(v) => { setRepFilter(v); setBrandFilter([]); setRetailerFilter([]); }}
                 />
               )}
-              <Combobox
+              <MultiPicker
                 options={brandOptions}
-                value={brandFilter}
+                values={brandFilter}
+                noun="brand"
                 placeholder="All brands"
-                emptyText="No brands"
-                inputClassName={pickCls}
-                inputStyle={pickStyle(!!brandFilter)}
-                onSelect={(v) => { setBrandFilter(v); if (v && retailerFilter && !(timingByBrand[v] ?? []).some((t) => t.retailer_id === retailerFilter)) setRetailerFilter(""); }}
+                className={pickCls}
+                buttonStyle={pickStyle(brandFilter.length > 0)}
+                onChange={(v) => {
+                  setBrandFilter(v);
+                  // Drop picked retailers that none of the picked brands carry.
+                  if (v.length && retailerFilter.length) {
+                    const keep = new Set(v.flatMap((bid) => (timingByBrand[bid] ?? []).map((t) => t.retailer_id)));
+                    setRetailerFilter((cur) => cur.filter((rid) => keep.has(rid)));
+                  }
+                }}
               />
               {!embedded && (
-                <Combobox
+                <MultiPicker
                   options={retailerOptions}
-                  value={retailerFilter}
+                  values={retailerFilter}
+                  noun="retailer"
                   placeholder="All retailers"
-                  emptyText="No retailers"
-                  inputClassName={pickCls}
-                  inputStyle={pickStyle(!!retailerFilter)}
-                  onSelect={(v) => setRetailerFilter(v)}
+                  className={pickCls}
+                  buttonStyle={pickStyle(retailerFilter.length > 0)}
+                  onChange={setRetailerFilter}
                 />
               )}
             </>
@@ -1582,9 +1593,9 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
       )} {/* end role !== "client" filter row */}
 
       {/* What's filtered: one removable chip per active filter */}
-      {role !== "client" && (brandFilter || retailerFilter || search.trim() || (!lockedRepId && repFilter)) && (() => {
-        const chip = (label: string, value: string, clear: () => void) => (
-          <span key={label} className="inline-flex items-center gap-1.5 rounded-full py-1 pl-3 pr-1.5 text-xs font-medium"
+      {role !== "client" && (brandFilter.length > 0 || retailerFilter.length > 0 || search.trim() || (!lockedRepId && repFilter)) && (() => {
+        const chip = (label: string, value: string, clear: () => void, key = label) => (
+          <span key={key} className="inline-flex items-center gap-1.5 rounded-full py-1 pl-3 pr-1.5 text-xs font-medium"
             style={{ background: "#CCFBF1", color: "#123b52", border: "1px solid #78f5cd" }}>
             <span className="opacity-70">{label}:</span>
             <span className="max-w-[220px] truncate font-semibold">{value}</span>
@@ -1595,11 +1606,11 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
         return (
           <div className="flex flex-wrap items-center gap-2">
             {!lockedRepId && repFilter && chip("Rep", repFilter === MY_TEAM ? "My Team" : reps.find((r) => r.id === repFilter)?.full_name ?? "—", () => setRepFilter(""))}
-            {brandFilter && chip("Brand", brandSummaries.find((b) => b.id === brandFilter)?.name ?? "—", () => setBrandFilter(""))}
-            {retailerFilter && chip("Retailer", retailerNames[retailerFilter] ?? "—", () => setRetailerFilter(""))}
+            {brandFilter.map((id) => chip("Brand", brandSummaries.find((b) => b.id === id)?.name ?? "—", () => setBrandFilter((cur) => cur.filter((x) => x !== id)), `b-${id}`))}
+            {retailerFilter.map((id) => chip("Retailer", retailerNames[id] ?? "—", () => setRetailerFilter((cur) => cur.filter((x) => x !== id)), `r-${id}`))}
             {search.trim() && chip("Search", `“${search.trim()}”`, () => setSearch(""))}
             <button type="button" className="text-xs underline" style={{ color: "var(--muted-foreground)" }}
-              onClick={() => { setBrandFilter(""); setRetailerFilter(""); setSearch(""); if (!lockedRepId) setRepFilter(""); }}>
+              onClick={() => { setBrandFilter([]); setRetailerFilter([]); setSearch(""); if (!lockedRepId) setRepFilter(""); }}>
               Clear all
             </button>
             <span className="text-xs" style={{ color: "var(--muted-foreground)" }}>
@@ -1616,7 +1627,7 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
         <p className="text-sm" style={{ color: "var(--muted-foreground)" }}>Loading…</p>
       ) : filteredSummaries.length === 0 ? (
         <p className="text-sm" style={{ color: "var(--muted-foreground)" }}>
-          {search || brandFilter || retailerFilter ? "No brands match your search or filters." : "No retailer data found."}
+          {search || brandFilter.length || retailerFilter.length ? "No brands match your search or filters." : "No retailer data found."}
         </p>
       ) : (
         <div className="space-y-2">
@@ -1653,7 +1664,7 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
                   : rawRows;
             const sq = search.trim().toLowerCase();
             const rows = rowsByRep === null ? null : rowsByRep.filter((r) =>
-              (!retailerFilter || r.retailerId === retailerFilter) &&
+              (!retailerSet.size || retailerSet.has(r.retailerId)) &&
               // Search: a brand-name match shows all its retailers; otherwise only matching retailers.
               (!sq || brand.name.toLowerCase().includes(sq) || r.banner.toLowerCase().includes(sq)));
             const isFetching = loadingBrand[brand.id] ?? false;
