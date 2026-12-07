@@ -916,6 +916,54 @@ if (clientMessagesResult.error) {
   const { byMessage: attachmentsByMessage } = useMessageAttachments(attachmentMessageIds);
   const bodyOf = (id: string, body: string) => (hideAttachmentPlaceholder(body, attachmentsByMessage[id]) ? "" : body);
 
+  // 👍 reactions (message_reactions, same as the retailer card), keyed by message id → user ids.
+  const [reactions, setReactions] = useState<Record<string, string[]>>({});
+  const reactionKey = useMemo(() => [...new Set(attachmentMessageIds)].sort().join(","), [attachmentMessageIds]);
+  useEffect(() => {
+    const ids = reactionKey ? reactionKey.split(",") : [];
+    if (ids.length === 0) return;
+    let cancelled = false;
+    (async () => {
+      const map: Record<string, string[]> = {};
+      for (let i = 0; i < ids.length; i += 150) {
+        const { data } = await supabase.from("message_reactions").select("message_id, user_id")
+          .in("message_id", ids.slice(i, i + 150)).eq("reaction", "thumbs_up");
+        ((data ?? []) as { message_id: string; user_id: string }[]).forEach((r) => { (map[r.message_id] ??= []).push(r.user_id); });
+      }
+      if (!cancelled) setReactions((prev) => ({ ...prev, ...Object.fromEntries(ids.map((id) => [id, map[id] ?? []])) }));
+    })();
+    return () => { cancelled = true; };
+  }, [reactionKey]);
+
+  async function toggleReaction(messageId: string) {
+    if (!currentUserId) return;
+    const me = currentUserId;
+    const liked = reactions[messageId]?.includes(me) ?? false;
+    const flip = (on: boolean) => setReactions((prev) => ({ ...prev, [messageId]: on
+      ? [...(prev[messageId] ?? []).filter((u) => u !== me), me]
+      : (prev[messageId] ?? []).filter((u) => u !== me) }));
+    flip(!liked);
+    const { error } = liked
+      ? await supabase.from("message_reactions").delete().eq("message_id", messageId).eq("user_id", me).eq("reaction", "thumbs_up")
+      : await supabase.from("message_reactions").insert({ message_id: messageId, user_id: me, reaction: "thumbs_up" });
+    if (error) { flip(liked); setStatus(error.message); }
+  }
+
+  const thumbsUp = (messageId: string) => {
+    const mine = !!currentUserId && (reactions[messageId]?.includes(currentUserId) ?? false);
+    const n = reactions[messageId]?.length ?? 0;
+    return (
+      <button type="button" onClick={(e) => { e.stopPropagation(); toggleReaction(messageId); }}
+        title={mine ? "Remove 👍" : "React with 👍"} aria-pressed={mine}
+        className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold transition-all hover:scale-105"
+        style={mine
+          ? { background: "#fde68a", border: "1px solid #f59e0b", color: "#92400e" }
+          : { background: "#fff", border: "1px solid #c9d4dc", color: "#123b52" }}>
+        👍{n > 0 ? ` ${n}` : ""}
+      </button>
+    );
+  };
+
   const filteredTasks = useMemo(() => {
     if (!taskRepFilter) return tasks;
     return tasks.filter((t) => t.assigned_to === taskRepFilter);
@@ -1106,6 +1154,7 @@ if (clientMessagesResult.error) {
               ? <AttachmentList items={attachmentsByMessage[x.id]} dark />
               : x.file_name && <div className={`text-xs ${x.body ? "mt-1.5" : ""}`} style={{ color: MINT }}>📄 {x.file_name}</div>}
           </div>
+          <div>{thumbsUp(x.id)}</div>
         </div>
       </div>
     );
@@ -1489,6 +1538,7 @@ if (clientMessagesResult.error) {
                                 </div>
                               </button>
                               <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                                {thumbsUp(message.id)}
                                 <button type="button" onClick={() => setReplyOpenFor((v) => (v === message.id ? null : message.id))}
                                   aria-expanded={replyOpenFor === message.id}
                                   className="rounded-md px-2.5 py-1 text-xs font-medium transition hover:opacity-85"
@@ -2016,6 +2066,7 @@ if (clientMessagesResult.error) {
                         {bodyOf(m.id, m.body)}
                         <AttachmentList items={attachmentsByMessage[m.id]} />
                       </div>
+                      <div>{thumbsUp(m.id)}</div>
                     </div>
                   </div>
                   {(sentReplies[`${m.brand_id}|${m.retailer_id}`] ?? []).map((x) => sentBubble(x))}
@@ -2044,6 +2095,7 @@ if (clientMessagesResult.error) {
                                 <div className="line-clamp-4">{bodyOf(x.id, x.body)}</div>
                                 <AttachmentList items={attachmentsByMessage[x.id]} />
                               </div>
+                              <div>{thumbsUp(x.id)}</div>
                             </div>
                           </div>
                         )
@@ -2067,6 +2119,7 @@ if (clientMessagesResult.error) {
                                 <AttachmentList items={attachmentsByMessage[x.id]} />
                               </div>
                             </div>
+                            <div>{thumbsUp(x.id)}</div>
                           </div>
                         </div>
                       ))}
