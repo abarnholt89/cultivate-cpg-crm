@@ -306,6 +306,9 @@ export default function RepInboxPage() {
       if (!submissionsFilterInit.current) {
         submissionsFilterInit.current = true;
         setSubmissionsRepFilter(userId);
+        // Tasks and Aging Accounts also open on the signed-in person's own (admins can switch to All or another rep).
+        setTaskRepFilter(userId);
+        setAgingRepFilter(userId);
       }
 
       const { data: profile, error: profileError } = await supabase
@@ -1229,11 +1232,11 @@ if (clientMessagesResult.error) {
   const counts = useMemo(
     () => ({
       messages: clientMessages.filter((m) => !doneMessageIds.has(m.id)).length,
-      nudges: tasks.length,
+      nudges: filteredTasks.length,
       upcoming: upcoming.length,
-      aging: agingAccounts.length,
+      aging: filteredAgingAccounts.length,
     }),
-    [clientMessages, doneMessageIds, tasks, upcoming, agingAccounts]
+    [clientMessages, doneMessageIds, filteredTasks, upcoming, filteredAgingAccounts]
   );
 
   const twoWeeksAgoISO = addDaysISO(todayISO(), -14);
@@ -1266,8 +1269,8 @@ if (clientMessagesResult.error) {
                 const id = e.target.value || null;
                 setViewAs(id);
                 // Narrow the per-section rep filters to the same person (or back to everyone).
-                setTaskRepFilter(id ?? "");
-                setAgingRepFilter(id ?? "");
+                setTaskRepFilter(id ?? currentUserId ?? "");
+                setAgingRepFilter(id ?? currentUserId ?? "");
                 setSubmissionsRepFilter(id ?? currentUserId ?? "");
               }}
               className="rounded-md px-2 py-1.5 text-sm min-w-[220px]"
@@ -1490,6 +1493,9 @@ if (clientMessagesResult.error) {
                         onChange={(e) => setTaskRepFilter(e.target.value)}
                         className="text-sm border border-border rounded px-2 py-1 bg-card text-foreground"
                       >
+                        {currentUserId && !repProfiles.some((p) => p.id === currentUserId) && (
+                          <option value={currentUserId}>Me ({userFullName || "admin"})</option>
+                        )}
                         <option value="">All</option>
                         {repProfiles.map((rep) => (
                           <option key={rep.id} value={rep.id}>{rep.full_name}</option>
@@ -1846,6 +1852,9 @@ if (clientMessagesResult.error) {
                         onChange={(e) => setAgingRepFilter(e.target.value)}
                         className="text-sm border border-border rounded px-2 py-1 bg-card text-foreground"
                       >
+                        {currentUserId && !repProfiles.some((p) => p.id === currentUserId) && (
+                          <option value={currentUserId}>Me ({userFullName || "admin"})</option>
+                        )}
                         <option value="">All Reps</option>
                         {repProfiles.map((rep) => (
                           <option key={rep.id} value={rep.id}>{rep.full_name}</option>
