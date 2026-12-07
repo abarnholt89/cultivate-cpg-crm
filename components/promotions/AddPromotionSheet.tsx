@@ -5,9 +5,8 @@ import { supabase } from "@/lib/supabaseClient";
 import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
-// "Add Promotion" pop-up: one sheet-style row where Retailers and SKUs are
-// tick lists and the promo is for a single month. Saving adds one promotion
-// for every ticked retailer × SKU.
+// "Add Promotion" pop-up: one sheet-style row where Retailers, SKUs and Months are
+// tick lists. Saving adds one promotion for every ticked retailer × SKU × month.
 
 type RetailerRow = { id: string; name: string; banner: string | null; distributor: string | null };
 type Sku = { key: string; upc: string; description: string };
@@ -123,6 +122,21 @@ function blankFields(defaultYear: string): Fields {
     promo_text_raw: "",
     notes: "",
   };
+}
+
+// "Mar", "Jan, Feb", "All months", or "Jan–Jun" style runs joined by commas.
+function monthsText(list: number[]) {
+  if (list.length === 0) return "";
+  if (list.length === 12) return "All months";
+  const name = (m: number) => MONTHS[m - 1].label;
+  const parts: string[] = [];
+  for (let i = 0; i < list.length; i++) {
+    let j = i;
+    while (j + 1 < list.length && list[j + 1] === list[j] + 1) j++;
+    parts.push(j - i >= 2 ? `${name(list[i])}–${name(list[j])}` : list.slice(i, j + 1).map(name).join(", "));
+    i = j;
+  }
+  return parts.join(", ");
 }
 
 function summarize(labels: string[], noun: string) {
@@ -265,7 +279,11 @@ export default function AddPromotionSheet({
   const [brandId, setBrandId] = useState("");
   const [retailerIds, setRetailerIds] = useState<Set<string>>(new Set());
   const [skuKeys, setSkuKeys] = useState<Set<string>>(new Set());
-  const [month, setMonth] = useState("");
+  // Promo months ("1"–"12"); tick any number, or All.
+  const [months, setMonths] = useState<Set<string>>(new Set());
+  const monthList = useMemo(() => [...months].map((m) => parseInt(m, 10)).sort((a, b) => a - b), [months]);
+  // Custom start/end dates only make sense for a single month; with several, each is the whole month.
+  const singleMonth = monthList.length === 1;
   const [fields, setFields] = useState<Fields>(() => blankFields(defaultYear));
   const [retailers, setRetailers] = useState<RetailerRow[]>([]);
   const [skus, setSkus] = useState<Sku[]>([]);
@@ -283,7 +301,7 @@ export default function AddPromotionSheet({
     setShowErrors(false);
     setConfirming(false);
     setError("");
-    setMonth("");
+    setMonths(new Set());
     setSkuKeys(new Set());
     setSkus([]);
     setBrandId(initial?.brand_id ?? "");
@@ -369,7 +387,7 @@ export default function AddPromotionSheet({
     [skus]
   );
 
-  const promoCount = month ? retailerIds.size * skuKeys.size : 0;
+  const promoCount = retailerIds.size * skuKeys.size * months.size;
 
   function setField<K extends keyof Fields>(key: K, value: Fields[K]) {
     setConfirming(false);
@@ -384,16 +402,16 @@ export default function AddPromotionSheet({
     if (!fields.promo_type) m.add("type");
     if (!fields.promo_status) m.add("status");
     if (!fields.promo_year) m.add("year");
-    if (!month) m.add("month");
+    if (months.size === 0) m.add("month");
     return m;
-  }, [brandId, retailerIds, skuKeys, month, fields]);
+  }, [brandId, retailerIds, skuKeys, months, fields]);
 
   function askToSave() {
     setShowErrors(true);
     let msg = "";
     if (missing.size > 0) msg = "Fill in the fields marked in red.";
     else if (!brandOptions.some((b) => b.value === brandId)) msg = "This brand is archived or missing. Pick a brand.";
-    else if (fields.start_date && fields.end_date && fields.end_date < fields.start_date) msg = "End Date is before Start Date.";
+    else if (singleMonth && fields.start_date && fields.end_date && fields.end_date < fields.start_date) msg = "End Date is before Start Date.";
     setError(msg);
     if (!msg) setConfirming(true);
   }
@@ -405,10 +423,12 @@ export default function AddPromotionSheet({
     const year = parseInt(fields.promo_year, 10);
     const chosenRetailers = retailers.filter((r) => retailerIds.has(r.id));
     const chosenSkus = skus.filter((s) => skuKeys.has(s.key));
-    const monthNum = parseInt(month, 10);
+    const insertRows: object[] = [];
+    for (const monthNum of monthList) {
     const mm = String(monthNum).padStart(2, "0");
     const lastDay = new Date(year, monthNum, 0).getDate();
-    const insertRows: object[] = [];
+    const startDate = singleMonth && fields.start_date ? fields.start_date : `${year}-${mm}-01`;
+    const endDate = singleMonth && fields.end_date ? fields.end_date : `${year}-${mm}-${String(lastDay).padStart(2, "0")}`;
     for (const retailer of chosenRetailers) {
       for (const sku of chosenSkus) {
         insertRows.push({
@@ -424,14 +444,15 @@ export default function AddPromotionSheet({
           promo_name: fields.promo_name.trim() || null,
           promo_type: fields.promo_type.trim(),
           promo_status: fields.promo_status,
-          start_date: fields.start_date || `${year}-${mm}-01`,
-          end_date: fields.end_date || `${year}-${mm}-${String(lastDay).padStart(2, "0")}`,
+          start_date: startDate,
+          end_date: endDate,
           discount_percent: fields.discount_percent ? parseFloat(fields.discount_percent) : null,
           discount_amount: fields.discount_amount ? parseFloat(fields.discount_amount) : null,
           promo_text_raw: fields.promo_text_raw.trim() || null,
           notes: fields.notes.trim() || null,
         });
       }
+    }
     }
     const { error: insertError } = await supabase.from("promotions_stage").insert(insertRows);
     if (insertError) {
@@ -441,7 +462,7 @@ export default function AddPromotionSheet({
       return;
     }
     const retailerText = summarize(chosenRetailers.map((r) => r.banner || r.name), "retailers");
-    const monthText = MONTHS[monthNum - 1].label;
+    const monthText = monthsText(monthList);
     await onSaved(
       insertRows.length,
       `${brand?.label ?? ""} → ${retailerText} · ${chosenSkus.length} SKU${chosenSkus.length !== 1 ? "s" : ""} · ${monthText} ${year}`
@@ -457,7 +478,7 @@ export default function AddPromotionSheet({
     const show = (v: string | null | undefined) => (v && v.trim() ? v : empty);
     const chosenRetailers = retailers.filter((r) => retailerIds.has(r.id));
     const chosenSkus = skus.filter((s) => skuKeys.has(s.key));
-    const monthText = month ? MONTHS[parseInt(month, 10) - 1].label : "";
+    const monthText = monthsText(monthList);
     const rows: [string, React.ReactNode][] = [
       ["Brand", show(brandOptions.find((b) => b.value === brandId)?.label)],
       [chosenRetailers.length > 1 ? `Retailers (${chosenRetailers.length})` : "Retailer", show(chosenRetailers.map((r) => r.banner || r.name).join(", "))],
@@ -466,9 +487,9 @@ export default function AddPromotionSheet({
       ["Status", show(statusOptions.find((o) => o.value === fields.promo_status)?.label ?? fields.promo_status)],
       ["Rep", show(fields.cultivate_rep)],
       ["Promo Year", show(fields.promo_year)],
-      ["Promo Month", show(monthText)],
-      ["Start Date", fields.start_date ? fields.start_date : <span className="text-muted-foreground">First day of the month</span>],
-      ["End Date", fields.end_date ? fields.end_date : <span className="text-muted-foreground">Last day of the month</span>],
+      [monthList.length > 1 ? `Promo Months (${monthList.length})` : "Promo Month", show(monthText)],
+      ["Start Date", singleMonth && fields.start_date ? fields.start_date : <span className="text-muted-foreground">First day of {monthList.length > 1 ? "each" : "the"} month</span>],
+      ["End Date", singleMonth && fields.end_date ? fields.end_date : <span className="text-muted-foreground">Last day of {monthList.length > 1 ? "each" : "the"} month</span>],
       ["Discount %", show(fields.discount_percent && `${fields.discount_percent}%`)],
       ["Discount $", show(fields.discount_amount && `$${fields.discount_amount}`)],
       ["Promo Text", show(fields.promo_text_raw)],
@@ -535,8 +556,8 @@ export default function AddPromotionSheet({
         <DialogHeader>
           <DialogTitle>{initial ? "Copy Promotion" : "Add Promotion"}</DialogTitle>
           <DialogDescription>
-            Tick as many retailers and SKUs as you need, and pick the promo month. One promotion is added for every retailer × SKU.
-            Leave dates blank to use the first to last day of the month.
+            Tick as many retailers, SKUs and months as you need (All ticks every month). One promotion is added for every retailer × SKU × month.
+            Leave dates blank to use the first to last day of the month; with several months, each runs its whole month.
           </DialogDescription>
         </DialogHeader>
 
@@ -585,10 +606,13 @@ export default function AddPromotionSheet({
                   <Combobox inline options={yearOptions} value={fields.promo_year} placeholder="Year" emptyText="No matches."
                     onSelect={(v) => setField("promo_year", v)} inputClassName={combo} inputStyle={arrow} />)}
                 {cell("month",
-                  <Combobox inline options={MONTHS} value={month} placeholder="Month" emptyText="No matches."
-                    onSelect={(v) => { setConfirming(false); setMonth(v); }} inputClassName={combo} inputStyle={arrow} />)}
+                  <MultiSelectCell options={MONTHS} selected={months} noun="months" searchable={false}
+                    placeholder="Months…"
+                    onChange={(v) => { setConfirming(false); setMonths(v); }}
+                    inputClassName={combo} inputStyle={arrow} />)}
                 {cell("start",
-                  <input type="date" className={input} value={fields.start_date}
+                  <input type="date" className={input} value={singleMonth || months.size === 0 ? fields.start_date : ""}
+                    disabled={months.size > 1} title={months.size > 1 ? "Several months: each one runs the whole month" : undefined}
                     onChange={(e) => {
                       // A start date picks that month and year.
                       const v = e.target.value;
@@ -596,11 +620,13 @@ export default function AddPromotionSheet({
                       setField("start_date", v);
                       if (y && m) {
                         setFields((f) => ({ ...f, promo_year: y }));
-                        setMonth(String(parseInt(m, 10)));
+                        setMonths(new Set([String(parseInt(m, 10))]));
                       }
                     }} />)}
                 {cell("end",
-                  <input type="date" className={input} value={fields.end_date} onChange={(e) => setField("end_date", e.target.value)} />)}
+                  <input type="date" className={input} value={singleMonth || months.size === 0 ? fields.end_date : ""}
+                    disabled={months.size > 1} title={months.size > 1 ? "Several months: each one runs the whole month" : undefined}
+                    onChange={(e) => setField("end_date", e.target.value)} />)}
                 {cell("pct",
                   <input type="number" step="0.1" className={input} placeholder="15" value={fields.discount_percent}
                     onChange={(e) => setField("discount_percent", e.target.value)} />)}
@@ -618,7 +644,7 @@ export default function AddPromotionSheet({
 
         <div className="flex flex-wrap items-center gap-3">
           <span className="text-xs text-muted-foreground">
-            {retailerIds.size} retailer{retailerIds.size !== 1 ? "s" : ""} × {skuKeys.size} SKU{skuKeys.size !== 1 ? "s" : ""} = {promoCount} promotion{promoCount !== 1 ? "s" : ""}
+            {retailerIds.size} retailer{retailerIds.size !== 1 ? "s" : ""} × {skuKeys.size} SKU{skuKeys.size !== 1 ? "s" : ""} × {months.size} month{months.size !== 1 ? "s" : ""} = {promoCount} promotion{promoCount !== 1 ? "s" : ""}
           </span>
           {error && <span className="text-sm text-red-600">{error}</span>}
           <div className="ml-auto flex items-center gap-2">
