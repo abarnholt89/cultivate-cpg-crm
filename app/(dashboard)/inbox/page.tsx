@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabaseClient";
+import BoardView from "@/components/board/BoardView";
 import StatusBadge from "@/components/StatusBadge";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { logActivity } from "@/lib/logActivity";
@@ -212,13 +213,14 @@ function prettyDateLong(value: string | null) {
 
 const DARK_TEAL = "#123b52";
 const MINT = "#78f5cd";
-type InboxTab = "messages" | "tasks" | "review" | "submissions" | "aging";
+type InboxTab = "messages" | "tasks" | "review" | "submissions" | "aging" | "board";
 const INBOX_TABS: { key: InboxTab; label: string }[] = [
   { key: "messages", label: "Client Messages" },
   { key: "tasks", label: "Tasks" },
   { key: "review", label: "Review Activity" },
   { key: "submissions", label: "Submissions" },
   { key: "aging", label: "Aging Accounts" },
+  { key: "board", label: "Brand Board" },
 ];
 // Dark teal header bar on each Rep Inbox section.
 const SECTION_HEAD: React.CSSProperties = { background: DARK_TEAL, borderBottom: `3px solid ${MINT}` };
@@ -242,6 +244,8 @@ export default function RepInboxPage() {
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
   const [userFullName, setUserFullName] = useState("");
   const [inboxTab, setInboxTab] = useState<InboxTab>("messages");
+  // Brand Board loads only once its tab is first opened, then stays mounted (no reload on tab switches).
+  const [boardOpened, setBoardOpened] = useState(false);
   // Review Activity: collapsed shows the 3 latest (nearest) reviews; expanded shows them all.
   const [reviewCollapsed, setReviewCollapsed] = useState(true);
   const [messagesExpanded, setMessagesExpanded] = useState(false);
@@ -1320,20 +1324,20 @@ if (clientMessagesResult.error) {
         </div>
         <div className="min-w-0">
           {/* File tabs */}
-          <div role="tablist" aria-label="Inbox" className="flex flex-wrap items-end gap-1">
+          <div role="tablist" aria-label="Inbox" className="flex flex-nowrap items-end gap-1 overflow-x-auto">
             {INBOX_TABS.map((t) => {
               const on = inboxTab === t.key;
-              const n = t.key === "messages" ? counts.messages : t.key === "tasks" ? counts.nudges : t.key === "review" ? counts.upcoming
+              const n = t.key === "board" ? null : t.key === "messages" ? counts.messages : t.key === "tasks" ? counts.nudges : t.key === "review" ? counts.upcoming
               : t.key === "submissions" ? filteredSubmissions.length : counts.aging;
               return (
-                <button key={t.key} type="button" role="tab" aria-selected={on} onClick={() => setInboxTab(t.key)}
-                  className="inline-flex items-center gap-2 rounded-t-[6px] px-4 text-sm font-semibold transition"
+                <button key={t.key} type="button" role="tab" aria-selected={on} onClick={() => { setInboxTab(t.key); if (t.key === "board") setBoardOpened(true); }}
+                  className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-t-[6px] px-2.5 text-xs font-semibold transition"
                   style={on
                     ? { background: DARK_TEAL, color: "#fff", borderTop: `3px solid ${MINT}`, paddingTop: 9, paddingBottom: 10 }
                     : { background: "#2f5f78", color: "#d3ebe6", borderTop: "3px solid transparent", paddingTop: 7, paddingBottom: 7 }}>
                   {t.label}
-                  <span className="rounded px-1.5 text-[11px] font-bold"
-                    style={on ? { background: MINT, color: DARK_TEAL } : { background: "rgba(255,255,255,0.15)", color: "#fff" }}>{n}</span>
+                  {n !== null && <span className="rounded px-1 text-[10px] font-bold"
+                    style={on ? { background: MINT, color: DARK_TEAL } : { background: "rgba(255,255,255,0.15)", color: "#fff" }}>{n}</span>}
                 </button>
               );
             })}
@@ -1841,6 +1845,15 @@ if (clientMessagesResult.error) {
                   </>
                 )}
               </section>
+          )}
+          {boardOpened && (
+            <section className={`space-y-4 rounded-xl border border-border bg-card p-4 overflow-hidden ${inboxTab === "board" ? "" : "hidden"}`}>
+              <div style={SECTION_HEAD} className="-mx-4 -mt-4 px-4 py-2.5 [&_h2]:!text-white flex items-center justify-between gap-3">
+                <h2 className="text-lg font-semibold text-foreground">Brand Board</h2>
+                <span className="text-xs" style={{ color: "#cfe9e1" }}>Only {viewAs ? "this rep's" : "your"} retailers · click a brand to see them, then a retailer to edit</span>
+              </div>
+              <BoardView key={viewAs ?? currentUserId ?? "me"} embedded lockedRepId={viewAs ?? currentUserId} />
+            </section>
           )}
           {inboxTab === "aging" && (
                 <section className="space-y-4 rounded-xl border border-border bg-card p-4 overflow-hidden">
