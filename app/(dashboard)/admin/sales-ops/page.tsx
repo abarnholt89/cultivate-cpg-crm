@@ -1094,6 +1094,9 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
     .filter((b) => !isObBrand(b, rows) && (!aq || b.name.toLowerCase().includes(aq)))
     .sort((a, b) => a.name.localeCompare(b.name));
   const [showCompleted, setShowCompleted] = useState(false);
+  // OB Progress sort: name A–Z / Z–A, or date added to OB (brand created, or added here by hand).
+  // Oldest first by default.
+  const [obSort, setObSort] = useState<"az" | "za" | "newest" | "oldest">("oldest");
   const q = query.trim().toLowerCase();
 
   // Onboarding progress: share of checklist items ticked, 0–100.
@@ -1101,11 +1104,19 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
   const obProgress = (brandId: string) => Math.round((doneCount(brandId) / OB_ITEMS.length) * 100);
   // A brand whose checklist is fully cleared leaves OB Progress (unless "Show completed" is on).
   const completedCount = obBrands.filter((b) => doneCount(b.id) === OB_ITEMS.length).length;
-  // Paused brands go last.
+  // Sorted by the Sort picker; paused brands still go last.
   const isPaused = (brandId: string) => (rows[`${brandId}|${OB_PAUSED_KEY}`]?.done_on ?? "") >= todayISO();
   const list = obBrands
     .filter((b) => (showCompleted || doneCount(b.id) < OB_ITEMS.length) && (!q || b.name.toLowerCase().includes(q)))
-    .sort((a, b) => Number(isPaused(a.id)) - Number(isPaused(b.id)));
+    .sort((a, b) => {
+      const p = Number(isPaused(a.id)) - Number(isPaused(b.id));
+      if (p) return p;
+      if (obSort === "az") return a.name.localeCompare(b.name);
+      if (obSort === "za") return b.name.localeCompare(a.name);
+      const da = obStartOf(a, rows).slice(0, 10), db = obStartOf(b, rows).slice(0, 10);
+      const byDate = obSort === "newest" ? db.localeCompare(da) : da.localeCompare(db);
+      return byDate || a.name.localeCompare(b.name);
+    });
 
   // Save one item. Optimistic; puts the old value back if the save fails.
   async function save(brandId: string, itemKey: string, patch: Partial<Pick<ObRow, "done_on" | "notes">>) {
@@ -1256,12 +1267,24 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
         </DialogContent>
       </Dialog>
       {loadError && <p className="px-5 pt-3 text-sm text-red-600">Couldn&apos;t load OB checklists: {loadError}</p>}
-      {completedCount > 0 && (
-        <label className="flex items-center gap-2 px-5 pt-3 text-xs text-muted-foreground cursor-pointer w-fit">
-          <input type="checkbox" className="h-3.5 w-3.5" checked={showCompleted} onChange={(e) => setShowCompleted(e.target.checked)} />
-          Show completed ({completedCount})
+      <div className="flex flex-wrap items-center gap-4 px-5 pt-3 text-xs text-muted-foreground">
+        <label className="flex items-center gap-1.5">
+          <span className="font-semibold text-foreground">Sort</span>
+          <select value={obSort} onChange={(e) => setObSort(e.target.value as typeof obSort)}
+            className="h-7 rounded-md px-1.5 text-xs" style={fieldStyle} aria-label="Sort OB Progress">
+            <option value="az">A–Z</option>
+            <option value="za">Z–A</option>
+            <option value="newest">Newest added</option>
+            <option value="oldest">Oldest added</option>
+          </select>
         </label>
-      )}
+        {completedCount > 0 && (
+          <label className="flex items-center gap-2 cursor-pointer w-fit">
+            <input type="checkbox" className="h-3.5 w-3.5" checked={showCompleted} onChange={(e) => setShowCompleted(e.target.checked)} />
+            Show completed ({completedCount})
+          </label>
+        )}
+      </div>
       <div className="p-4 max-h-[70vh] overflow-y-auto">
         {list.length === 0 ? (
           <div className="rounded-xl px-4 py-6 text-sm text-center" style={{ border: "1px dashed var(--border)", color: "var(--muted-foreground)" }}>
