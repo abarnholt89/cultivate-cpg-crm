@@ -260,6 +260,10 @@ export default function RepInboxPage() {
   const [openMessageId, setOpenMessageId] = useState<string | null>(null); // Client Message shown in the side panel
   // Admins only: see the inbox as a rep sees it. null = your own view (reps always get their own).
   const [viewAs, setViewAs] = useState<string | null>(null);
+  // "Open as rep": one-time login link to paste into a private window.
+  const [repLink, setRepLink] = useState<{ url: string; name: string } | null>(null);
+  const [repLinkBusy, setRepLinkBusy] = useState(false);
+  const [repLinkCopied, setRepLinkCopied] = useState(false);
   const [clientMessages, setClientMessages] = useState<ClientMessageInboxRow[]>([]);
   const [doneMessageIds, setDoneMessageIds] = useState<Set<string>>(new Set());
   const [hideDoneMessages, setHideDoneMessages] = useState(false);
@@ -1160,6 +1164,25 @@ if (clientMessagesResult.error) {
     );
   }
 
+  async function openAsRep() {
+    if (!viewAs) return;
+    setRepLinkBusy(true);
+    setRepLinkCopied(false);
+    try {
+      const { data: sess } = await supabase.auth.getSession();
+      const res = await fetch("/api/admin/rep-login-link", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${sess.session?.access_token ?? ""}` },
+        body: JSON.stringify({ repId: viewAs }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.url) { setStatus(json.error ?? "Couldn't create the link."); return; }
+      setRepLink({ url: json.url, name: json.name ?? "Rep" });
+    } finally {
+      setRepLinkBusy(false);
+    }
+  }
+
   async function markMessageDone(messageId: string) {
     if (!currentUserId) return;
     setDoneMessageIds((prev) => new Set([...prev, messageId]));
@@ -1391,11 +1414,53 @@ if (clientMessagesResult.error) {
                 <option key={p.id} value={p.id}>{p.full_name}</option>
               ))}
             </select>
+            {viewAs && (
+              <button
+                type="button"
+                disabled={repLinkBusy}
+                onClick={openAsRep}
+                className="rounded-md px-3 py-1.5 text-sm font-semibold disabled:opacity-50"
+                style={{ background: DARK_TEAL, color: "#fff" }}
+                title="Get a one-time login link to see the whole Hub exactly as this rep does"
+              >
+                {repLinkBusy ? "Getting link…" : `Open as ${repProfiles.find((p) => p.id === viewAs)?.full_name ?? "rep"} ↗`}
+              </button>
+            )}
             {loading && <span className="text-xs text-muted-foreground">Loading…</span>}
           </label>
         )}
         {status ? <p className="mt-2 text-sm text-red-600">{status}</p> : null}
       </div>
+
+      {repLink && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setRepLink(null)}>
+          <div className="w-full max-w-lg space-y-3 rounded-xl border bg-background p-5 text-foreground shadow-xl" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-semibold" style={{ color: DARK_TEAL }}>Open the Hub as {repLink.name}</h2>
+              <button type="button" onClick={() => setRepLink(null)} aria-label="Close" className="text-muted-foreground hover:text-foreground">✕</button>
+            </div>
+            <ol className="list-decimal space-y-1 pl-5 text-sm">
+              <li>Copy the link below.</li>
+              <li>Open a <b>private / incognito window</b> (Chrome: ⌘⇧N, Safari: ⌘⇧N) and paste it there.</li>
+            </ol>
+            <div className="flex gap-2">
+              <input readOnly value={repLink.url} onFocus={(e) => e.currentTarget.select()}
+                className="h-9 min-w-0 flex-1 rounded-md px-2 text-xs"
+                style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--foreground)" }} />
+              <button type="button"
+                onClick={async () => { await navigator.clipboard.writeText(repLink.url); setRepLinkCopied(true); }}
+                className="rounded-md px-3 text-sm font-semibold" style={{ background: DARK_TEAL, color: "#fff" }}>
+                {repLinkCopied ? "Copied ✓" : "Copy link"}
+              </button>
+            </div>
+            <div className="rounded-md p-3 text-xs space-y-1" style={{ background: "#fff7e6", border: "1px solid #f5d18a", color: "#6b4a00" }}>
+              <p><b>Don&apos;t open it in this window.</b> It would sign you out of your admin account here.</p>
+              <p><b>Look only.</b> Anything you save, send or mark done in that window is recorded as {repLink.name}.</p>
+              <p>The link works once and expires after a while. Get a new one any time.</p>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Top card: you + Performance Pulse on the left; Client Messages, Tasks, Review Activity
           and Aging Accounts as file tabs on the right. */}
