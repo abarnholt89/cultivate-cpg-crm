@@ -74,25 +74,32 @@ export async function GET(req: Request) {
     const roleOf = new Map(((profs ?? []) as { id: string; role: string | null }[]).map((p) => [p.id, p.role ?? ""]));
 
     if (!brandId) {
-      const [links, team] = await Promise.all([
+      const [links, team, modes] = await Promise.all([
         admin.from("brand_users").select("brand_id,user_id"),
         admin.from("brand_team").select("brand_id,user_id"),
+        admin.from("brands").select("id").eq("team_only", true),
       ]);
-      const summary: Record<string, { clients: number; team: number }> = {};
-      const bump = (b: string, k: "clients" | "team") => { (summary[b] ??= { clients: 0, team: 0 })[k]++; };
+      const summary: Record<string, { clients: number; team: number; reps: number; teamOnly: boolean }> = {};
+      const entry = (b: string) => (summary[b] ??= { clients: 0, team: 0, reps: 0, teamOnly: false });
+      const bump = (b: string, k: "clients" | "team") => { entry(b)[k]++; };
+      ((modes.data ?? []) as { id: string }[]).forEach((m) => { entry(m.id).teamOnly = true; });
       ((links.data ?? []) as { brand_id: string; user_id: string | null }[]).forEach((l) => {
         if (l.user_id && !isTeamRole(roleOf.get(l.user_id))) bump(l.brand_id, "clients");
       });
       // Admins always have access, so only reps count toward a brand's team.
-      ((team.data ?? []) as { brand_id: string; user_id: string }[]).forEach((t) => { if (isTeamRole(roleOf.get(t.user_id))) bump(t.brand_id, "team"); });
+      ((team.data ?? []) as { brand_id: string; user_id: string }[]).forEach((t) => {
+        if (isTeamRole(roleOf.get(t.user_id))) bump(t.brand_id, "team");
+        if (roleOf.get(t.user_id) === "rep") entry(t.brand_id).reps++;
+      });
       return NextResponse.json({ summary, teamTableMissing: !!team.error });
     }
 
     // Everything for this brand in one round trip.
-    const [links, team, timing] = await Promise.all([
+    const [links, team, timing, mode] = await Promise.all([
       admin.from("brand_users").select("user_id").eq("brand_id", brandId),
       admin.from("brand_team").select("user_id").eq("brand_id", brandId),
       admin.from("brand_retailer_timing").select("retailer_id").eq("brand_id", brandId),
+      admin.from("brands").select("team_only").eq("id", brandId).maybeSingle(),
     ]);
     const allProfs = (profs ?? []) as { id: string; full_name: string | null; role: string | null }[];
     const clientProfs = allProfs.filter((p) => !isTeamRole(p.role));
@@ -116,6 +123,8 @@ export async function GET(req: Request) {
       teamIds: ((team.data ?? []) as { user_id: string }[]).map((t) => t.user_id).filter((id) => isTeamRole(roleOf.get(id))),
       lockedIds: await lockedTeamIds(admin, allProfs.filter((p) => p.role === "admin")),
       teamTableMissing: !!team.error,
+      teamOnly: !!(mode.data as { team_only?: boolean } | null)?.team_only,
+      modeMissing: !!mode.error,
       owners,
       allClients: people.filter((p) => !isTeamRole(p.role)).sort(byName),
       allTeam: people.filter((p) => isTeamRole(p.role)).sort(byName),
@@ -130,7 +139,7 @@ export async function POST(req: Request) {
     const auth = await requireAdmin(req);
     if ("error" in auth) return auth.error;
     const { admin, callerId } = auth;
-    const { brandId, clientIds, teamIds } = (await req.json().catch(() => ({}))) as { brandId?: string; clientIds?: string[]; teamIds?: string[] };
+    const { brandId, clientIds, teamIds, teamOnly } = (await req.json().catch(() => ({}))) as { brandId?: string; clientIds?: string[]; teamIds?: string[]; teamOnly?: boolean };
     if (!brandId || !Array.isArray(clientIds) || !Array.isArray(teamIds)) {
       return NextResponse.json({ error: "brandId, clientIds and teamIds are required." }, { status: 400 });
     }
@@ -160,6 +169,11 @@ export async function POST(req: Request) {
     if (wantTeam.length) {
       const { error } = await admin.from("brand_team").insert(wantTeam.map((user_id) => ({ brand_id: brandId, user_id, added_by: callerId })));
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+    // Who can see it: every rep, or only the reps ticked.
+    if (typeof teamOnly === "boolean") {
+      const { error } = await admin.from("brands").update({ team_only: teamOnly }).eq("id", brandId);
+      if (error) return NextResponse.json({ error: `Team saved, but the "who can see it" setting didn't: ${error.message}` }, { status: 500 });
     }
     return NextResponse.json({ ok: true, added: addC.length, removed: delC.length, team: wantTeam.length });
   } catch (e) {
