@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import * as XLSX from "xlsx";
 import { supabase } from "@/lib/supabaseClient";
+import { getBlockedBrandIds } from "@/lib/brandTeamAccess";
 import RetailerHeaders from "@/components/products/RetailerHeader";
 import MultiSelect from "@/components/ui/multi-select";
 import { Combobox } from "@/components/ui/combobox";
@@ -220,8 +221,11 @@ function ProductsLibraryContent() {
 
     if (brandsRes.error) { setError(brandsRes.error.message); setLoading(false); return; }
 
+    // Brand Access: reps only see open brands and the ones they're on the team for (their SKUs follow).
+    const blockedBrands = await getBlockedBrandIds();
     const brandsData = ((brandsRes.data as Brand[]) ?? [])
-      .filter((b) => !isInactiveBrand({ archived: b.archived ?? null, brand_status: b.brand_status ?? null }));
+      .filter((b) => !isInactiveBrand({ archived: b.archived ?? null, brand_status: b.brand_status ?? null }))
+      .filter((b) => !blockedBrands.has(b.id));
     setBrands(brandsData);
     const byId: Record<string, Brand> = {};
     brandsData.forEach((b) => { byId[b.id] = b; });

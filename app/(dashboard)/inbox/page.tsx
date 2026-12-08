@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabaseClient";
 import { AttachmentList, hideAttachmentPlaceholder, useMessageAttachments } from "@/components/messages/MessageAttachments";
+import { getBlockedBrandIds, withoutBlocked } from "@/lib/brandTeamAccess";
 import BoardView from "@/components/board/BoardView";
 import StatusBadge from "@/components/StatusBadge";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
@@ -509,12 +510,14 @@ const catTimingPromise =
         catTimingPromise,
       ]);
 
-      const taskRows = (tasksResult.data as unknown as Task[]) ?? [];
+      // Brand Access: drop brands this rep isn't on the team for.
+      const blockedBrands = await getBlockedBrandIds();
+      const taskRows = withoutBlocked((tasksResult.data as unknown as Task[]) ?? [], blockedBrands);
       const clientMessageRows =
-        (clientMessagesResult.data as ClientMessageInboxRow[]) ?? [];
-      const agingRows = (agingResult.data as AgingRow[]) ?? [];
+        withoutBlocked((clientMessagesResult.data as ClientMessageInboxRow[]) ?? [], blockedBrands);
+      const agingRows = withoutBlocked((agingResult.data as AgingRow[]) ?? [], blockedBrands);
       const followUps = followUpCountResult.count ?? 0;
-      const activityRows = (activitiesResult.data as ActivityRow[]) ?? [];
+      const activityRows = withoutBlocked((activitiesResult.data as ActivityRow[]) ?? [], blockedBrands);
 
       if (tasksResult.error) {
         setStatus(tasksResult.error.message);
@@ -555,7 +558,7 @@ if (clientMessagesResult.error) {
         return;
       }
 
-      const allTimingRows = (timingResult.data as TimingRow[]) ?? [];
+      const allTimingRows = withoutBlocked((timingResult.data as TimingRow[]) ?? [], blockedBrands);
 
       const timingRows = allTimingRows.filter((row) => {
         return (
@@ -568,13 +571,13 @@ if (clientMessagesResult.error) {
         );
       });
 
-      const calendarRows = ((calendarResult.data as CalendarViewRow[]) ?? []);
+      const calendarRows = withoutBlocked((calendarResult.data as CalendarViewRow[]) ?? [], blockedBrands);
 
       type CatTimingInboxRow = {
         id: string; brand_id: string; retailer_id: string;
         category: string | null; category_review_date: string;
       };
-      const catTimingRows = ((catTimingResult.data ?? []) as CatTimingInboxRow[]);
+      const catTimingRows = withoutBlocked((catTimingResult.data ?? []) as CatTimingInboxRow[], blockedBrands);
 
       const brandIds = [
         ...new Set([
@@ -1337,8 +1340,9 @@ if (clientMessagesResult.error) {
         byKey.set(k, row);
       }
     });
+    const blockedBrands = await getBlockedBrandIds();
     setSubmissionRows(
-      [...byKey.values()].sort((a, b) => b.submitted_at.localeCompare(a.submitted_at))
+      withoutBlocked([...byKey.values()], blockedBrands).sort((a, b) => b.submitted_at.localeCompare(a.submitted_at))
     );
     setSubmissionsVisible(25);
   }

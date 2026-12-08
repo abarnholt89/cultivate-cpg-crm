@@ -10,6 +10,7 @@ import { useParams, useSearchParams } from "next/navigation";
 import { useViewAsClient, effectiveRole } from "@/lib/viewAsClient";
 import * as XLSX from "xlsx";
 import { exportPromoMatrixExcel } from "@/lib/promoMatrixExport";
+import { getBlockedBrandIds, withoutBlocked } from "@/lib/brandTeamAccess";
 import PromoMatrixGrouped from "@/components/promotions/PromoMatrixGrouped";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 
@@ -598,7 +599,9 @@ function PromotionsInner() {
 
         // Fetch brands for bulk builder
         const { data: brandsData } = await supabase.from("brands").select("id,name").eq("archived", false).order("name");
-        const brandsList = (brandsData as BrandOption[]) ?? [];
+        // Brand Access: reps only see open brands and the ones they're on the team for.
+        const blockedBrands = await getBlockedBrandIds();
+        const brandsList = ((brandsData as BrandOption[]) ?? []).filter((b) => !blockedBrands.has(b.id));
         setAllBrands(brandsList);
 
         // Fetch rep names for the cultivate_rep dropdown
@@ -633,7 +636,7 @@ function PromotionsInner() {
               .order("promo_month", { ascending: true })
               .order("id", { ascending: true })
           );
-          rows = rawRows.map(normalizeStageRow).map(applyDisplayStatus);
+          rows = withoutBlocked(rawRows.map(normalizeStageRow).map(applyDisplayStatus), blockedBrands);
         }
 
         setPromotions(rows);
@@ -844,7 +847,7 @@ function PromotionsInner() {
   // Reload promotions and show the saved toast (used by both add pop-ups).
   async function afterPromosAdded(title: string, detail: string) {
     const reloadRaw = await fetchAllRows<any>(supabase.from("promotions_stage").select("*").order("promo_year", { ascending: false }).order("promo_month", { ascending: true }).order("id", { ascending: true }));
-    setPromotions(reloadRaw.map(normalizeStageRow).map(applyDisplayStatus));
+    setPromotions(withoutBlocked(reloadRaw.map(normalizeStageRow).map(applyDisplayStatus), await getBlockedBrandIds()));
     setBulkToast({ title, detail });
     if (bulkToastTimer.current) clearTimeout(bulkToastTimer.current);
     bulkToastTimer.current = setTimeout(() => setBulkToast(null), 5000);

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabaseClient";
+import { getBlockedBrandIds, withoutBlocked } from "@/lib/brandTeamAccess";
 
 type Role = "admin" | "rep" | "client" | null;
 
@@ -178,8 +179,10 @@ export default function GlobalCategoryReviewPage() {
           const k = [norm(m.retailer_name), norm(m.retailer_category_review_name), norm(m.universal_category)].join("|");
           if (!retailerByMapping.has(k)) retailerByMapping.set(k, m.retailer_id);
         }
+        // Brand Access: brands this rep isn't on the team for are left out.
+        const blockedBrands = await getBlockedBrandIds();
         const brandsByCategory = new Map<string, Set<string>>();
-        for (const a of access) {
+        for (const a of withoutBlocked(access, blockedBrands)) {
           const k = norm(a.universal_category);
           if (!k) continue;
           if (!brandsByCategory.has(k)) brandsByCategory.set(k, new Set());
