@@ -64,6 +64,7 @@ export function BrandCard({
 
   return (
       <div
+        data-tour="brand-card"
         className={`rounded-xl p-4 flex flex-col lg:flex-row lg:items-start gap-5 ${openHref ? "cursor-pointer transition hover:brightness-110" : ""}`}
         style={{ background: "#123b52", color: "#fff", borderLeft: "5px solid #78f5cd" }}
         onClick={openHref ? (e) => {
@@ -165,7 +166,7 @@ export function BrandCard({
             <SignalChip label="Last activity" value={signals.lastActivity ? new Date(signals.lastActivity).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "—"} href={`/brands/${brandId}`} />
           </div>
         )}
-        {!hideSummary && <div className="min-w-0 flex-1">
+        {!hideSummary && <div className="min-w-0 flex-1" data-tour="brand-summary">
           <div className="mb-2 text-xs font-semibold uppercase tracking-wider" style={{ color: "#78f5cd" }}>Brand Summary</div>
           <div className="grid grid-cols-2 sm:grid-cols-3 2xl:grid-cols-6 gap-2">
             <BrandStat label="Upcoming Reviews" value={summary?.upcomingReviews} href={`/brands/${brandId}/category-review`} />
@@ -233,7 +234,7 @@ export default function BrandHeader({
 
       {/* ── File tabs ────────────────────────────────────────────────── */}
       <div className="min-w-0">
-        <div role="tablist" aria-label="Brand sections" className="flex flex-wrap items-end gap-1">
+        <div role="tablist" aria-label="Brand sections" data-tour="brand-tabs" className="flex flex-wrap items-end gap-1">
           {tabs.map((t) => {
             const on = t.key === activeTab;
             const style = on
