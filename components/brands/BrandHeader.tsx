@@ -9,6 +9,7 @@ import BrandCategoryTags from "@/components/brands/BrandCategoryTags";
 import BrandNameEditor from "@/components/brands/BrandNameEditor";
 import ViewAsToggle from "@/components/brands/ViewAsToggle";
 import AddBrandUsersButton from "@/components/brands/AddBrandUsersButton";
+import { BrandAccessButton } from "@/components/brands/BrandAccess";
 import { Combobox } from "@/components/ui/combobox";
 
 // Shared brand header for the brand pages: the dark brand card across the top (name,
@@ -92,6 +93,8 @@ export function BrandCard({
                 )}
                 {/* Admin view: add client users to this brand (same as on Add Brand) */}
                 {role === "admin" && brand && <AddBrandUsersButton brandId={brandId} brandName={brand.name} />}
+                {/* Admin view: who can see this brand and who works it */}
+                {role === "admin" && brand && <BrandAccessButton brandId={brandId} brandName={brand.name} />}
                 {brand?.gdrive_folder_url && (
                   <a
                     href={brand.gdrive_folder_url}
@@ -109,7 +112,7 @@ export function BrandCard({
                       <path d="m59.8 53h-32.3l-13.75 23.8c1.35.8 2.9 1.2 4.5 1.2h50.8c1.6 0 3.15-.45 4.5-1.2z" fill="#2684fc" />
                       <path d="m73.4 26.5-12.7-22c-.8-1.4-1.95-2.5-3.3-3.3l-13.75 23.8 16.15 28h27.45c0-1.55-.4-3.1-1.2-4.5z" fill="#ffba00" />
                     </svg>
-                    <span role="tooltip" className="pointer-events-none absolute left-1/2 top-full z-40 mt-1.5 -translate-x-1/2 whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-medium opacity-0 shadow-md transition-opacity group-hover:opacity-100" style={{ background: "#0f2f42", color: "#fff" }}>Brand Folder</span>
+                    <span role="tooltip" className="pointer-events-none absolute left-1/2 bottom-full z-40 mb-1.5 -translate-x-1/2 whitespace-nowrap rounded-md px-2 py-1 text-xs font-semibold opacity-0 shadow-lg transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" style={{ background: "#fff", color: "#123b52", border: "1px solid #78f5cd" }}>Brand Folder</span>
                   </a>
                 )}
                 {role === "client" && <BrandSwitcher brandId={brandId} />}

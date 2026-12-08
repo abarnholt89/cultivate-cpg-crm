@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import * as XLSX from "xlsx";
 import { supabase } from "@/lib/supabaseClient";
+import { BrandAccessPanel, fetchBrandAccessSummary, prefetchBrandAccess } from "@/components/brands/BrandAccess";
 
 type Role = "admin" | "rep" | "client" | null;
 
@@ -55,6 +56,10 @@ export default function BrandRosterPage() {
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
   const [archiveConfirm, setArchiveConfirm] = useState<string | null>(null); // brand id pending confirm
   const [exportOpen, setExportOpen] = useState(false);
+  // Brand Access (admins): counts per brand + the brand whose access panel is open.
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [access, setAccess] = useState<Record<string, { clients: number; team: number }>>({});
+  const [accessFor, setAccessFor] = useState<BrandRow | null>(null);
 
   // Filter / search / sort
   const [filterTab, setFilterTab] = useState<FilterTab>("all");
@@ -73,6 +78,10 @@ export default function BrandRosterPage() {
       if (role !== "admin" && role !== "rep") { router.replace("/brands"); return; }
       setAuthorized(true);
       setAuthChecked(true);
+      if (role === "admin") {
+        setIsAdmin(true);
+        fetchBrandAccessSummary().then(setAccess);
+      }
       await loadBrands();
     }
     init();
@@ -340,6 +349,7 @@ export default function BrandRosterPage() {
                   Status <SortIcon col="status" sortCol={sortCol} sortDir={sortDir} />
                 </th>
                 <th className="px-4 py-2.5 text-left font-medium text-xs uppercase tracking-wide text-muted-foreground">Note</th>
+                {isAdmin && <th className="px-3 py-2.5 text-left font-medium text-xs uppercase tracking-wide text-muted-foreground w-44">Access</th>}
                 <th className="px-3 py-2.5 w-28"></th>
               </tr>
             </thead>
@@ -410,6 +420,18 @@ export default function BrandRosterPage() {
                           onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
                           placeholder="—" />
                       </td>
+                      {isAdmin && (
+                        <td className="px-3 py-1.5">
+                          <button type="button" onClick={() => setAccessFor(brand)} onMouseEnter={() => { prefetchBrandAccess(brand.id).catch(() => {}); }} title="See and change who can see and work this brand"
+                            className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium whitespace-nowrap transition hover:opacity-85"
+                            style={{ background: "#e3f8f0", color: "#123b52", border: "1px solid #b8ead8" }}>
+                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                              <circle cx="8" cy="15" r="4" /><path d="m10.8 12.2 8.2-8.2M17 6l2 2M14 9l2 2" />
+                            </svg>
+                            {access[brand.id]?.clients ?? 0} client{(access[brand.id]?.clients ?? 0) === 1 ? "" : "s"} · {access[brand.id]?.team ?? 0} team
+                          </button>
+                        </td>
+                      )}
                       <td className="px-3 py-1.5 text-right whitespace-nowrap">
                         {isSaving ? (
                           <span className="text-xs text-muted-foreground">saving…</span>
@@ -447,7 +469,7 @@ export default function BrandRosterPage() {
                     </tr>
                     {rowErr && (
                       <tr key={`${brand.id}-err`} style={isInactive ? { background: "#fff1f2" } : undefined}>
-                        <td colSpan={6} className="px-4 pb-2 text-xs text-red-600">{rowErr}</td>
+                        <td colSpan={isAdmin ? 7 : 6} className="px-4 pb-2 text-xs text-red-600">{rowErr}</td>
                       </tr>
                     )}
                   </>
@@ -455,7 +477,7 @@ export default function BrandRosterPage() {
               })}
               {visible.length === 0 && (
                 <tr>
-                  <td colSpan={6} className="px-4 py-8 text-center text-sm text-muted-foreground">
+                  <td colSpan={isAdmin ? 7 : 6} className="px-4 py-8 text-center text-sm text-muted-foreground">
                     No brands match.
                   </td>
                 </tr>
@@ -474,6 +496,10 @@ export default function BrandRosterPage() {
           </p>
         ) : null;
       })()}
+      {accessFor && (
+        <BrandAccessPanel brandId={accessFor.id} brandName={accessFor.name} onClose={() => setAccessFor(null)}
+          onSaved={(c) => setAccess((m) => ({ ...m, [accessFor.id]: c }))} />
+      )}
     </div>
   );
 }
