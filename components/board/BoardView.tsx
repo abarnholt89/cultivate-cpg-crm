@@ -4,6 +4,7 @@ import { useEffect, useState, useMemo, useRef } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { supabase } from "@/lib/supabaseClient";
+import { getBlockedBrandIds } from "@/lib/brandTeamAccess";
 import { notInBrandIdsFilter } from "@/lib/activeBrands";
 import { Combobox } from "@/components/ui/combobox";
 import { MultiPicker } from "@/components/ui/multi-picker";
@@ -487,6 +488,10 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
         brands = [];
       }
     }
+
+    // Brand Access: reps only see open brands and the ones they're on the team for.
+    const blockedBrands = await getBlockedBrandIds();
+    if (blockedBrands.size) brands = brands.filter((b) => !blockedBrands.has(b.id));
 
     const sinceISO = new Date(Date.now() - HISTORY_DAYS * 86400000).toISOString();
     const sinceDay = sinceISO.slice(0, 10);

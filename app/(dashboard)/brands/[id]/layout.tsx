@@ -7,6 +7,7 @@ import { supabase } from "@/lib/supabaseClient";
 import BrandHeader, { type BrandTab } from "@/components/brands/BrandHeader";
 import { BrandHeaderSlotProvider, useBrandHeaderSlotValue } from "@/components/brands/BrandHeaderContext";
 import { useViewAsClient, effectiveRole } from "@/lib/viewAsClient";
+import { useBlockedBrandIds } from "@/lib/brandTeamAccess";
 
 // Brand layout: the brand header (brand card + file tabs) is rendered here once, so it
 // stays on screen and doesn't reload while switching between the brand's tabs.
@@ -49,6 +50,22 @@ function BrandLayoutInner({ children }: { children: ReactNode }) {
     })();
     return () => { cancelled = true; };
   }, []);
+
+  // Brand Access: reps not on this brand's saved team don't see any of it (every page under the brand).
+  const blocked = useBlockedBrandIds();
+  if (brandId && blocked === null) return <div className="p-6 text-sm text-muted-foreground">Loading…</div>;
+  if (brandId && blocked?.has(brandId)) {
+    return (
+      <div className="p-6">
+        <Link href="/brands" className="underline text-sm">← Back to Brands</Link>
+        <div className="mx-auto mt-10 max-w-md rounded-xl p-6 text-center" style={{ background: "#f3f6f8", border: "1px solid #c9d4dc", borderTop: "4px solid #123b52" }}>
+          <div className="text-3xl" aria-hidden="true">🔒</div>
+          <h1 className="mt-2 text-lg font-semibold" style={{ color: "#123b52" }}>You don&apos;t have access to this brand</h1>
+          <p className="mt-1 text-sm text-muted-foreground">Ask an admin to add you to its team in Brand Access.</p>
+        </div>
+      </div>
+    );
+  }
 
   if (!tab || !brandId) return <>{children}</>;
 

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabaseClient";
+import { getBlockedBrandIds } from "@/lib/brandTeamAccess";
 import ViewAsToggle from "@/components/brands/ViewAsToggle";
 import { BrandCard } from "@/components/brands/BrandHeader";
 import { useViewAsClient, effectiveRole } from "@/lib/viewAsClient";
@@ -88,7 +89,9 @@ export default function BrandsPage() {
         .eq("archived", false)
         .order("name", { ascending: true });
       if (error) { setError(error.message); setLoading(false); return; }
-      loadedBrands = (data as Brand[]) ?? [];
+      // Brand Access: reps only see open brands and the ones they're on the team for.
+      const blocked = await getBlockedBrandIds();
+      loadedBrands = ((data as Brand[]) ?? []).filter((b) => !blocked.has(b.id));
     } else {
       const { data, error } = await supabase
         .from("brand_users")

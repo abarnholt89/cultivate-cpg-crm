@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { supabase } from "@/lib/supabaseClient";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { clearBrandAccessCache } from "@/lib/brandTeamAccess";
 
 // Admin-only Brand Access: tick which client logins can see a brand and who on the team works it.
 // Used from the Roster page (Access column) and the brand card (key icon).
@@ -105,6 +106,10 @@ export function BrandAccessPanel({ brandId, brandName, onClose, onSaved }: {
     return { addC, delC, teamChanged };
   }, [data, clients, team]);
   const dirty = changes.addC.length > 0 || changes.delC.length > 0 || changes.teamChanged;
+  // Saving a team hides the brand from reps who aren't on it — flag retailer owners being left off.
+  const ownersLeftOff = data && team.size > 0
+    ? data.allTeam.filter((p) => p.role === "rep" && data.owners[p.id] && !team.has(p.id))
+    : [];
 
   async function save() {
     if (!data) return;
@@ -119,6 +124,7 @@ export function BrandAccessPanel({ brandId, brandName, onClose, onSaved }: {
       const json = await res.json().catch(() => ({}));
       if (!res.ok) { setError(json.error ?? "Couldn't save."); return; }
       accessCache.delete(brandId); // next open shows the saved state
+      clearBrandAccessCache();
       onSaved?.({ clients: clients.size, team: team.size });
       onClose();
     } finally {
@@ -177,7 +183,7 @@ export function BrandAccessPanel({ brandId, brandName, onClose, onSaved }: {
               <div className="flex items-start justify-between gap-2 px-3 py-2" style={{ background: "#CCFBF1", color: DARK_TEAL }}>
                 <div>
                   <div className="text-sm font-semibold">Team on this brand · {team.size}</div>
-                  <div className="text-[11px]">Who works this brand. Everyone on the team can still view it.</div>
+                  <div className="text-[11px]">Who works this brand. With nobody ticked, every rep can see it.</div>
                 </div>
                 <div className="flex shrink-0 items-center gap-1 pt-0.5 text-xs font-semibold">
                   <button type="button" onClick={() => setTeam(new Set(data.allTeam.map((p) => p.id)))}
@@ -188,6 +194,20 @@ export function BrandAccessPanel({ brandId, brandName, onClose, onSaved }: {
               </div>
               {data.teamTableMissing && (
                 <p className="mx-2 mt-2 rounded-md px-2 py-1.5 text-xs" style={{ background: "#fff7e6", color: "#6b4a00" }}>Run the Brand Access SQL in Supabase before saving the team.</p>
+              )}
+              {team.size > 0 && (
+                <p className="mx-2 mt-2 rounded-md px-2 py-1.5 text-xs" style={{ background: "#f1faf7", color: DARK_TEAL }}>
+                  Only ticked reps will see this brand. Untick everyone to open it to the whole team again.
+                </p>
+              )}
+              {ownersLeftOff.length > 0 && (
+                <div className="mx-2 mt-2 rounded-md px-2 py-1.5 text-xs" style={{ background: "#fff7e6", border: "1px solid #f5d18a", color: "#6b4a00" }}>
+                  <b>{ownersLeftOff.map((p) => `${p.name} (owns ${data.owners[p.id]})`).join(", ")}</b>{" "}
+                  own{ownersLeftOff.length === 1 ? "s" : ""} retailers for this brand but {ownersLeftOff.length === 1 ? "isn't" : "aren't"} ticked, so they&apos;ll lose access.{" "}
+                  <button type="button" className="font-semibold underline" onClick={() => setTeam((s) => new Set([...s, ...ownersLeftOff.map((p) => p.id)]))}>
+                    Add {ownersLeftOff.length === 1 ? "them" : "them all"}
+                  </button>
+                </div>
               )}
               {suggested && (
                 <p className="mx-2 mt-2 rounded-md px-2 py-1.5 text-xs" style={{ background: "#f1faf7", color: DARK_TEAL }}>
