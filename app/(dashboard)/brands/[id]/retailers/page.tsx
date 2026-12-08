@@ -2149,6 +2149,7 @@ function BrandRetailersInner() {
               <div
                 key={r.id}
                 id={`retailer-${r.id}`}
+                data-tour="rc-card"
                 className="rounded-2xl p-5 lg:p-6 space-y-5"
                 style={{
                   border: "1px solid var(--border)",
@@ -2160,7 +2161,7 @@ function BrandRetailersInner() {
                 <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-5 lg:gap-6">
                   {/* ── Left: account details ─────────────────────────── */}
                   <div className="min-w-0 flex flex-col gap-3.5">
-                    <div>
+                    <div data-tour="rc-header">
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex flex-wrap items-end gap-x-5 gap-y-1 min-w-0">
                           <div className="flex items-start gap-1.5">
@@ -2223,7 +2224,7 @@ function BrandRetailersInner() {
                           const daysWorked = workedAt ? daysAgo(workedAt) : null;
                           const lastWorkedLabel = daysWorked === null ? "Never worked" : daysWorked === 0 ? "Last worked: today" : `Last worked: ${daysWorked}d ago`;
                           return (
-                            <div className="flex items-center gap-1.5 flex-wrap">
+                            <div className="flex items-center gap-1.5 flex-wrap" data-tour="rc-worked">
                           <span className="text-[11px] font-medium rounded-md px-2 py-1 whitespace-nowrap" style={{ background: badge.bg, color: badge.fg }}>
                             {lastWorkedLabel}
                           </span>
@@ -2260,7 +2261,7 @@ function BrandRetailersInner() {
 
                     {/* Account Status (two per line), then Authorized Items notes below it (team only) */}
                     <div className="grid grid-cols-1 gap-3">
-                      <div className="rounded-xl p-3 space-y-2 min-w-0 h-full" style={{ border: "1px solid var(--border)" }}>
+                      <div data-tour="rc-status" className="rounded-xl p-3 space-y-2 min-w-0 h-full" style={{ border: "1px solid var(--border)" }}>
                         <div className="text-sm font-semibold" style={{ color: "var(--foreground)" }}>Account Status</div>
                         {!isRepOrAdmin && pipelineRows.length > 0 && (
                           <div className="grid gap-2 grid-cols-1 sm:grid-cols-2">
@@ -2389,7 +2390,7 @@ function BrandRetailersInner() {
                         )}
                       </div>
                       {isRepOrAdmin && (
-                      <div className="rounded-xl p-3 space-y-1.5 min-w-0 h-full" style={{ border: "1px solid var(--border)", background: "var(--muted)" }}>
+                      <div data-tour="rc-authorized" className="rounded-xl p-3 space-y-1.5 min-w-0 h-full" style={{ border: "1px solid var(--border)", background: "var(--muted)" }}>
                         <div className="text-sm font-semibold" style={{ color: "var(--foreground)" }}>Authorized Items (notes)</div>
                         {isRepOrAdmin ? (
                           <textarea
@@ -2423,7 +2424,7 @@ function BrandRetailersInner() {
                     ) : null}
                     {/* Save (rep/admin) */}
                     {isRepOrAdmin && (
-                      <div className="pt-1">
+                      <div className="pt-1" data-tour="rc-save">
                         <button
                             className="px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap"
                             style={{ background: "var(--sidebar)", color: "var(--sidebar-foreground)" }}
@@ -2436,7 +2437,7 @@ function BrandRetailersInner() {
                   </div>
 
                   {/* ── Right: activity ───────────────────────────────── */}
-                  <div className="min-w-0 flex flex-col gap-4">
+                  <div className="min-w-0 flex flex-col gap-4" data-tour="rc-right">
                     {(() => {
                       // One row: "All Activity" with a chevron to filter, then small add buttons (team only).
                       const filterLabels: Record<ActivityFilter, string> = {
@@ -2459,7 +2460,7 @@ function BrandRetailersInner() {
                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{children}</svg>
                       );
                       return (
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-2" data-tour="rc-actions">
                           {isRepOrAdmin ? (
                             <label className="relative inline-flex items-center gap-1 cursor-pointer text-sm font-semibold" style={{ color: "#123b52" }} title="Filter activity">
                               {filterLabels[filter]}
@@ -3369,7 +3370,7 @@ function BrandRetailersInner() {
         <div className="rounded-2xl p-4 lg:p-5 grid grid-cols-1 md:grid-cols-[220px_minmax(0,1fr)] gap-5 items-start"
           style={{ border: "1px solid var(--border)", background: "var(--muted)" }}>
           {/* Left: signed-in person + their retailers */}
-          <div className="space-y-4 min-w-0 rounded-xl p-4" style={{ background: "#123b52", color: "#fff", borderLeft: "4px solid #78f5cd" }}>
+          <div data-tour="rc-choose" className="space-y-4 min-w-0 rounded-xl p-4" style={{ background: "#123b52", color: "#fff", borderLeft: "4px solid #78f5cd" }}>
             <div className="flex items-center gap-3">
               <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full" style={{ background: "#78f5cd", color: "#123b52" }}>
                 <svg width="30" height="30" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">

@@ -883,6 +883,7 @@ export default function BrandProductsPage() {
               type="button"
               onClick={() => { setExportOpen((o) => !o); setExportError(""); }}
               disabled={products.length === 0}
+              data-tour="products-export"
               aria-label="Export"
               aria-haspopup="menu"
               aria-expanded={exportOpen}

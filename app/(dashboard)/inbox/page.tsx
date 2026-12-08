@@ -1438,7 +1438,7 @@ if (clientMessagesResult.error) {
           Client messages, open tasks, upcoming milestones, and aging accounts.
         </p>
         {role === "admin" && (
-          <label className="mt-3 flex flex-wrap items-center gap-2 text-sm">
+          <label className="mt-3 flex flex-wrap items-center gap-2 text-sm" data-tour="inbox-choose-view">
             <span className="font-semibold" style={{ color: DARK_TEAL }}>Choose view</span>
             <select
               value={viewAs ?? ""}
@@ -1509,7 +1509,7 @@ if (clientMessagesResult.error) {
       {/* Top card: you + Performance Pulse on the left; Client Messages, Tasks, Review Activity
           and Aging Accounts as file tabs on the right. */}
       <div className="grid grid-cols-1 lg:grid-cols-[300px_minmax(0,1fr)] gap-5 items-start">
-        <div className="rounded-xl p-4 space-y-4" style={{ background: DARK_TEAL, color: "#fff", borderLeft: `5px solid ${MINT}` }}>
+        <div data-tour="inbox-pulse" className="rounded-xl p-4 space-y-4" style={{ background: DARK_TEAL, color: "#fff", borderLeft: `5px solid ${MINT}` }}>
           <div className="flex items-center gap-3">
             <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full" style={{ background: MINT, color: DARK_TEAL }}>
               <svg width="30" height="30" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -1539,7 +1539,7 @@ if (clientMessagesResult.error) {
         </div>
         <div className="min-w-0">
           {/* File tabs */}
-          <div role="tablist" aria-label="Inbox" className="flex flex-nowrap items-end gap-1 overflow-x-auto">
+          <div role="tablist" aria-label="Inbox" data-tour="inbox-tabs" className="flex flex-nowrap items-end gap-1 overflow-x-auto">
             {INBOX_TABS.map((t) => {
               const on = inboxTab === t.key;
               const n = t.key === "board" ? null : t.key === "messages" ? counts.messages : t.key === "tasks" ? counts.nudges : t.key === "review" ? counts.upcoming
@@ -1591,7 +1591,7 @@ if (clientMessagesResult.error) {
                   </div>
 
                   {clientMessages.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-2 rounded-lg px-2 py-1.5" style={{ background: "#f1faf7", border: "1px solid #d6efe6" }}>
+                    <div data-tour="inbox-messages-tools" className="flex flex-wrap items-center gap-2 rounded-lg px-2 py-1.5" style={{ background: "#f1faf7", border: "1px solid #d6efe6" }}>
                       <button type="button" aria-pressed={msgSelectMode} title={msgSelectMode ? "Stop selecting" : "Select messages"} aria-label="Select messages"
                         onClick={() => { setMsgSelectMode((v) => !v); setSelectedMsgIds(new Set()); }}
                         className="flex h-8 w-8 items-center justify-center rounded-md transition hover:opacity-85"

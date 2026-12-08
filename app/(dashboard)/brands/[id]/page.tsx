@@ -749,7 +749,7 @@ export default function BrandDashboardPage() {
             preview: p0 ? `${p0.retailer_name || "Retailer"}${p0.promo_name ? ` · ${p0.promo_name}` : ""} · starts ${prettyDate(p0.start_date)}` : "", empty: "No promotions in the next 60 days." },
         ];
         return (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2" data-tour="brand-activity">
             {rows.map((row) => (
               <button
                 key={row.key}

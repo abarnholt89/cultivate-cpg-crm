@@ -1981,6 +1981,7 @@ function PromotionsInner() {
                 <button
                   type="button"
                   disabled={styledExporting}
+                  data-tour="promos-export"
                   aria-label="Export"
                   className="group relative flex h-8 w-8 items-center justify-center rounded-md transition hover:opacity-90 disabled:opacity-50"
                   style={{ background: "#123b52", color: "#fff" }}
