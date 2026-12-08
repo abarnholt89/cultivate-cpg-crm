@@ -17,6 +17,8 @@ type AccessData = {
   allTeam: Person[];
   lockedIds?: string[]; // always on the team, can't be unticked
   teamTableMissing: boolean;
+  teamOnly?: boolean; // "Only reps ticked below" can see the brand
+  modeMissing?: boolean;
 };
 
 const DARK_TEAL = "#123b52";
@@ -44,7 +46,8 @@ export function prefetchBrandAccess(brandId: string): Promise<AccessData> {
   return p;
 }
 
-export async function fetchBrandAccessSummary(): Promise<Record<string, { clients: number; team: number }>> {
+export type AccessSummary = { clients: number; team: number; reps?: number; teamOnly?: boolean };
+export async function fetchBrandAccessSummary(): Promise<Record<string, AccessSummary>> {
   const res = await fetch("/api/admin/brand-access", { headers: await authHeaders() });
   const json = await res.json().catch(() => ({}));
   return res.ok ? (json.summary ?? {}) : {};
@@ -54,13 +57,14 @@ export function BrandAccessPanel({ brandId, brandName, onClose, onSaved }: {
   brandId: string;
   brandName: string;
   onClose: () => void;
-  onSaved?: (counts: { clients: number; team: number }) => void;
+  onSaved?: (counts: AccessSummary) => void;
 }) {
   const [data, setData] = useState<AccessData | null>(null);
   const [error, setError] = useState("");
   const [clients, setClients] = useState<Set<string>>(new Set());
   const [team, setTeam] = useState<Set<string>>(new Set());
   const [suggested, setSuggested] = useState(false);
+  const [teamOnly, setTeamOnly] = useState(false);
   const [clientQ, setClientQ] = useState("");
   const [saving, setSaving] = useState(false);
 
@@ -74,6 +78,7 @@ export function BrandAccessPanel({ brandId, brandName, onClose, onSaved }: {
       }
       if (cancelled) return;
       setData(d);
+      setTeamOnly(!!d.teamOnly);
       setClients(new Set(d.clientIds));
       // No team saved yet: suggest the reps who own this brand's retailers.
       if (d.teamIds.length === 0 && Object.keys(d.owners).length > 0) {
@@ -98,18 +103,20 @@ export function BrandAccessPanel({ brandId, brandName, onClose, onSaved }: {
   }, [data, clientQ, clients]);
 
   const changes = useMemo(() => {
-    if (!data) return { addC: [] as Person[], delC: [] as Person[], teamChanged: false };
+    if (!data) return { addC: [] as Person[], delC: [] as Person[], teamChanged: false, modeChanged: false };
     const was = new Set(data.clientIds);
     const addC = data.allClients.filter((p) => clients.has(p.id) && !was.has(p.id));
     const delC = data.allClients.filter((p) => !clients.has(p.id) && was.has(p.id));
     const wasT = new Set(data.teamIds);
     (data.lockedIds ?? []).forEach((id) => wasT.add(id)); // locked people don't count as a change
     const teamChanged = team.size !== wasT.size || [...team].some((id) => !wasT.has(id));
-    return { addC, delC, teamChanged };
-  }, [data, clients, team]);
-  const dirty = changes.addC.length > 0 || changes.delC.length > 0 || changes.teamChanged;
+    const modeChanged = teamOnly !== !!data.teamOnly;
+    return { addC, delC, teamChanged, modeChanged };
+  }, [data, clients, team, teamOnly]);
+  const dirty = changes.addC.length > 0 || changes.delC.length > 0 || changes.teamChanged || changes.modeChanged;
+  const tickedReps = data ? data.allTeam.filter((p) => p.role === "rep" && team.has(p.id)) : [];
   // Saving a team hides the brand from reps who aren't on it — flag retailer owners being left off.
-  const ownersLeftOff = data && data.allTeam.some((p) => p.role === "rep" && team.has(p.id))
+  const ownersLeftOff = data && teamOnly
     ? data.allTeam.filter((p) => p.role === "rep" && data.owners[p.id] && !team.has(p.id))
     : [];
 
@@ -121,13 +128,13 @@ export function BrandAccessPanel({ brandId, brandName, onClose, onSaved }: {
     try {
       const res = await fetch("/api/admin/brand-access", {
         method: "POST", headers: await authHeaders(),
-        body: JSON.stringify({ brandId, clientIds: [...clients], teamIds: [...team] }),
+        body: JSON.stringify({ brandId, clientIds: [...clients], teamIds: [...team], ...(data.modeMissing ? {} : { teamOnly }) }),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) { setError(json.error ?? "Couldn't save."); return; }
       accessCache.delete(brandId); // next open shows the saved state
       clearBrandAccessCache();
-      onSaved?.({ clients: clients.size, team: team.size });
+      onSaved?.({ clients: clients.size, team: team.size, reps: tickedReps.length, teamOnly });
       onClose();
     } finally {
       setSaving(false);
@@ -186,7 +193,7 @@ export function BrandAccessPanel({ brandId, brandName, onClose, onSaved }: {
               <div className="flex items-start justify-between gap-2 px-3 py-2" style={{ background: "#CCFBF1", color: DARK_TEAL }}>
                 <div>
                   <div className="text-sm font-semibold">Team on this brand · {team.size}</div>
-                  <div className="text-[11px]">Who works this brand. With no reps ticked, every rep can see it.</div>
+                  <div className="text-[11px]">Who works this brand.</div>
                 </div>
                 <div className="flex shrink-0 items-center gap-1 pt-0.5 text-xs font-semibold">
                   <button type="button" onClick={() => setTeam(new Set(data.allTeam.map((p) => p.id)))}
@@ -198,11 +205,28 @@ export function BrandAccessPanel({ brandId, brandName, onClose, onSaved }: {
               {data.teamTableMissing && (
                 <p className="mx-2 mt-2 rounded-md px-2 py-1.5 text-xs" style={{ background: "#fff7e6", color: "#6b4a00" }}>Run the Brand Access SQL in Supabase before saving the team.</p>
               )}
-              {data.allTeam.some((p) => p.role === "rep" && team.has(p.id)) && (
-                <p className="mx-2 mt-2 rounded-md px-2 py-1.5 text-xs" style={{ background: "#f1faf7", color: DARK_TEAL }}>
-                  Only ticked reps will see this brand. Untick every rep to open it to the whole team again.
+              {/* Who can see this brand: every rep, or only the reps ticked below */}
+              <div className="mx-2 mt-2 rounded-md p-2" style={{ background: "#f3f6f8", border: "1px solid #c9d4dc" }}>
+                <div className="text-xs font-semibold" style={{ color: DARK_TEAL }}>Who can see this brand?</div>
+                <div role="radiogroup" aria-label="Who can see this brand" className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-sm">
+                  <label className="flex cursor-pointer items-center gap-1.5">
+                    <input type="radio" name={`mode-${brandId}`} checked={!teamOnly} onChange={() => setTeamOnly(false)} style={{ accentColor: DARK_TEAL }} />
+                    All reps
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-1.5">
+                    <input type="radio" name={`mode-${brandId}`} checked={teamOnly} onChange={() => setTeamOnly(true)} style={{ accentColor: DARK_TEAL }} />
+                    🔒 Only reps ticked below
+                  </label>
+                </div>
+                <p className="mt-1 text-[11px] text-muted-foreground">
+                  {data.modeMissing ? "Run the Brand Access switch SQL in Supabase to use this."
+                    : teamOnly
+                      ? tickedReps.length
+                        ? `Only ${tickedReps.map((p) => p.name).join(", ")} (and admins) will see it.`
+                        : "No reps are ticked, so only admins will see it."
+                      : "Every rep can see and work it. Ticks below just record who works it."}
                 </p>
-              )}
+              </div>
               {ownersLeftOff.length > 0 && (
                 <div className="mx-2 mt-2 rounded-md px-2 py-1.5 text-xs" style={{ background: "#fff7e6", border: "1px solid #f5d18a", color: "#6b4a00" }}>
                   <b>{ownersLeftOff.map((p) => `${p.name} (owns ${data.owners[p.id]})`).join(", ")}</b>{" "}
@@ -241,6 +265,7 @@ export function BrandAccessPanel({ brandId, brandName, onClose, onSaved }: {
               changes.addC.length ? `${changes.addC.length} client${changes.addC.length === 1 ? "" : "s"} added` : "",
               changes.delC.length ? `${changes.delC.length} client${changes.delC.length === 1 ? "" : "s"} removed` : "",
               changes.teamChanged ? "team updated" : "",
+              changes.modeChanged ? (teamOnly ? "now only ticked reps" : "now all reps") : "",
             ].filter(Boolean).join(" · ")}
           </p>
           <div className="flex gap-2">

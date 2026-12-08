@@ -3,8 +3,9 @@
 import { useEffect, useState } from "react";
 import { supabase } from "@/lib/supabaseClient";
 
-// Brand Access (Hub-level): a brand with a saved team (brand_team) is only shown to the reps on it.
-// Brands with no team saved stay open to everyone. Admins and clients are never affected here.
+// Brand Access (Hub-level): a brand set to "Only reps ticked below" (brands.team_only) is only shown
+// to the reps on its team (brand_team). Other brands are open to every rep. Admins and clients are
+// never affected here.
 // This hides brands in the Hub; it is not a database lock.
 
 let cached: { uid: string; blocked: Set<string>; at: number } | null = null;
@@ -23,20 +24,14 @@ export async function getBlockedBrandIds(): Promise<Set<string>> {
     cached = { uid, blocked: new Set(), at: Date.now() };
     return cached.blocked;
   }
-  const [{ data, error }, { data: admins }] = await Promise.all([
-    supabase.from("brand_team").select("brand_id,user_id"),
-    supabase.from("profiles").select("id").eq("role", "admin"),
+  // Restricted brands = those set to "Only reps ticked below"; the rep sees them only if ticked.
+  const [modes, team] = await Promise.all([
+    supabase.from("brands").select("id").eq("team_only", true),
+    supabase.from("brand_team").select("brand_id").eq("user_id", uid),
   ]);
-  if (error) return new Set(); // table missing / not readable: hide nothing
-  // Admins always have access, so a brand only counts as restricted when reps are on its team.
-  const adminIds = new Set(((admins ?? []) as { id: string }[]).map((a) => a.id));
-  const withTeam = new Set<string>();
-  const mine = new Set<string>();
-  for (const r of (data ?? []) as { brand_id: string; user_id: string }[]) {
-    if (adminIds.has(r.user_id)) continue;
-    withTeam.add(r.brand_id);
-    if (r.user_id === uid) mine.add(r.brand_id);
-  }
+  if (modes.error) return new Set(); // setting not added yet: hide nothing
+  const withTeam = new Set(((modes.data ?? []) as { id: string }[]).map((b) => b.id));
+  const mine = new Set(((team.data ?? []) as { brand_id: string }[]).map((r) => r.brand_id));
   const blocked = new Set([...withTeam].filter((b) => !mine.has(b)));
   cached = { uid, blocked, at: Date.now() };
   return blocked;

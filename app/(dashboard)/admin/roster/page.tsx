@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import * as XLSX from "xlsx";
 import { supabase } from "@/lib/supabaseClient";
-import { BrandAccessPanel, fetchBrandAccessSummary, prefetchBrandAccess } from "@/components/brands/BrandAccess";
+import { BrandAccessPanel, fetchBrandAccessSummary, prefetchBrandAccess, type AccessSummary } from "@/components/brands/BrandAccess";
 
 type Role = "admin" | "rep" | "client" | null;
 
@@ -58,7 +58,7 @@ export default function BrandRosterPage() {
   const [exportOpen, setExportOpen] = useState(false);
   // Brand Access (admins): counts per brand + the brand whose access panel is open.
   const [isAdmin, setIsAdmin] = useState(false);
-  const [access, setAccess] = useState<Record<string, { clients: number; team: number }>>({});
+  const [access, setAccess] = useState<Record<string, AccessSummary>>({});
   const [accessFor, setAccessFor] = useState<BrandRow | null>(null);
 
   // Filter / search / sort
@@ -428,7 +428,10 @@ export default function BrandRosterPage() {
                             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                               <circle cx="8" cy="15" r="4" /><path d="m10.8 12.2 8.2-8.2M17 6l2 2M14 9l2 2" />
                             </svg>
-                            {access[brand.id]?.clients ?? 0} client{(access[brand.id]?.clients ?? 0) === 1 ? "" : "s"} · {access[brand.id]?.team ?? 0} team
+                            {access[brand.id]?.clients ?? 0} client{(access[brand.id]?.clients ?? 0) === 1 ? "" : "s"} ·{" "}
+                            {access[brand.id]?.teamOnly
+                              ? `🔒 ${access[brand.id]?.reps ?? 0} rep${(access[brand.id]?.reps ?? 0) === 1 ? "" : "s"}`
+                              : "All reps"}
                           </button>
                         </td>
                       )}
