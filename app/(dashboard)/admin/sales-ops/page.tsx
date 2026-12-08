@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { supabase } from "@/lib/supabaseClient";
@@ -1141,6 +1141,17 @@ const BigFolderIcon = (
   </svg>
 );
 
+// Small dark label that appears above a button on hover/focus (parent needs "group relative").
+function HoverTip({ text, alignRight }: { text: string; alignRight?: boolean }) {
+  return (
+    <span role="tooltip"
+      className={`pointer-events-none absolute bottom-full z-40 mb-1.5 ${alignRight ? "right-0" : "left-1/2 -translate-x-1/2"} whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-medium opacity-0 shadow-md transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100`}
+      style={{ background: "#0f2f42", color: "#fff" }}>
+      {text}
+    </span>
+  );
+}
+
 // "OB Progress": brands added since OB_START, newest first, with their Brand Folder link.
 function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChecklistId }: {
   checklistId: string | null;
@@ -1177,6 +1188,14 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
   // OB Progress sort: name A–Z / Z–A, or date added to OB (brand created, or added here by hand).
   // Oldest first by default.
   const [obSort, setObSort] = useState<"az" | "za" | "newest" | "oldest">("oldest");
+  // Cards or Table (like All Brands); remembered in this browser.
+  const [obView, setObViewState] = useState<"cards" | "table">(() => {
+    try { return typeof window !== "undefined" && localStorage.getItem("hub:obView") === "cards" ? "cards" : "table"; } catch { return "table"; }
+  });
+  const setObView = (v: "cards" | "table") => {
+    setObViewState(v);
+    try { localStorage.setItem("hub:obView", v); } catch { /* ignore */ }
+  };
   const q = query.trim().toLowerCase();
 
   // Onboarding progress: share of checklist items ticked, 0–100.
@@ -1402,6 +1421,15 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
             <button type="button" onClick={() => setObTile(null)} aria-label="Clear tile filter" className="rounded-full px-1 hover:bg-black/10">✕</button>
           </span>
         )}
+        <div role="radiogroup" aria-label="View" className="inline-flex items-center gap-0.5 rounded-md p-0.5" style={{ background: "#e2e8f0", border: "1px solid #c9d4dc" }}>
+          {(["cards", "table"] as const).map((v) => (
+            <button key={v} type="button" role="radio" aria-checked={obView === v} onClick={() => setObView(v)}
+              className="rounded px-3 py-1 text-xs font-semibold capitalize transition"
+              style={obView === v ? { background: DARK_TEAL, color: MINT } : { background: "transparent", color: "#334155" }}>
+              {v}
+            </button>
+          ))}
+        </div>
         <label className="flex items-center gap-1.5">
           <span className="font-semibold text-foreground">Sort</span>
           <select value={obSort} onChange={(e) => setObSort(e.target.value as typeof obSort)}
@@ -1423,6 +1451,189 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
         {list.length === 0 ? (
           <div className="rounded-xl px-4 py-6 text-sm text-center" style={{ border: "1px dashed var(--border)", color: "var(--muted-foreground)" }}>
             {q ? "No brands match." : obBrands.length ? "All caught up: every brand's OB checklist is complete." : `No brands added since ${fmtDay(OB_START)}.`}
+          </div>
+        ) : obView === "table" ? (
+          <div className="rounded-xl overflow-hidden" style={{ border: `2px solid ${DARK_TEAL}` }}>
+            <table className="w-full table-fixed text-sm">
+              {/* Fixed widths so the action buttons always fit on screen; Brand and Notes share the rest. */}
+              <colgroup>
+                <col />
+                <col className="w-[150px]" />
+                <col className="w-[96px]" />
+                <col className="w-[92px]" />
+                <col className="w-[26%]" />
+                <col className="w-[256px]" />
+              </colgroup>
+              <thead className="sticky top-0 z-10">
+                <tr style={{ background: DARK_TEAL, color: "#fff" }}>
+                  {[
+                    ["name", "Brand"], [null, "Progress"], [null, "Kick off"], ["added", "Added"], [null, "Notes"], [null, ""],
+                  ].map(([key, label]) => (
+                    <th key={label || "actions"} className="px-3 py-2.5 text-left text-xs font-semibold uppercase tracking-wide whitespace-nowrap">
+                      {key ? (
+                        <button type="button" className="inline-flex items-center gap-1 uppercase hover:text-[#78f5cd]"
+                          onClick={() => setObSort(key === "name" ? (obSort === "az" ? "za" : "az") : (obSort === "oldest" ? "newest" : "oldest"))}>
+                          {label}
+                          {key === "name" && (obSort === "az" || obSort === "za") && <span aria-hidden="true">{obSort === "az" ? "▲" : "▼"}</span>}
+                          {key === "added" && (obSort === "oldest" || obSort === "newest") && <span aria-hidden="true">{obSort === "oldest" ? "▲" : "▼"}</span>}
+                        </button>
+                      ) : label}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {list.map((b, i) => {
+                  const p = obProgress(b.id);
+                  const tier = obTier(b, rows);
+                  const pushed = !!rows[`${b.id}|${OB_BRAND_LEAD_KEY}`]?.done_on;
+                  const pausedUntil = rows[`${b.id}|${OB_PAUSED_KEY}`]?.done_on ?? null;
+                  const paused = !!pausedUntil && pausedUntil >= today;
+                  const st = stalledDays(b);
+                  const k = kickoffOf(b.id);
+                  const nk = `${b.id}|${OB_BRAND_NOTES_KEY}`;
+                  const note = rows[nk]?.notes?.trim() ?? "";
+                  const editingNotes = notesId === b.id;
+                  const needed = OB_ITEMS.length - doneCount(b.id);
+                  const iconBtn = "group relative flex h-8 w-8 items-center justify-center rounded-full transition hover:bg-[var(--muted)]";
+                  return (
+                    <Fragment key={b.id}>
+                      <tr className={i % 2 ? "bg-[#f8fafc]" : "bg-white"}
+                        style={{ borderBottom: "1px solid #e2e8f0", ...(paused ? { filter: "grayscale(1)", opacity: 0.75 } : {}) }}>
+                        <td className="px-3 py-2 align-middle" style={{ borderLeft: `4px solid ${paused ? "#4b5563" : tier ? TIERS[tier.tier].color : MINT}` }}>
+                          <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                            <Link href={`/brands/${b.id}`} className="truncate font-semibold hover:underline" style={{ color: DARK_TEAL }} title={b.name}>{b.name}</Link>
+                            {paused && <span className="rounded-full px-1.5 py-px text-[10px] font-semibold whitespace-nowrap" style={{ background: "#f3f4f6", color: "#374151" }}>Paused until {fmtDay(pausedUntil)}</span>}
+                            {st >= STALL_DAYS && <span className="rounded-full px-1.5 py-px text-[10px] font-semibold whitespace-nowrap" style={{ background: "#fef3c7", color: "#b45309" }} title={`Nothing checked off or edited since ${fmtDay(lastMoveOf(b))}`}>Stalled {st}d</span>}
+                            {isDone(b.id) && <span className="rounded-full px-1.5 py-px text-[10px] font-semibold" style={{ background: "#dcfce7", color: "#15803d" }}>Completed</span>}
+                            {pushed && <span className="rounded-full px-1.5 py-px text-[10px] font-semibold whitespace-nowrap" style={{ background: TIERS[3].bg, color: TIERS[3].color }}>Pushed</span>}
+                            {tier && !paused && <span className="rounded-full px-1.5 py-px text-[10px] font-semibold whitespace-nowrap" style={{ background: TIERS[tier.tier].bg, color: TIERS[tier.tier].color }}>{TIERS[tier.tier].label}</span>}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2 align-middle">
+                          <div className="flex items-center gap-2">
+                            <div className="flex-1">{progressBar(p, `${b.name} onboarding progress`)}</div>
+                            <span className="text-xs font-semibold tabular-nums whitespace-nowrap" style={{ color: DARK_TEAL }}>{doneCount(b.id)}/{OB_ITEMS.length}</span>
+                          </div>
+                        </td>
+                        <td className="px-3 py-2 align-middle whitespace-nowrap">
+                          {kickoffEdit === b.id ? (
+                            <input type="date" autoFocus aria-label={`${b.name} kick off date`} className="h-7 rounded-md px-1.5 text-xs" style={fieldStyle}
+                              value={k ?? ""} onBlur={() => setKickoffEdit(null)}
+                              onChange={(e) => save(b.id, OB_KICKOFF_KEY, { done_on: e.target.value || null })} />
+                          ) : (
+                            <button type="button" onClick={() => setKickoffEdit(b.id)} title="Change Kick Off Date"
+                              className="rounded px-1.5 py-0.5 text-xs hover:bg-[var(--muted)]"
+                              style={{ color: k ? (dayDiff(todayStr, k) < 0 && !isDone(b.id) ? "#b91c1c" : DARK_TEAL) : "var(--muted-foreground)" }}>
+                              {k ? fmtDay(k) : "Set date"}
+                            </button>
+                          )}
+                        </td>
+                        <td className="px-3 py-2 align-middle text-xs text-muted-foreground whitespace-nowrap">{fmtDay(obStartOf(b, rows))}</td>
+                        <td className="px-3 py-2 align-middle">
+                          <button type="button" onClick={() => { if (notesId && notesId !== b.id) saveNote(notesId, OB_BRAND_NOTES_KEY); setNotesId(editingNotes ? null : b.id); }}
+                            title={note ? note : "Add notes"} className={`block w-full truncate text-left text-xs hover:underline ${note ? "text-foreground" : "text-muted-foreground italic"}`}>
+                            {note || "Add notes…"}
+                          </button>
+                        </td>
+                        <td className="px-2 py-1.5 align-middle">
+                          <div className="flex items-center justify-end gap-0.5 whitespace-nowrap">
+                            <button type="button" onClick={() => { setChecklistId(b.id); setSaveError(""); }} aria-label={`${b.name} OB Checklist`} className={iconBtn} style={{ color: DARK_TEAL }}>
+                              {BigChecklistIcon}<HoverTip text="Open the OB Checklist" />
+                            </button>
+                            {needed > 0 && (
+                              <button type="button" onClick={() => setNeededId(b.id)} 
+                                className="group relative rounded-full px-2 py-1 text-[11px] font-semibold hover:bg-[var(--muted)]" style={{ color: DARK_TEAL }}>
+                                Needed ({needed})<HoverTip text="See what's still needed, with notes" />
+                              </button>
+                            )}
+                            <button type="button" aria-pressed={pushed}
+                              onClick={() => {
+                                if (pushed && !window.confirm(`Undo the Brand Lead push for ${b.name}?`)) return;
+                                save(b.id, OB_BRAND_LEAD_KEY, { done_on: pushed ? null : today });
+                              }}
+                              className={iconBtn} style={{ color: pushed ? TIERS[3].color : "#64748b" }}>
+                              {PushIcon}<HoverTip text={pushed ? "Pushed to Brand Lead · click to undo" : "Push to Brand Lead"} />
+                            </button>
+                            {paused ? (
+                              <button type="button" onClick={() => save(b.id, OB_PAUSED_KEY, { done_on: null })} className={iconBtn} style={{ color: "#374151" }}>
+                                {PlayIcon}<HoverTip text={`Paused until ${fmtDay(pausedUntil)} · click to resume`} />
+                              </button>
+                            ) : (
+                              <button type="button" aria-expanded={pauseFor === b.id}
+                                onClick={() => {
+                                  const d = new Date(); d.setDate(d.getDate() + 14);
+                                  setPauseDate(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`);
+                                  setPauseFor(pauseFor === b.id ? null : b.id);
+                                }}
+                                className={iconBtn} style={{ color: "#6b7280" }}>
+                                {PauseIcon}<HoverTip text="Pause follow-ups until a date" />
+                              </button>
+                            )}
+                            {b.gdrive_folder_url ? (
+                              <a href={b.gdrive_folder_url} target="_blank" rel="noopener noreferrer" aria-label={`${b.name} Brand Folder`} className={iconBtn} style={{ color: DARK_TEAL }}>
+                                {BigFolderIcon}<HoverTip text="Open Brand Folder (Google Drive)" alignRight />
+                              </a>
+                            ) : (
+                              <span className={`${iconBtn} group relative`}><span className="opacity-30">{BigFolderIcon}</span><HoverTip text="No Brand Folder link yet" alignRight /></span>
+                            )}
+                            <button type="button" aria-label={`Remove ${b.name} from OB Progress`}
+                              onClick={() => {
+                                if (!window.confirm(`Remove ${b.name} from OB Progress?\n\nIts checklist and notes are kept. You can add it back with + Add Brand.`)) return;
+                                save(b.id, OB_REMOVED_KEY, { done_on: today });
+                              }}
+                              className={`${iconBtn} text-muted-foreground hover:!bg-red-50 hover:text-red-600`}>
+                              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
+                              <HoverTip text="Remove from OB Progress" alignRight />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                      {pauseFor === b.id && (
+                        <tr className="bg-[var(--muted)]">
+                          <td colSpan={6} className="px-3 py-2">
+                            <div className="flex flex-wrap items-center gap-2 text-xs">
+                              <span className="font-medium text-foreground">Pause {b.name} until</span>
+                              <input type="date" autoFocus aria-label={`Pause ${b.name} until`} min={today}
+                                className="h-7 rounded-md px-1.5 text-xs" style={fieldStyle} value={pauseDate} onChange={(e) => setPauseDate(e.target.value)} />
+                              <button type="button" disabled={!pauseDate || pauseDate < today}
+                                onClick={async () => { await save(b.id, OB_PAUSED_KEY, { done_on: pauseDate }); setPauseFor(null); }}
+                                className="h-7 rounded-md px-2.5 font-semibold disabled:opacity-40" style={{ background: DARK_TEAL, color: "#fff" }}>
+                                Pause
+                              </button>
+                              <button type="button" onClick={() => setPauseFor(null)} className="h-7 rounded-md px-2 text-muted-foreground hover:text-foreground">Cancel</button>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                      {editingNotes && (
+                        <tr className="bg-[#f1faf7]">
+                          <td colSpan={6} className="px-3 py-2">
+                            <div className="flex items-center justify-between gap-2 pb-1.5">
+                              <span className="text-xs font-semibold" style={{ color: DARK_TEAL }}>Notes · {b.name}</span>
+                              <button type="button" onMouseDown={(e) => e.preventDefault()}
+                                onClick={() => { saveNote(b.id, OB_BRAND_NOTES_KEY); setNotesId(null); }}
+                                className="rounded-md px-3 py-1 text-xs font-semibold" style={{ background: DARK_TEAL, color: "#fff" }}>
+                                Done
+                              </button>
+                            </div>
+                            <textarea aria-label={`${b.name} notes`} placeholder="Write notes for this brand…" autoFocus
+                              className="min-h-[7rem] w-full resize-y rounded-md px-3 py-2 text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-teal-500"
+                              style={fieldStyle}
+                              value={noteDrafts[nk] ?? rows[nk]?.notes ?? ""}
+                              onChange={(e) => setNoteDrafts((d) => ({ ...d, [nk]: e.target.value }))}
+                              onBlur={() => saveNote(b.id, OB_BRAND_NOTES_KEY)}
+                              onKeyDown={(e) => {
+                                if ((e.key === "Enter" && (e.metaKey || e.ctrlKey)) || e.key === "Escape") { e.preventDefault(); saveNote(b.id, OB_BRAND_NOTES_KEY); setNotesId(null); }
+                              }} />
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
