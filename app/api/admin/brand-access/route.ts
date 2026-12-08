@@ -10,6 +10,17 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
 type Person = { id: string; name: string; email: string | null; role: string };
 
+// People who are on every brand's team and can't be unticked, by login email. Kept out of the code:
+// set ALWAYS_ON_TEAM_EMAILS (comma-separated) in the server environment (Vercel / .env.local).
+const ALWAYS_ON_TEAM_EMAILS = (process.env.ALWAYS_ON_TEAM_EMAILS ?? "")
+  .split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
+
+async function lockedTeamIds(admin: SupabaseClient, teamPeople: { id: string }[]): Promise<string[]> {
+  if (ALWAYS_ON_TEAM_EMAILS.length === 0) return [];
+  const res = await Promise.all(teamPeople.map((p) => admin.auth.admin.getUserById(p.id)));
+  return teamPeople.filter((_, i) => ALWAYS_ON_TEAM_EMAILS.includes((res[i].data?.user?.email ?? "").toLowerCase())).map((p) => p.id);
+}
+
 async function requireAdmin(req: Request) {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
@@ -72,7 +83,8 @@ export async function GET(req: Request) {
       ((links.data ?? []) as { brand_id: string; user_id: string | null }[]).forEach((l) => {
         if (l.user_id && !isTeamRole(roleOf.get(l.user_id))) bump(l.brand_id, "clients");
       });
-      ((team.data ?? []) as { brand_id: string }[]).forEach((t) => bump(t.brand_id, "team"));
+      // Admins always have access, so only reps count toward a brand's team.
+      ((team.data ?? []) as { brand_id: string; user_id: string }[]).forEach((t) => { if (isTeamRole(roleOf.get(t.user_id))) bump(t.brand_id, "team"); });
       return NextResponse.json({ summary, teamTableMissing: !!team.error });
     }
 
@@ -101,7 +113,8 @@ export async function GET(req: Request) {
     const byName = (a: Person, b: Person) => a.name.localeCompare(b.name);
     return NextResponse.json({
       clientIds: ((links.data ?? []) as { user_id: string | null }[]).map((l) => l.user_id).filter((v): v is string => !!v && !isTeamRole(roleOf.get(v))),
-      teamIds: ((team.data ?? []) as { user_id: string }[]).map((t) => t.user_id),
+      teamIds: ((team.data ?? []) as { user_id: string }[]).map((t) => t.user_id).filter((id) => isTeamRole(roleOf.get(id))),
+      lockedIds: await lockedTeamIds(admin, allProfs.filter((p) => p.role === "admin")),
       teamTableMissing: !!team.error,
       owners,
       allClients: people.filter((p) => !isTeamRole(p.role)).sort(byName),
@@ -140,7 +153,8 @@ export async function POST(req: Request) {
     }
 
     // Team: replace the list.
-    const wantTeam = [...new Set(teamIds.filter((id) => isTeamRole(roleOf.get(id))))];
+    const locked = await lockedTeamIds(admin, ((profs ?? []) as { id: string; role: string | null }[]).filter((p) => p.role === "admin"));
+    const wantTeam = [...new Set([...teamIds.filter((id) => isTeamRole(roleOf.get(id))), ...locked])];
     const { error: delT } = await admin.from("brand_team").delete().eq("brand_id", brandId);
     if (delT) return NextResponse.json({ error: delT.message }, { status: 500 });
     if (wantTeam.length) {
