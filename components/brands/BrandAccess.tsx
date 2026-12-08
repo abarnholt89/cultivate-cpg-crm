@@ -15,6 +15,7 @@ type AccessData = {
   owners: Record<string, number>;
   allClients: Person[];
   allTeam: Person[];
+  lockedIds?: string[]; // always on the team, can't be unticked
   teamTableMissing: boolean;
 };
 
@@ -76,10 +77,10 @@ export function BrandAccessPanel({ brandId, brandName, onClose, onSaved }: {
       setClients(new Set(d.clientIds));
       // No team saved yet: suggest the reps who own this brand's retailers.
       if (d.teamIds.length === 0 && Object.keys(d.owners).length > 0) {
-        setTeam(new Set(Object.keys(d.owners).filter((id) => d.allTeam.some((p) => p.id === id))));
+        setTeam(new Set([...Object.keys(d.owners).filter((id) => d.allTeam.some((p) => p.id === id)), ...(d.lockedIds ?? [])]));
         setSuggested(true);
       } else {
-        setTeam(new Set(d.teamIds));
+        setTeam(new Set([...d.teamIds, ...(d.lockedIds ?? [])]));
       }
     })();
     return () => { cancelled = true; };
@@ -102,12 +103,13 @@ export function BrandAccessPanel({ brandId, brandName, onClose, onSaved }: {
     const addC = data.allClients.filter((p) => clients.has(p.id) && !was.has(p.id));
     const delC = data.allClients.filter((p) => !clients.has(p.id) && was.has(p.id));
     const wasT = new Set(data.teamIds);
+    (data.lockedIds ?? []).forEach((id) => wasT.add(id)); // locked people don't count as a change
     const teamChanged = team.size !== wasT.size || [...team].some((id) => !wasT.has(id));
     return { addC, delC, teamChanged };
   }, [data, clients, team]);
   const dirty = changes.addC.length > 0 || changes.delC.length > 0 || changes.teamChanged;
   // Saving a team hides the brand from reps who aren't on it — flag retailer owners being left off.
-  const ownersLeftOff = data && team.size > 0
+  const ownersLeftOff = data && data.allTeam.some((p) => p.role === "rep" && team.has(p.id))
     ? data.allTeam.filter((p) => p.role === "rep" && data.owners[p.id] && !team.has(p.id))
     : [];
 
@@ -132,9 +134,10 @@ export function BrandAccessPanel({ brandId, brandName, onClose, onSaved }: {
     }
   }
 
-  const row = (p: Person, checked: boolean, onChange: () => void, extra?: React.ReactNode) => (
-    <label key={p.id} className="flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-sm hover:bg-black/5">
-      <input type="checkbox" className="h-4 w-4 shrink-0" style={{ accentColor: DARK_TEAL }} checked={checked} onChange={onChange} />
+  const row = (p: Person, checked: boolean, onChange: () => void, extra?: React.ReactNode, locked = false) => (
+    <label key={p.id} className={`flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm ${locked ? "cursor-default" : "cursor-pointer hover:bg-black/5"}`}
+      title={locked ? "Always on every brand's team" : undefined}>
+      <input type="checkbox" className="h-4 w-4 shrink-0 disabled:opacity-60" style={{ accentColor: DARK_TEAL }} checked={checked} disabled={locked} onChange={onChange} />
       <span className="min-w-0 flex-1">
         <span className="block truncate font-medium text-foreground">{p.name}</span>
         {p.email && p.email !== p.name && <span className="block truncate text-[11px] text-muted-foreground">{p.email}</span>}
@@ -183,21 +186,21 @@ export function BrandAccessPanel({ brandId, brandName, onClose, onSaved }: {
               <div className="flex items-start justify-between gap-2 px-3 py-2" style={{ background: "#CCFBF1", color: DARK_TEAL }}>
                 <div>
                   <div className="text-sm font-semibold">Team on this brand · {team.size}</div>
-                  <div className="text-[11px]">Who works this brand. With nobody ticked, every rep can see it.</div>
+                  <div className="text-[11px]">Who works this brand. With no reps ticked, every rep can see it.</div>
                 </div>
                 <div className="flex shrink-0 items-center gap-1 pt-0.5 text-xs font-semibold">
                   <button type="button" onClick={() => setTeam(new Set(data.allTeam.map((p) => p.id)))}
                     className="rounded px-2 py-0.5 hover:bg-white/60" style={{ border: `1px solid ${DARK_TEAL}` }}>All</button>
-                  <button type="button" onClick={() => setTeam(new Set())}
+                  <button type="button" onClick={() => setTeam(new Set(data.lockedIds ?? []))}
                     className="rounded px-2 py-0.5 hover:bg-white/60" style={{ border: `1px solid ${DARK_TEAL}` }}>None</button>
                 </div>
               </div>
               {data.teamTableMissing && (
                 <p className="mx-2 mt-2 rounded-md px-2 py-1.5 text-xs" style={{ background: "#fff7e6", color: "#6b4a00" }}>Run the Brand Access SQL in Supabase before saving the team.</p>
               )}
-              {team.size > 0 && (
+              {data.allTeam.some((p) => p.role === "rep" && team.has(p.id)) && (
                 <p className="mx-2 mt-2 rounded-md px-2 py-1.5 text-xs" style={{ background: "#f1faf7", color: DARK_TEAL }}>
-                  Only ticked reps will see this brand. Untick everyone to open it to the whole team again.
+                  Only ticked reps will see this brand. Untick every rep to open it to the whole team again.
                 </p>
               )}
               {ownersLeftOff.length > 0 && (
@@ -215,11 +218,18 @@ export function BrandAccessPanel({ brandId, brandName, onClose, onSaved }: {
                 </p>
               )}
               <div className="px-1 py-2">
-                {data.allTeam.map((p) => row(p, team.has(p.id), () => setTeam((s) => toggle(s, p.id)),
-                  <span className="flex shrink-0 items-center gap-1">
-                    {data.owners[p.id] ? <span className="rounded-full px-1.5 py-px text-[10px] font-semibold" style={{ background: "#e3f8f0", color: DARK_TEAL }}>owns {data.owners[p.id]} retailer{data.owners[p.id] === 1 ? "" : "s"}</span> : null}
-                    <span className="rounded px-1 text-[10px] uppercase text-muted-foreground">{p.role}</span>
-                  </span>))}
+                {data.allTeam
+                  .slice()
+                  .sort((a, b) => Number((data.lockedIds ?? []).includes(b.id)) - Number((data.lockedIds ?? []).includes(a.id)))
+                  .map((p) => {
+                    const locked = (data.lockedIds ?? []).includes(p.id);
+                    return row(p, locked || team.has(p.id), () => { if (!locked) setTeam((s) => toggle(s, p.id)); },
+                      <span className="flex shrink-0 items-center gap-1">
+                        {locked && <span className="rounded-full px-1.5 py-px text-[10px] font-semibold" style={{ background: DARK_TEAL, color: MINT }}>Always on the team</span>}
+                        {data.owners[p.id] ? <span className="rounded-full px-1.5 py-px text-[10px] font-semibold" style={{ background: "#e3f8f0", color: DARK_TEAL }}>owns {data.owners[p.id]} retailer{data.owners[p.id] === 1 ? "" : "s"}</span> : null}
+                        <span className="rounded px-1 text-[10px] uppercase text-muted-foreground">{p.role}</span>
+                      </span>, locked);
+                  })}
               </div>
             </section>
           </div>

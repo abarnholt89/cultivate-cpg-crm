@@ -23,11 +23,17 @@ export async function getBlockedBrandIds(): Promise<Set<string>> {
     cached = { uid, blocked: new Set(), at: Date.now() };
     return cached.blocked;
   }
-  const { data, error } = await supabase.from("brand_team").select("brand_id,user_id");
+  const [{ data, error }, { data: admins }] = await Promise.all([
+    supabase.from("brand_team").select("brand_id,user_id"),
+    supabase.from("profiles").select("id").eq("role", "admin"),
+  ]);
   if (error) return new Set(); // table missing / not readable: hide nothing
+  // Admins always have access, so a brand only counts as restricted when reps are on its team.
+  const adminIds = new Set(((admins ?? []) as { id: string }[]).map((a) => a.id));
   const withTeam = new Set<string>();
   const mine = new Set<string>();
   for (const r of (data ?? []) as { brand_id: string; user_id: string }[]) {
+    if (adminIds.has(r.user_id)) continue;
     withTeam.add(r.brand_id);
     if (r.user_id === uid) mine.add(r.brand_id);
   }
