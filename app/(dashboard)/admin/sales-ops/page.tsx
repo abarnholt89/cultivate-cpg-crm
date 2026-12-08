@@ -103,6 +103,7 @@ async function loadUpdates() {
 export default function SalesOpsPage() {
   const router = useRouter();
   const [authorized, setAuthorized] = useState(false);
+  const [repView, setRepView] = useState(false); // reps: OB Progress only, view only
   const [me, setMe] = useState<Person | null>(null);
   const [admins, setAdmins] = useState<Person[]>([]);
   const [brands, setBrands] = useState<BrandOption[]>([]);
@@ -147,8 +148,26 @@ export default function SalesOpsPage() {
       const uid = authData?.user?.id;
       if (!uid) { router.replace("/login"); return; }
       const { data: profile } = await supabase.from("profiles").select("role").eq("id", uid).maybeSingle();
-      if ((profile as { role: Role } | null)?.role !== "admin") { router.replace("/brands"); return; }
+      const myRole = (profile as { role: Role } | null)?.role;
+      if (myRole !== "admin" && myRole !== "rep") { router.replace("/brands"); return; }
       setAuthorized(true);
+      if (myRole === "rep") {
+        // Reps see OB Progress only, read-only (no tasks/updates).
+        setRepView(true);
+        const [brandsRes, ob] = await Promise.all([
+          supabase.from("brands").select("id,name,gdrive_folder_url,created_at").eq("archived", false).order("name"),
+          supabase.from("brand_onboarding_checklist")
+            .select("brand_id,item_key,done_on,notes,updated_by,updated_at,updater:profiles!brand_onboarding_checklist_updated_by_fkey(full_name)"),
+        ]);
+        setBrands((brandsRes.data ?? []) as BrandOption[]);
+        setObError(ob.error?.message ?? "");
+        const obMap: Record<string, ObRow> = {};
+        ((ob.data ?? []) as unknown as ObRow[]).forEach((r) => { obMap[obKey(r)] = r; });
+        setObRows(obMap);
+        setMe({ id: uid, full_name: authData.user?.email ?? "Me", role: "rep" });
+        setLoading(false);
+        return;
+      }
       const [brandsRes, adminsRes] = await Promise.all([
         supabase.from("brands").select("id,name,gdrive_folder_url,created_at").eq("archived", false).order("name"),
         // Only admins can open Sales Ops, so tasks are assigned between admins.
@@ -163,6 +182,21 @@ export default function SalesOpsPage() {
   }, [router]);
 
   if (!authorized || !me) return <div className="p-6 text-sm text-muted-foreground">Loading…</div>;
+
+  if (repView) {
+    return (
+      <div className="space-y-6 p-6">
+        <div>
+          <h1 className="text-3xl font-bold text-foreground">OB Progress</h1>
+          <p className="mt-1 text-muted-foreground">View only. Ask an admin to make changes.</p>
+        </div>
+        {loading ? <p className="text-sm text-muted-foreground">Loading…</p> : (
+          <ObProgress brands={brands} me={me} rows={obRows} setRows={setObRows} loadError={obError}
+            checklistId={checklistId} setChecklistId={setChecklistId} readOnly />
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6 p-6">
@@ -1153,7 +1187,8 @@ function HoverTip({ text, alignRight }: { text: string; alignRight?: boolean }) 
 }
 
 // "OB Progress": brands added since OB_START, newest first, with their Brand Folder link.
-function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChecklistId }: {
+function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChecklistId, readOnly = false }: {
+  readOnly?: boolean; // reps: can look, can't change anything
   checklistId: string | null;
   setChecklistId: (id: string | null) => void;
   brands: BrandOption[];
@@ -1248,6 +1283,7 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
 
   // Save one item. Optimistic; puts the old value back if the save fails.
   async function save(brandId: string, itemKey: string, patch: Partial<Pick<ObRow, "done_on" | "notes">>) {
+    if (readOnly) return;
     const k = `${brandId}|${itemKey}`;
     const before = rows[k];
     const next: ObRow = {
@@ -1334,12 +1370,12 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
           <div className="text-2xl font-semibold">OB Progress</div>
           <div className="text-xs opacity-80">Brands added since {fmtDay(OB_START)}, plus any added here.</div>
         </div>
-        <button type="button" onClick={() => { setAddOpen(true); setAddQuery(""); }}
+        {!readOnly && <button type="button" onClick={() => { setAddOpen(true); setAddQuery(""); }}
           className="ml-auto inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium transition hover:bg-white/20"
           style={{ background: "rgba(255,255,255,0.10)", border: "1px solid rgba(255,255,255,0.25)", color: "#fff" }}>
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke={MINT} strokeWidth="2.8" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
           Add Brand
-        </button>
+        </button>}
         <div className="relative w-full sm:w-64">
           <svg className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#123b52" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
             <circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" />
@@ -1517,7 +1553,11 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
                           </div>
                         </td>
                         <td className="px-3 py-2 align-middle whitespace-nowrap">
-                          {kickoffEdit === b.id ? (
+                          {readOnly ? (
+                            <span className="text-xs" style={{ color: k ? (dayDiff(todayStr, k) < 0 && !isDone(b.id) ? "#b91c1c" : DARK_TEAL) : "var(--muted-foreground)" }}>
+                              {k ? fmtDay(k) : "—"}
+                            </span>
+                          ) : kickoffEdit === b.id ? (
                             <input type="date" autoFocus aria-label={`${b.name} kick off date`} className="h-7 rounded-md px-1.5 text-xs" style={fieldStyle}
                               value={k ?? ""} onBlur={() => setKickoffEdit(null)}
                               onChange={(e) => save(b.id, OB_KICKOFF_KEY, { done_on: e.target.value || null })} />
@@ -1532,8 +1572,9 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
                         <td className="px-3 py-2 align-middle text-xs text-muted-foreground whitespace-nowrap">{fmtDay(obStartOf(b, rows))}</td>
                         <td className="px-3 py-2 align-middle">
                           <button type="button" onClick={() => { if (notesId && notesId !== b.id) saveNote(notesId, OB_BRAND_NOTES_KEY); setNotesId(editingNotes ? null : b.id); }}
-                            title={note ? note : "Add notes"} className={`block w-full truncate text-left text-xs hover:underline ${note ? "text-foreground" : "text-muted-foreground italic"}`}>
-                            {note || "Add notes…"}
+                            disabled={readOnly && !note}
+                            title={note ? note : readOnly ? "No notes" : "Add notes"} className={`block w-full truncate text-left text-xs enabled:hover:underline ${note ? "text-foreground" : "text-muted-foreground italic"}`}>
+                            {note || (readOnly ? "No notes" : "Add notes…")}
                           </button>
                         </td>
                         <td className="px-2 py-1.5 align-middle">
@@ -1547,6 +1588,7 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
                                 Needed ({needed})<HoverTip text="See what's still needed, with notes" />
                               </button>
                             )}
+                            {!readOnly && (<>
                             <button type="button" aria-pressed={pushed}
                               onClick={() => {
                                 if (pushed && !window.confirm(`Undo the Brand Lead push for ${b.name}?`)) return;
@@ -1570,6 +1612,7 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
                                 {PauseIcon}<HoverTip text="Pause follow-ups until a date" />
                               </button>
                             )}
+                            </>)}
                             {b.gdrive_folder_url ? (
                               <a href={b.gdrive_folder_url} target="_blank" rel="noopener noreferrer" aria-label={`${b.name} Brand Folder`} className={iconBtn} style={{ color: DARK_TEAL }}>
                                 {BigFolderIcon}<HoverTip text="Open Brand Folder (Google Drive)" alignRight />
@@ -1577,7 +1620,7 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
                             ) : (
                               <span className={`${iconBtn} group relative`}><span className="opacity-30">{BigFolderIcon}</span><HoverTip text="No Brand Folder link yet" alignRight /></span>
                             )}
-                            <button type="button" aria-label={`Remove ${b.name} from OB Progress`}
+                            {!readOnly && <button type="button" aria-label={`Remove ${b.name} from OB Progress`}
                               onClick={() => {
                                 if (!window.confirm(`Remove ${b.name} from OB Progress?\n\nIts checklist and notes are kept. You can add it back with + Add Brand.`)) return;
                                 save(b.id, OB_REMOVED_KEY, { done_on: today });
@@ -1585,11 +1628,11 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
                               className={`${iconBtn} text-muted-foreground hover:!bg-red-50 hover:text-red-600`}>
                               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
                               <HoverTip text="Remove from OB Progress" alignRight />
-                            </button>
+                            </button>}
                           </div>
                         </td>
                       </tr>
-                      {pauseFor === b.id && (
+                      {pauseFor === b.id && !readOnly && (
                         <tr className="bg-[var(--muted)]">
                           <td colSpan={6} className="px-3 py-2">
                             <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -1606,7 +1649,18 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
                           </td>
                         </tr>
                       )}
-                      {editingNotes && (
+                      {editingNotes && readOnly && (
+                        <tr className="bg-[#f1faf7]">
+                          <td colSpan={6} className="px-3 py-2">
+                            <div className="flex items-center justify-between gap-2 pb-1.5">
+                              <span className="text-xs font-semibold" style={{ color: DARK_TEAL }}>Notes · {b.name}</span>
+                              <button type="button" onClick={() => setNotesId(null)} className="rounded-md px-3 py-1 text-xs font-semibold" style={{ background: DARK_TEAL, color: "#fff" }}>Close</button>
+                            </div>
+                            <div className="whitespace-pre-wrap break-words rounded-md px-3 py-2 text-sm leading-relaxed" style={fieldStyle}>{note}</div>
+                          </td>
+                        </tr>
+                      )}
+                      {editingNotes && !readOnly && (
                         <tr className="bg-[#f1faf7]">
                           <td colSpan={6} className="px-3 py-2">
                             <div className="flex items-center justify-between gap-2 pb-1.5">
@@ -1653,14 +1707,14 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
                     ? { border: "1px solid #9ca3af", background: "#d1d5db", borderLeft: "4px solid #4b5563", filter: "grayscale(1)" }
                     : { border: "1px solid var(--border)", background: "var(--card)", borderLeft: `4px solid ${tier ? TIERS[tier.tier].color : MINT}` }}>
                   <div className="relative flex items-center gap-3 pr-6">
-                    <button type="button" title="Remove from OB Progress" aria-label={`Remove ${b.name} from OB Progress`}
+                    {!readOnly && <button type="button" title="Remove from OB Progress" aria-label={`Remove ${b.name} from OB Progress`}
                       onClick={() => {
                         if (!window.confirm(`Remove ${b.name} from OB Progress?\n\nIts checklist and notes are kept. You can add it back with + Add Brand.`)) return;
                         save(b.id, OB_REMOVED_KEY, { done_on: today });
                       }}
                       className="absolute -right-1 -top-1 flex h-6 w-6 items-center justify-center rounded-full text-muted-foreground transition hover:bg-red-50 hover:text-red-600">
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
-                    </button>
+                    </button>}
                     <ProgressRing pct={p} label={`${b.name} onboarding progress`} />
                     <div className="min-w-0">
                       <Link href={`/brands/${b.id}`} className="block text-xl font-semibold leading-tight text-foreground truncate hover:underline" title={b.name}>
@@ -1698,7 +1752,8 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
                     {(() => {
                       // Kick off as a chip ("Kick off Dec 12 · in 5 days"); click to change the date.
                       const k = kickoffOf(b.id);
-                      if (kickoffEdit === b.id || !k) {
+                      if (readOnly && !k) return <span className="text-xs text-muted-foreground">No kick off date</span>;
+                      if (!k || (!readOnly && kickoffEdit === b.id)) {
                         return (
                           <label className="flex items-center gap-2 text-xs text-muted-foreground">
                             <span className="font-medium whitespace-nowrap">Kick Off Date</span>
@@ -1717,7 +1772,7 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
                         ? (done ? { background: "#f3f4f6", color: "#4b5563" } : { background: "#fee2e2", color: "#b91c1c" })
                         : d <= 7 ? { background: "#dbeafe", color: "#1d4ed8" } : { background: "var(--muted)", color: "var(--foreground)" };
                       return (
-                        <button type="button" onClick={() => setKickoffEdit(b.id)} title="Change Kick Off Date"
+                        <button type="button" onClick={() => { if (!readOnly) setKickoffEdit(b.id); }} title={readOnly ? "Kick Off Date" : "Change Kick Off Date"} disabled={readOnly}
                           className="inline-flex w-fit items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition hover:opacity-85" style={style}>
                           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                             <rect x="3" y="5" width="18" height="16" rx="2" /><path d="M16 3v4M8 3v4M3 11h18" />
@@ -1731,6 +1786,22 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
                       const nk = `${b.id}|${OB_BRAND_NOTES_KEY}`;
                       const note = rows[nk]?.notes?.trim() ?? "";
                       const close = () => { saveNote(b.id, OB_BRAND_NOTES_KEY); setNotesId(null); };
+                      if (editingNotes && readOnly) {
+                        return (
+                          <div className="flex flex-1 flex-col gap-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-medium text-muted-foreground">Notes</span>
+                              <button type="button" onClick={() => setNotesId(null)}
+                                className="rounded-md px-3 py-1 text-xs font-semibold" style={{ background: DARK_TEAL, color: "#fff" }}>
+                                Close
+                              </button>
+                            </div>
+                            <div className="min-h-[8rem] flex-1 whitespace-pre-wrap break-words rounded-md px-3 py-2 text-sm leading-relaxed" style={fieldStyle}>
+                              {note || <span className="italic text-muted-foreground">No notes.</span>}
+                            </div>
+                          </div>
+                        );
+                      }
                       if (editingNotes) {
                         const dirty = noteDrafts[nk] !== undefined && (noteDrafts[nk].trim() || null) !== (rows[nk]?.notes ?? null);
                         return (
@@ -1759,7 +1830,8 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
                         );
                       }
                       return (
-                        <button type="button" onClick={() => { if (notesId && notesId !== b.id) saveNote(notesId, OB_BRAND_NOTES_KEY); setNotesId(b.id); }} title={note ? "Expand notes" : "Add notes"}
+                        <button type="button" disabled={readOnly && !note}
+                          onClick={() => { if (notesId && notesId !== b.id) saveNote(notesId, OB_BRAND_NOTES_KEY); setNotesId(b.id); }} title={note ? "Expand notes" : readOnly ? "No notes" : "Add notes"}
                           className="flex flex-1 min-h-[6rem] w-full flex-col items-stretch justify-start overflow-hidden rounded-md px-2.5 py-2 text-left text-sm leading-snug transition hover:opacity-85"
                           style={fieldStyle}>
                           <span className="flex items-center justify-between gap-2 text-xs font-medium text-muted-foreground">
@@ -1769,7 +1841,7 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
                             </svg>
                           </span>
                           <span className={`mt-1 block line-clamp-4 whitespace-pre-wrap break-words ${note ? "text-foreground" : "text-muted-foreground italic"}`}>
-                            {note || "Add notes…"}
+                            {note || (readOnly ? "No notes" : "Add notes…")}
                           </span>
                         </button>
                       );
@@ -1811,6 +1883,12 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
                       className="flex h-9 w-9 items-center justify-center rounded-full transition hover:bg-[var(--muted)]" style={{ color: DARK_TEAL }}>
                       {BigChecklistIcon}
                     </button>
+                    {readOnly ? (pushed && (
+                      <span className="inline-flex h-8 items-center gap-1 rounded-full px-3 text-xs font-semibold"
+                        style={{ background: TIERS[3].bg, color: TIERS[3].color, border: `1px solid ${TIERS[3].color}` }}>
+                        {PushIcon} Pushed
+                      </span>
+                    )) : (<>
                     <button type="button"
                       title={pushed ? "Pushed to Brand Lead. Click to undo." : "Push with Brand Lead"}
                       onClick={() => {
@@ -1847,6 +1925,7 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
                         Pause
                       </button>
                     )}
+                    </>)}
                     {b.gdrive_folder_url ? (
                       <a href={b.gdrive_folder_url} target="_blank" rel="noopener noreferrer" title="Brand Folder (Google Drive)"
                         aria-label={`${b.name} Brand Folder`}
@@ -1954,7 +2033,13 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
                   )}
                 </div>
               </SheetHeader>
-              {(() => {
+              {readOnly && (
+                <div className="px-4 py-2 text-xs font-medium" style={{ borderBottom: "1px solid var(--border)", background: "var(--muted)", color: DARK_TEAL }}>
+                  View only. Ask an admin to tick items or edit notes.
+                </div>
+              )}
+              <fieldset disabled={readOnly} className="contents">
+              {!readOnly && (() => {
                 const notDone = OB_ITEMS.filter((it) => !rows[`${cb.id}|${it.key}`]?.done_on).map((it) => it.key);
                 const doneNotMoved = OB_ITEMS.filter((it) => rows[`${cb.id}|${it.key}`]?.done_on && !rows[`${cb.id}|${xferKey(it.key)}`]?.done_on).map((it) => it.key);
                 const anyDone = notDone.length < OB_ITEMS.length;
@@ -1998,7 +2083,7 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
                       <th className="px-2 py-1.5 align-middle text-left font-bold w-36 leading-tight" title="Transferred to the Master Copy or the Hub">
                         Transferred<span className="block text-[10px] font-medium opacity-75">Master Copy / Hub</span>
                       </th>
-                      <th className={`py-1.5 align-middle text-left font-bold ${notesOpen ? "px-3 w-[30%]" : "px-1 w-20"}`}>
+                      <th className={`py-1.5 align-middle text-left font-bold ${notesOpen || readOnly ? "px-3 w-[30%]" : "px-1 w-20"}`}>
                         <button type="button" onClick={() => setNotesOpen(!notesOpen)} aria-expanded={notesOpen}
                           title={notesOpen ? "Collapse notes" : "Expand notes"}
                           className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-black/5">
@@ -2057,7 +2142,7 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
                               );
                             })()}
                           </td>
-                          {!notesOpen ? (
+                          {!notesOpen && !readOnly ? (
                             <td className="px-1 py-1 align-middle">
                               {/* Collapsed: an icon shows there's a note (hover to read); click to open the Notes column. */}
                               <button type="button" onClick={() => setNotesOpen(true)}
@@ -2074,6 +2159,8 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
                             {(() => {
                               const val = noteDrafts[k] ?? r?.notes ?? "";
                               const saved = r?.notes ?? "";
+                              // View only: the full note as plain text.
+                              if (readOnly) return <div className="whitespace-pre-wrap break-words text-xs text-foreground">{saved || <span className="text-muted-foreground">—</span>}</div>;
                               // Collapsed: first line + how much more; click to open and edit.
                               if (saved && !openNoteKeys.has(k) && noteDrafts[k] === undefined) {
                                 const lines = saved.split("\n").filter((l) => l.trim());
@@ -2121,6 +2208,7 @@ function ObProgress({ brands, me, rows, setRows, loadError, checklistId, setChec
                   </tbody>
                 </table>
               </div>
+              </fieldset>
             </>
           )}
         </SheetContent>
