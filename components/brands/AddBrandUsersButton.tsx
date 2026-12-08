@@ -80,7 +80,7 @@ export default function AddBrandUsersButton({ brandId, brandName }: { brandId: s
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <circle cx="9" cy="8" r="4" /><path d="M2 21a7 7 0 0 1 14 0" /><path d="M19 8v6M16 11h6" />
         </svg>
-        <span role="tooltip" className="pointer-events-none absolute left-1/2 top-full z-40 mt-1.5 -translate-x-1/2 whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-medium opacity-0 shadow-md transition-opacity group-hover:opacity-100" style={{ background: "#0f2f42", color: "#fff" }}>Add user</span>
+        <span role="tooltip" className="pointer-events-none absolute left-1/2 bottom-full z-40 mb-1.5 -translate-x-1/2 whitespace-nowrap rounded-md px-2 py-1 text-xs font-semibold opacity-0 shadow-lg transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" style={{ background: "#fff", color: "#123b52", border: "1px solid #78f5cd" }}>Add user</span>
       </button>
 
       {open && (
