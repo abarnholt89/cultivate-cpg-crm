@@ -157,14 +157,9 @@ export function retailerTourSteps(): TourStep[] {
       body: "One box per category: pick where the account stands (e.g. Awaiting Submission, In Process, Under Review, Active), add a submitted date and notes, then click that box's Save.",
     },
     {
-      target: "rc-authorized",
-      title: "Authorized Items (notes)",
-      body: "A quick cheat sheet of what's authorized here, e.g. “4 SKUs: Original, Maple…”. Only the team sees it. The APL is still the official list.",
-    },
-    {
       target: "rc-save",
-      title: "Save Calendar Changes",
-      body: "Saves anything on the card that isn't saved yet — especially the Authorized Items notes.",
+      title: "Save all changes",
+      body: "Turns mint and shows a number when something on this card isn't saved yet — click it to save every box at once. Grey “✓ All changes saved” means you're done.",
     },
     {
       target: "rc-actions",

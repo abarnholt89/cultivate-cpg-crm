@@ -304,6 +304,10 @@ function BrandRetailersInner() {
   const [brand, setBrand] = useState<Brand | null>(null);
   const [retailers, setRetailers] = useState<Retailer[]>([]);
   const [pipelineMap, setPipelineMap] = useState<Record<string, PipelineRow[]>>({});
+  // "Save all changes": what each Account Status box looked like when last loaded/saved,
+  // so the card knows which boxes have unsaved edits. Key: `${retailerId}|${category}`.
+  const [savedRowSig, setSavedRowSig] = useState<Record<string, string>>({});
+  const [savingAll, setSavingAll] = useState<string | null>(null); // retailer id being saved
   // retailer_id → count of pending retailer-reply reviews for this brand.
   // Populated once on load. Drives the orange badge on each card that deep-
   // links to the single-retailer detail page where the rep can approve.
@@ -355,7 +359,7 @@ function BrandRetailersInner() {
   // Retailers whose card shows all messages inline ("See more").
   // Activity feed filter per retailer card ("All Activity" dropdown).
   const [activityFilter, setActivityFilter] = useState<Record<string, ActivityFilter>>({});
-  // Branded "Saved" popup after Save Calendar Changes (retailer id, auto-closes after two seconds).
+  // Branded "Saved" popup after Save all changes (retailer id, auto-closes after two seconds).
   const [savedPopupFor, setSavedPopupFor] = useState<string | null>(null);
   const savedPopupTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   function showSavedPopup(retailerId: string) {
@@ -607,6 +611,11 @@ function BrandRetailersInner() {
         });
       });
       setPipelineMap(nextPipelineMap);
+      {
+        const sigs: Record<string, string> = {};
+        Object.entries(nextPipelineMap).forEach(([rid, rows]) => rows.forEach((pr) => { sigs[rowSigKey(rid, pr)] = rowSig(pr); }));
+        setSavedRowSig(sigs);
+      }
 
       const { data: calendarData, error: calendarError } = await supabase
         .from("brand_category_review_view")
@@ -934,14 +943,6 @@ function BrandRetailersInner() {
     };
   }
 
-  // Update a field on the primary (first) row — used for authorized_items_note
-  function updateLocal(retailerId: string, patch: Partial<PipelineRow>) {
-    setPipelineMap((prev) => {
-      const rows = prev[retailerId] ?? [defaultPipelineRow(retailerId)];
-      return { ...prev, [retailerId]: rows.map((r, i) => i === 0 ? { ...r, ...patch } : r) };
-    });
-  }
-
   // Update a specific row by id
   function updateLocalRow(retailerId: string, rowId: string | undefined, patch: Partial<PipelineRow>) {
     setPipelineMap((prev) => {
@@ -961,9 +962,40 @@ function BrandRetailersInner() {
   }
 
   // Save a single brand_retailer_timing row (account_status, submitted_date, etc.)
-  async function saveRow(retailerId: string, pRow: PipelineRow) {
+  const rowSigKey = (retailerId: string, pRow: PipelineRow) => `${retailerId}|${pRow.universal_category ?? ""}`;
+  const rowSig = (pRow: PipelineRow) =>
+    JSON.stringify([pRow.account_status, pRow.schedule_mode, pRow.submitted_date ?? null, pRow.submitted_notes ?? null, pRow.notes ?? null]);
+  const markRowsSaved = (retailerId: string, rows: PipelineRow[]) =>
+    setSavedRowSig((prev) => {
+      const next = { ...prev };
+      rows.forEach((pr) => { next[rowSigKey(retailerId, pr)] = rowSig(pr); });
+      return next;
+    });
+  // Boxes on this card with edits that haven't been saved yet.
+  const unsavedRows = (retailerId: string) =>
+    (pipelineMap[retailerId] ?? []).filter((pr) => savedRowSig[rowSigKey(retailerId, pr)] !== undefined && savedRowSig[rowSigKey(retailerId, pr)] !== rowSig(pr));
+
+  // Save every unsaved box on the card (plus anything staged for the calendar), then show "Saved".
+  async function saveAllChanges(retailerId: string) {
+    setSavingAll(retailerId);
+    try {
+      for (const pr of unsavedRows(retailerId)) {
+        if (!(await saveRow(retailerId, pr))) return;
+      }
+      const hasCalendarEdits =
+        (calendarMap[retailerId] ?? []).some((rv) => pendingDateEdits[rowKey(rv.retailer_name, rv.universal_category, rv.retailer_category_review_name)]) ||
+        (pendingManualReviews[retailerId]?.length ?? 0) > 0;
+      if (hasCalendarEdits && !(await save(retailerId))) return;
+      setStatus("");
+      showSavedPopup(retailerId);
+    } finally {
+      setSavingAll(null);
+    }
+  }
+
+  async function saveRow(retailerId: string, pRow: PipelineRow): Promise<boolean> {
     const saveKey = pRow.id ?? `default-${retailerId}-${pRow.universal_category ?? "none"}`;
-    const fail = (msg: string) => { setRowSaveState((prev) => ({ ...prev, [saveKey]: msg })); setStatus(msg); };
+    const fail = (msg: string) => { setRowSaveState((prev) => ({ ...prev, [saveKey]: msg })); setStatus(msg); return false; };
     setRowSaveState((prev) => ({ ...prev, [saveKey]: "saving" }));
     setStatus("");
 
@@ -984,9 +1016,9 @@ function BrandRetailersInner() {
         })
         .eq("id", pRow.id)
         .select("id");
-      if (error) { fail(error.message); return; }
+      if (error) return fail(error.message);
       // An update blocked by database permissions returns no error, just no rows.
-      if (!updated || updated.length === 0) { fail("Not saved: you don't have permission to change this status."); return; }
+      if (!updated || updated.length === 0) return fail("Not saved: you don't have permission to change this status.");
     } else {
       const { data: inserted, error } = await supabase
         .from("brand_retailer_timing")
@@ -1004,7 +1036,7 @@ function BrandRetailersInner() {
         }, { onConflict: "brand_id,retailer_id,universal_category" })
         .select("id")
         .single();
-      if (error) { fail(error.message); return; }
+      if (error) return fail(error.message);
       if (inserted?.id) {
         setPipelineMap((prev) => {
           const rows = prev[retailerId] ?? [];
@@ -1022,6 +1054,8 @@ function BrandRetailersInner() {
 
     setRowSaveState((prev) => ({ ...prev, [saveKey]: "saved" }));
     setTimeout(() => setRowSaveState((prev) => (prev[saveKey] === "saved" ? { ...prev, [saveKey]: "" } : prev)), 2500);
+    markRowsSaved(retailerId, [pRow]);
+    return true;
   }
 
   // Save authorized_items_note + date overrides + manual reviews (non-pipeline fields)
@@ -1049,6 +1083,7 @@ function BrandRetailersInner() {
         if (error) { setStatus(error.message); return false; }
       }
     }
+    markRowsSaved(retailerId, pRows.filter((pr) => pr.id));
 
     // Save any pending date overrides for this retailer's category review rows
     const reviewRows = calendarMap[retailerId] ?? [];
@@ -2259,7 +2294,7 @@ function BrandRetailersInner() {
                       ].filter(Boolean).join("  |  ")}
                     </div>
 
-                    {/* Account Status (two per line), then Authorized Items notes below it (team only) */}
+                    {/* Account Status (two per line) */}
                     <div className="grid grid-cols-1 gap-3">
                       <div data-tour="rc-status" className="rounded-xl p-3 space-y-2 min-w-0 h-full" style={{ border: "1px solid var(--border)" }}>
                         <div className="text-sm font-semibold" style={{ color: "var(--foreground)" }}>Account Status</div>
@@ -2389,25 +2424,6 @@ function BrandRetailersInner() {
                           </div>
                         )}
                       </div>
-                      {isRepOrAdmin && (
-                      <div data-tour="rc-authorized" className="rounded-xl p-3 space-y-1.5 min-w-0 h-full" style={{ border: "1px solid var(--border)", background: "var(--muted)" }}>
-                        <div className="text-sm font-semibold" style={{ color: "var(--foreground)" }}>Authorized Items (notes)</div>
-                        {isRepOrAdmin ? (
-                          <textarea
-                            className="w-full text-sm bg-transparent resize-none focus:outline-none"
-                            style={{ color: "var(--foreground)", minHeight: "2.5rem" }}
-                            rows={2}
-                            value={row.authorized_items_note ?? ""}
-                            placeholder="e.g., 4 SKUs: Original, Salted Caramel, Maple, Vanilla — cheat sheet, see APL file for official list"
-                            onChange={(e) => updateLocal(r.id, { authorized_items_note: e.target.value || null })}
-                          />
-                        ) : (
-                          <div className="text-sm font-medium" style={{ color: row.authorized_items_note ? "var(--foreground)" : "var(--muted-foreground)" }}>
-                            {row.authorized_items_note || "No notes yet"}
-                          </div>
-                        )}
-                      </div>
-                      )}
                     </div>
 
                     {hasLegacyNotes ? (
@@ -2425,13 +2441,24 @@ function BrandRetailersInner() {
                     {/* Save (rep/admin) */}
                     {isRepOrAdmin && (
                       <div className="pt-1" data-tour="rc-save">
-                        <button
-                            className="px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap"
-                            style={{ background: "var(--sidebar)", color: "var(--sidebar-foreground)" }}
-                            onClick={async () => { if (await save(r.id)) { setStatus(""); showSavedPopup(r.id); } }}
-                          >
-                            Save Calendar Changes
-                          </button>
+                        {(() => {
+                          // Smart save: grey "All changes saved" until a box on this card has unsaved edits.
+                          const n = unsavedRows(r.id).length;
+                          const busy = savingAll === r.id;
+                          return n === 0 && !busy ? (
+                            <span className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold whitespace-nowrap"
+                              style={{ background: "var(--muted)", color: "var(--muted-foreground)", border: "1px solid var(--border)" }}>
+                              ✓ All changes saved
+                            </span>
+                          ) : (
+                            <button type="button" disabled={busy} onClick={() => saveAllChanges(r.id)}
+                              title="Save every box on this card that has unsaved edits"
+                              className="rounded-lg px-3.5 py-2 text-xs font-semibold whitespace-nowrap shadow-sm transition hover:opacity-90 disabled:opacity-60"
+                              style={{ background: "#78f5cd", color: "#123b52" }}>
+                              {busy ? "Saving…" : `Save all changes (${n})`}
+                            </button>
+                          );
+                        })()}
                       </div>
                     )}
                   </div>
