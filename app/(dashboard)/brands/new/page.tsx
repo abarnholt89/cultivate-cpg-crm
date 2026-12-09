@@ -67,16 +67,6 @@ export default function NewBrandPage() {
   const [isAdmin, setIsAdmin] = useState(false);
   const [users, setUsers] = useState<UserRow[]>([emptyUser()]);
   const [userResults, setUserResults] = useState<UserResult[] | null>(null);
-  // Automatic GDrive folder (via the OB Brand Requests sheet's script), when it's set up.
-  const [autoFolderReady, setAutoFolderReady] = useState(false);
-  const [autoFolder, setAutoFolder] = useState(true);
-  const [loadingNote, setLoadingNote] = useState("");
-  const [finished, setFinished] = useState(false); // brand created but we stayed to show a problem
-
-  useEffect(() => {
-    fetch("/api/brands/create-folder").then((r) => r.json()).then((d) => setAutoFolderReady(!!d.configured)).catch(() => {});
-  }, []);
-
   useEffect(() => {
     (async () => {
       const { data } = await supabase.auth.getUser();
@@ -140,25 +130,6 @@ export default function NewBrandPage() {
       }
     }
 
-    // Build the brand's GDrive folder from the template (unless a link was pasted).
-    let folderProblem = "";
-    if (autoFolderReady && autoFolder && !folder) {
-      setLoadingNote("Setting up the GDrive folder… this can take about 20 seconds.");
-      const { data: sess } = await supabase.auth.getSession();
-      try {
-        const res = await fetch("/api/brands/create-folder", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Authorization: `Bearer ${sess.session?.access_token ?? ""}` },
-          body: JSON.stringify({ brandId: brand.id }),
-        });
-        const json = await res.json().catch(() => ({}));
-        if (!res.ok || json.error) folderProblem = json.error ?? res.statusText;
-      } catch (e) {
-        folderProblem = e instanceof Error ? e.message : "network error";
-      }
-      setLoadingNote("");
-    }
-
     if (toAdd.length > 0) {
       const { data: sess } = await supabase.auth.getSession();
       try {
@@ -189,11 +160,6 @@ export default function NewBrandPage() {
     }
 
     setLoading(false);
-    if (folderProblem) {
-      setFinished(true);
-      setError(`Brand created, but its GDrive folder wasn't made: ${folderProblem}. Make it from the folder sheet, then add the link with the Brand Folder button on the Brands page.`);
-      return;
-    }
     router.push("/brands");
   }
 
@@ -209,25 +175,6 @@ export default function NewBrandPage() {
         <p className="text-sm" style={{ color: MINT }}>Follow the steps below. Only the brand name is required.</p>
       </div>
 
-      {autoFolderReady ? (
-        <Step n={1} title="GDrive folder" hint="Made for you from the brand folder template when you click Create Brand.">
-          <label className="flex cursor-pointer items-start gap-3 rounded-lg p-3"
-            style={autoFolder && !folderUrl.trim() ? { background: "#e3f8f0", border: `1px solid ${MINT}` } : { border: "1px solid var(--border)" }}>
-            <input type="checkbox" className="mt-0.5" checked={autoFolder} onChange={(e) => setAutoFolder(e.target.checked)} style={{ accentColor: DARK_TEAL }} />
-            <span className="text-sm">
-              <span className="font-semibold" style={{ color: DARK_TEAL }}>Create the GDrive folder automatically</span>
-              <span className="block text-xs text-muted-foreground">Copies the template into Cultivate - Brand Folders, names the files after the brand, and adds a row to the OB Brand Requests sheet.</span>
-            </span>
-          </label>
-          <details className="text-xs" open={!!folderUrl.trim()}>
-            <summary className="cursor-pointer text-muted-foreground hover:text-foreground">Already have a folder? Paste its link instead</summary>
-            <input id="gdrive-folder" type="url" className={`${inputCls} mt-2`} style={inputStyle}
-              placeholder="https://drive.google.com/drive/folders/..."
-              value={folderUrl} onChange={(e) => setFolderUrl(e.target.value)} />
-            {folderUrl.trim() && <p className="mt-1 text-muted-foreground">This link will be used and no new folder will be made.</p>}
-          </details>
-        </Step>
-      ) : (
       <Step n={1} title="Create the brand's GDrive folder"
         hint="Click below to open the folder creator, make the folder, then paste its link here.">
         <a href={GDRIVE_FOLDER_CREATOR_URL} target="_blank" rel="noopener noreferrer"
@@ -241,7 +188,6 @@ export default function NewBrandPage() {
           value={folderUrl} onChange={(e) => setFolderUrl(e.target.value)} />
         <p className="text-xs text-muted-foreground">Optional. Shows as the Brand Folder button next to this brand on the Brands page.</p>
       </Step>
-      )}
 
       <Step n={2} title="Brand name" aside={<span className="text-[11px] font-semibold text-red-600">Required</span>}>
         <input className={inputCls} style={inputStyle} placeholder="e.g., Meiji"
@@ -326,18 +272,16 @@ export default function NewBrandPage() {
 
       {error && <p className="rounded-lg px-3 py-2 text-sm text-red-700" style={{ background: "#fdecec", border: "1px solid #f5c2c2" }}>{error}</p>}
 
-      {loadingNote && <p className="text-sm" style={{ color: DARK_TEAL }}>{loadingNote}</p>}
-
       <div className="flex flex-wrap items-center gap-2 pb-4">
         <button
           onClick={handleCreate}
           className="rounded-lg px-5 py-2.5 text-sm font-semibold shadow-sm transition hover:opacity-90 disabled:opacity-50"
           style={{ background: DARK_TEAL, color: "#fff" }}
-          disabled={loading || !name.trim() || userResults !== null || finished}
+          disabled={loading || !name.trim() || userResults !== null}
         >
           {loading ? "Creating…" : "Create Brand"}
         </button>
-        {userResults !== null || finished ? (
+        {userResults !== null ? (
           <button type="button" onClick={() => router.push("/brands")}
             className="rounded-lg px-4 py-2.5 text-sm" style={{ border: "1px solid var(--border)" }}>
             Go to Brands
