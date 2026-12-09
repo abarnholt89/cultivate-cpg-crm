@@ -17,7 +17,7 @@ type AccessData = {
   allTeam: Person[];
   lockedIds?: string[]; // always on the team, can't be unticked
   teamTableMissing: boolean;
-  teamOnly?: boolean; // "Only reps ticked below" can see the brand
+  teamOnly?: boolean; // "Choose who" (only ticked reps) can see the brand
   modeMissing?: boolean;
 };
 
@@ -158,7 +158,7 @@ export function BrandAccessPanel({ brandId, brandName, onClose, onSaved }: {
       <SheetContent side="right" className="w-full sm:max-w-xl p-0 gap-0 flex flex-col [&>button:last-child]:text-white">
         <SheetHeader className="px-5 py-4" style={{ background: DARK_TEAL }}>
           <SheetTitle className="text-white">Brand Access · {brandName}</SheetTitle>
-          <SheetDescription style={{ color: MINT }}>Tick who can see this brand and who works it.</SheetDescription>
+          <SheetDescription style={{ color: MINT }}>Choose which clients and team members can see this brand.</SheetDescription>
         </SheetHeader>
 
         {error && <p className="px-5 pt-3 text-sm text-red-600">{error}</p>}
@@ -192,41 +192,47 @@ export function BrandAccessPanel({ brandId, brandName, onClose, onSaved }: {
             <section className="flex min-h-0 flex-col rounded-lg" style={{ border: "1px solid var(--border)" }}>
               <div className="flex items-start justify-between gap-2 px-3 py-2" style={{ background: "#CCFBF1", color: DARK_TEAL }}>
                 <div>
-                  <div className="text-sm font-semibold">Team on this brand · {team.size}</div>
-                  <div className="text-[11px]">Who works this brand.</div>
+                  <div className="text-sm font-semibold">Team access · {teamOnly ? `${tickedReps.length} rep${tickedReps.length === 1 ? "" : "s"} chosen` : "everyone"}</div>
+                  <div className="text-[11px]">Which reps can see and work this brand. Admins always can.</div>
                 </div>
-                <div className="flex shrink-0 items-center gap-1 pt-0.5 text-xs font-semibold">
+                {teamOnly && <div className="flex shrink-0 items-center gap-1 pt-0.5 text-xs font-semibold">
                   <button type="button" onClick={() => setTeam(new Set(data.allTeam.map((p) => p.id)))}
                     className="rounded px-2 py-0.5 hover:bg-white/60" style={{ border: `1px solid ${DARK_TEAL}` }}>All</button>
                   <button type="button" onClick={() => setTeam(new Set(data.lockedIds ?? []))}
                     className="rounded px-2 py-0.5 hover:bg-white/60" style={{ border: `1px solid ${DARK_TEAL}` }}>None</button>
-                </div>
+                </div>}
               </div>
               {data.teamTableMissing && (
                 <p className="mx-2 mt-2 rounded-md px-2 py-1.5 text-xs" style={{ background: "#fff7e6", color: "#6b4a00" }}>Run the Brand Access SQL in Supabase before saving the team.</p>
               )}
-              {/* Who can see this brand: every rep, or only the reps ticked below */}
-              <div className="mx-2 mt-2 rounded-md p-2" style={{ background: "#f3f6f8", border: "1px solid #c9d4dc" }}>
-                <div className="text-xs font-semibold" style={{ color: DARK_TEAL }}>Who can see this brand?</div>
-                <div role="radiogroup" aria-label="Who can see this brand" className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-sm">
-                  <label className="flex cursor-pointer items-center gap-1.5">
-                    <input type="radio" name={`mode-${brandId}`} checked={!teamOnly} onChange={() => setTeamOnly(false)} style={{ accentColor: DARK_TEAL }} />
-                    All reps
-                  </label>
-                  <label className="flex cursor-pointer items-center gap-1.5">
-                    <input type="radio" name={`mode-${brandId}`} checked={teamOnly} onChange={() => setTeamOnly(true)} style={{ accentColor: DARK_TEAL }} />
-                    🔒 Only reps ticked below
-                  </label>
-                </div>
-                <p className="mt-1 text-[11px] text-muted-foreground">
-                  {data.modeMissing ? "Run the Brand Access switch SQL in Supabase to use this."
-                    : teamOnly
-                      ? tickedReps.length
-                        ? `Only ${tickedReps.map((p) => p.name).join(", ")} (and admins) will see it.`
-                        : "No reps are ticked, so only admins will see it."
-                      : "Every rep can see and work it. Ticks below just record who works it."}
-                </p>
+              {/* Two clear choices: everyone on the team, or only the people ticked below */}
+              <div role="radiogroup" aria-label="Team access" className="mx-2 mt-2 grid grid-cols-2 gap-2">
+                {([
+                  { val: false, title: "All", body: "Every rep can see and work it." },
+                  { val: true, title: "🔒 Choose who", body: "Only the reps you tick below." },
+                ] as const).map((o) => {
+                  const on = teamOnly === o.val;
+                  return (
+                    <button key={o.title} type="button" role="radio" aria-checked={on} disabled={data.modeMissing}
+                      onClick={() => setTeamOnly(o.val)}
+                      className="rounded-lg px-3 py-2 text-left transition disabled:opacity-50"
+                      style={on
+                        ? { background: DARK_TEAL, color: "#fff", border: `2px solid ${DARK_TEAL}` }
+                        : { background: "var(--card)", color: DARK_TEAL, border: "2px solid var(--border)" }}>
+                      <div className="text-sm font-semibold">{o.title}</div>
+                      <div className="text-[11px]" style={{ color: on ? MINT : "var(--muted-foreground)" }}>{o.body}</div>
+                    </button>
+                  );
+                })}
               </div>
+              <p className="mx-2 mt-1.5 text-[11px] text-muted-foreground">
+                {data.modeMissing ? "Run the Brand Access switch SQL in Supabase to use this."
+                  : teamOnly
+                    ? tickedReps.length
+                      ? `Only ${tickedReps.map((p) => p.name).join(", ")} (and admins) will see it.`
+                      : "No reps are ticked yet, so only admins will see it."
+                    : "Everyone on the team has access."}
+              </p>
               {ownersLeftOff.length > 0 && (
                 <div className="mx-2 mt-2 rounded-md px-2 py-1.5 text-xs" style={{ background: "#fff7e6", border: "1px solid #f5d18a", color: "#6b4a00" }}>
                   <b>{ownersLeftOff.map((p) => `${p.name} (owns ${data.owners[p.id]})`).join(", ")}</b>{" "}
@@ -236,12 +242,12 @@ export function BrandAccessPanel({ brandId, brandName, onClose, onSaved }: {
                   </button>
                 </div>
               )}
-              {suggested && (
+              {teamOnly && suggested && (
                 <p className="mx-2 mt-2 rounded-md px-2 py-1.5 text-xs" style={{ background: "#f1faf7", color: DARK_TEAL }}>
                   Suggested from who owns this brand&apos;s retailers. Click Save to keep it.
                 </p>
               )}
-              <div className="px-1 py-2">
+              {teamOnly && <div className="px-1 py-2">
                 {data.allTeam
                   .slice()
                   .sort((a, b) => Number((data.lockedIds ?? []).includes(b.id)) - Number((data.lockedIds ?? []).includes(a.id)))
@@ -254,7 +260,8 @@ export function BrandAccessPanel({ brandId, brandName, onClose, onSaved }: {
                         <span className="rounded px-1 text-[10px] uppercase text-muted-foreground">{p.role}</span>
                       </span>, locked);
                   })}
-              </div>
+              </div>}
+              {!teamOnly && <div className="pb-2" />}
             </section>
           </div>
         )}
@@ -265,7 +272,7 @@ export function BrandAccessPanel({ brandId, brandName, onClose, onSaved }: {
               changes.addC.length ? `${changes.addC.length} client${changes.addC.length === 1 ? "" : "s"} added` : "",
               changes.delC.length ? `${changes.delC.length} client${changes.delC.length === 1 ? "" : "s"} removed` : "",
               changes.teamChanged ? "team updated" : "",
-              changes.modeChanged ? (teamOnly ? "now only ticked reps" : "now all reps") : "",
+              changes.modeChanged ? (teamOnly ? "now only chosen reps" : "now everyone") : "",
             ].filter(Boolean).join(" · ")}
           </p>
           <div className="flex gap-2">

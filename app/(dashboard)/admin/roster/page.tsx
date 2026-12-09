@@ -196,14 +196,16 @@ export default function BrandRosterPage() {
 
   // Exports saved values (not unsaved edits), sorted by brand name.
   // Ignores the on-screen tab/search — the export prompt decides the scope.
-  function exportRoster(scope: "all" | "active") {
+  // withId: CSV file with a Brand ID column first (for uploads / matching in other tools).
+  function exportRoster(scope: "all" | "active", withId = false) {
     setExportOpen(false);
     const rows = brands
       .filter((b) => scope === "all" || !isInactiveBrand(b))
       .sort((a, b) => a.name.localeCompare(b.name));
     const data = [
-      ["Brand", "Cultivate Lead", "Tier", "Status", "Note"],
+      [...(withId ? ["Brand ID"] : []), "Brand", "Cultivate Lead", "Tier", "Status", "Note"],
       ...rows.map((b) => [
+        ...(withId ? [b.id] : []),
         b.name,
         b.cultivate_lead ?? "",
         b.tier ?? "",
@@ -212,11 +214,12 @@ export default function BrandRosterPage() {
       ]),
     ];
     const ws = XLSX.utils.aoa_to_sheet(data);
-    ws["!cols"] = [{ wch: 32 }, { wch: 20 }, { wch: 8 }, { wch: 10 }, { wch: 50 }];
+    ws["!cols"] = [...(withId ? [{ wch: 38 }] : []), { wch: 32 }, { wch: 20 }, { wch: 8 }, { wch: 10 }, { wch: 50 }];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Brand Roster");
     const today = new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD, local time
-    XLSX.writeFile(wb, `brand-roster-${scope}-${today}.xlsx`);
+    if (withId) XLSX.writeFile(wb, `brand-roster-ids-${scope}-${today}.csv`, { bookType: "csv" });
+    else XLSX.writeFile(wb, `brand-roster-${scope}-${today}.xlsx`);
   }
 
   const visible = useMemo(() => {
@@ -311,17 +314,26 @@ export default function BrandRosterPage() {
             disabled={brands.length === 0}
             className="border rounded-lg px-3 py-1.5 text-sm hover:bg-muted disabled:opacity-50"
           >
-            Export to Excel
+            Export
           </button>
           {exportOpen && (
-            <div className="absolute right-0 mt-1 z-20 w-56 rounded-lg border bg-background shadow-lg p-2 text-sm">
-              <div className="px-2 py-1 text-xs text-muted-foreground">Which brands do you want to export?</div>
+            <div className="absolute right-0 mt-1 z-20 w-60 rounded-lg border bg-background shadow-lg p-2 text-sm">
+              <div className="px-2 py-1 text-xs text-muted-foreground">Excel</div>
               <button type="button" onClick={() => exportRoster("all")} className="w-full text-left px-2 py-1.5 rounded hover:bg-muted">
                 All brands <span className="opacity-60">({brands.length})</span>
               </button>
               <button type="button" onClick={() => exportRoster("active")} className="w-full text-left px-2 py-1.5 rounded hover:bg-muted">
                 Active brands only <span className="opacity-60">({activeCount})</span>
               </button>
+              <div className="border-t my-1" />
+              <div className="px-2 py-1 text-xs text-muted-foreground">With Brand ID (CSV)</div>
+              <button type="button" onClick={() => exportRoster("all", true)} className="w-full text-left px-2 py-1.5 rounded hover:bg-muted">
+                All brands <span className="opacity-60">({brands.length})</span>
+              </button>
+              <button type="button" onClick={() => exportRoster("active", true)} className="w-full text-left px-2 py-1.5 rounded hover:bg-muted">
+                Active brands only <span className="opacity-60">({activeCount})</span>
+              </button>
+              <div className="border-t my-1" />
               <button type="button" onClick={() => setExportOpen(false)} className="w-full text-left px-2 py-1.5 rounded text-muted-foreground hover:bg-muted">
                 Cancel
               </button>
@@ -431,7 +443,7 @@ export default function BrandRosterPage() {
                             {access[brand.id]?.clients ?? 0} client{(access[brand.id]?.clients ?? 0) === 1 ? "" : "s"} ·{" "}
                             {access[brand.id]?.teamOnly
                               ? `🔒 ${access[brand.id]?.reps ?? 0} rep${(access[brand.id]?.reps ?? 0) === 1 ? "" : "s"}`
-                              : "All reps"}
+                              : "All"}
                           </button>
                         </td>
                       )}
