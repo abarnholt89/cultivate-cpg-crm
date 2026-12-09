@@ -27,22 +27,17 @@ const MINT = "#78f5cd";
 // Step 1: the team's sheet that creates a new brand's GDrive folder.
 const GDRIVE_FOLDER_CREATOR_URL = "https://docs.google.com/spreadsheets/d/1BTXI47xtjlfUbwbSxe9FLC6klzHbovENhdsYeQK236Y/edit?gid=0#gid=0";
 
-// Numbered step card used for each part of the form.
-function Step({ n, title, hint, aside, children }: { n: number; title: string; hint?: string; aside?: React.ReactNode; children: React.ReactNode }) {
+// One step's content, shown under the step tabs.
+function Step({ title, hint, aside, children }: { title: string; hint?: string; aside?: React.ReactNode; children: React.ReactNode }) {
   return (
-    <section className="rounded-xl bg-card p-4 sm:p-5 shadow-sm" style={{ border: "1px solid var(--border)" }}>
-      <div className="flex items-start gap-3">
-        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-sm font-bold" style={{ background: DARK_TEAL, color: MINT }}>{n}</span>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-baseline justify-between gap-2">
-            <h2 className="text-base font-semibold" style={{ color: DARK_TEAL }}>{title}</h2>
-            {aside}
-          </div>
-          {hint && <p className="mt-0.5 text-xs text-muted-foreground">{hint}</p>}
-          <div className="mt-3 space-y-2">{children}</div>
-        </div>
+    <div>
+      <div className="flex items-baseline justify-between gap-2">
+        <h2 className="text-lg font-semibold" style={{ color: DARK_TEAL }}>{title}</h2>
+        {aside}
       </div>
-    </section>
+      {hint && <p className="mt-0.5 text-sm text-muted-foreground">{hint}</p>}
+      <div className="mt-4 space-y-2">{children}</div>
+    </div>
   );
 }
 
@@ -67,6 +62,7 @@ export default function NewBrandPage() {
   const [isAdmin, setIsAdmin] = useState(false);
   const [users, setUsers] = useState<UserRow[]>([emptyUser()]);
   const [userResults, setUserResults] = useState<UserResult[] | null>(null);
+  const [step, setStep] = useState(0); // which step tab is open
   useEffect(() => {
     (async () => {
       const { data } = await supabase.auth.getUser();
@@ -112,7 +108,7 @@ export default function NewBrandPage() {
       setLoading(false);
       setError(
         brandErr?.code === "23505" || brandErr?.message.includes("brands_name_unique")
-          ? `A brand named "${name.trim()}" already exists. Use a different name, or open that brand from the Brands page.`
+          ? (setStep(0), `A brand named "${name.trim()}" already exists. Use a different name, or open that brand from the Brands page.`)
           : brandErr?.message ?? "Could not create the brand."
       );
       return;
@@ -168,38 +164,80 @@ export default function NewBrandPage() {
   const inputCls = "w-full rounded-lg px-3 py-2 text-sm bg-card focus:outline-none focus:ring-2 focus:ring-[#78f5cd]";
   const inputStyle = { border: "1px solid var(--border)", color: "var(--foreground)" };
 
+  const steps = [
+    { key: "name", label: "Brand name" },
+    { key: "folder", label: "GDrive folder" },
+    { key: "categories", label: "Categories" },
+    ...(isAdmin ? [{ key: "logins", label: "Client logins" }] : []),
+  ];
+  const current = steps[Math.min(step, steps.length - 1)].key;
+  const last = step >= steps.length - 1;
+  // Every step after the first needs a brand name.
+  const canGoTo = (i: number) => i === 0 || !!name.trim();
+
   return (
     <div className="max-w-5xl space-y-4">
       <div className="rounded-xl px-5 py-4" style={{ background: DARK_TEAL }}>
         <h1 className="text-2xl font-bold text-white">Add Brand</h1>
-        <p className="text-sm" style={{ color: MINT }}>Follow the steps below. Only the brand name is required.</p>
+        <p className="text-sm" style={{ color: MINT }}>Go through the tabs one by one. Only the brand name is required.</p>
       </div>
 
-      <Step n={1} title="Create the brand's GDrive folder"
-        hint="Click below to open the folder creator, make the folder, then paste its link here.">
-        <a href={GDRIVE_FOLDER_CREATOR_URL} target="_blank" rel="noopener noreferrer"
-          className="inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold shadow-sm transition hover:opacity-90"
-          style={{ background: MINT, color: DARK_TEAL }}>
-          Click here to create the Brand GDrive Folder ↗
-        </a>
-        <label htmlFor="gdrive-folder" className="block pt-1 text-xs font-medium text-muted-foreground">GDrive folder link</label>
-        <input id="gdrive-folder" type="url" className={inputCls} style={inputStyle}
-          placeholder="https://drive.google.com/drive/folders/..."
-          value={folderUrl} onChange={(e) => setFolderUrl(e.target.value)} />
-        <p className="text-xs text-muted-foreground">Optional. Shows as the Brand Folder button next to this brand on the Brands page.</p>
-      </Step>
+      <div>
+        {/* Step tabs (like file folder tabs) */}
+        <div role="tablist" aria-label="Add Brand steps" className="flex flex-wrap gap-1 px-1">
+          {steps.map((st, i) => {
+            const active = i === step;
+            const done = i < step;
+            return (
+              <button key={st.key} type="button" role="tab" aria-selected={active} disabled={!canGoTo(i)}
+                onClick={() => setStep(i)}
+                className="relative -mb-px flex items-center gap-2 rounded-t-lg px-4 py-2 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-50"
+                style={active
+                  ? { background: "var(--card)", color: DARK_TEAL, border: "1px solid var(--border)", borderBottomColor: "var(--card)", zIndex: 1 }
+                  : { background: "var(--muted)", color: "var(--muted-foreground)", border: "1px solid transparent" }}>
+                <span className="flex h-5 w-5 items-center justify-center rounded-full text-[11px] font-bold"
+                  style={active ? { background: DARK_TEAL, color: MINT } : done ? { background: MINT, color: DARK_TEAL } : { background: "var(--border)", color: "var(--muted-foreground)" }}>
+                  {done ? "✓" : i + 1}
+                </span>
+                {st.label}
+              </button>
+            );
+          })}
+        </div>
 
-      <Step n={2} title="Brand name" aside={<span className="text-[11px] font-semibold text-red-600">Required</span>}>
-        <input className={inputCls} style={inputStyle} placeholder="e.g., Meiji"
-          value={name} onChange={(e) => setName(e.target.value)} />
-      </Step>
+        <div className="rounded-xl rounded-tl-none bg-card p-5 shadow-sm" style={{ border: "1px solid var(--border)" }}>
+          {current === "name" && (
+            <Step title="Brand name" hint="Start with the brand's name." aside={<span className="text-[11px] font-semibold text-red-600">Required</span>}>
+              <input autoFocus className={inputCls} style={inputStyle} placeholder="e.g., Meiji"
+                value={name} onChange={(e) => setName(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter" && name.trim()) setStep(1); }} />
+            </Step>
+          )}
 
-      <Step n={3} title="Categories" hint="Pick what the brand sells. Its retailer cards are set up from these.">
-      <CategoryPicker selected={selected} onChange={setSelected} />
-      </Step>
+          {current === "folder" && (
+            <Step title="Create the brand's GDrive folder"
+              hint="Click below to open the folder creator, make the folder, then paste its link here.">
+              <a href={GDRIVE_FOLDER_CREATOR_URL} target="_blank" rel="noopener noreferrer"
+                className="inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold shadow-sm transition hover:opacity-90"
+                style={{ background: MINT, color: DARK_TEAL }}>
+                Click here to create the Brand GDrive Folder ↗
+              </a>
+              <label htmlFor="gdrive-folder" className="block pt-1 text-xs font-medium text-muted-foreground">GDrive folder link</label>
+              <input id="gdrive-folder" type="url" className={inputCls} style={inputStyle}
+                placeholder="https://drive.google.com/drive/folders/..."
+                value={folderUrl} onChange={(e) => setFolderUrl(e.target.value)} />
+              <p className="text-xs text-muted-foreground">Optional. Shows as the Brand Folder button next to this brand on the Brands page.</p>
+            </Step>
+          )}
 
-      {isAdmin && (
-        <Step n={4} title="Client logins" aside={<span className="text-[11px] text-muted-foreground">Admins only</span>}>
+          {current === "categories" && (
+            <Step title="Categories" hint="Pick what the brand sells. Its retailer cards are set up from these.">
+              <CategoryPicker selected={selected} onChange={setSelected} />
+            </Step>
+          )}
+
+          {current === "logins" && (
+        <Step title="Client logins" aside={<span className="text-[11px] text-muted-foreground">Admins only</span>}>
           <p className="text-xs text-muted-foreground">
             Each person is added as a brand contact and gets a client login (Name + Email) with the temporary
             password <span className="font-mono">TempPass123!</span>. Ask them to change it after signing in.
@@ -268,19 +306,36 @@ export default function NewBrandPage() {
             </ul>
           )}
         </Step>
-      )}
+          )}
+        </div>
+      </div>
 
       {error && <p className="rounded-lg px-3 py-2 text-sm text-red-700" style={{ background: "#fdecec", border: "1px solid #f5c2c2" }}>{error}</p>}
 
       <div className="flex flex-wrap items-center gap-2 pb-4">
-        <button
-          onClick={handleCreate}
-          className="rounded-lg px-5 py-2.5 text-sm font-semibold shadow-sm transition hover:opacity-90 disabled:opacity-50"
-          style={{ background: DARK_TEAL, color: "#fff" }}
-          disabled={loading || !name.trim() || userResults !== null}
-        >
-          {loading ? "Creating…" : "Create Brand"}
-        </button>
+        {step > 0 && (
+          <button type="button" onClick={() => setStep(step - 1)}
+            className="rounded-lg px-4 py-2.5 text-sm font-medium" style={{ border: "1px solid var(--border)" }}>
+            ← Back
+          </button>
+        )}
+        {!last && (
+          <button type="button" onClick={() => setStep(step + 1)} disabled={!name.trim()}
+            className="rounded-lg px-5 py-2.5 text-sm font-semibold shadow-sm transition hover:opacity-90 disabled:opacity-50"
+            style={{ background: MINT, color: DARK_TEAL }}>
+            Next →
+          </button>
+        )}
+        {(last || step > 0) && (
+          <button
+            onClick={handleCreate}
+            className="rounded-lg px-5 py-2.5 text-sm font-semibold shadow-sm transition hover:opacity-90 disabled:opacity-50"
+            style={{ background: DARK_TEAL, color: "#fff" }}
+            disabled={loading || !name.trim() || userResults !== null}
+          >
+            {loading ? "Creating…" : "Create Brand"}
+          </button>
+        )}
         {userResults !== null ? (
           <button type="button" onClick={() => router.push("/brands")}
             className="rounded-lg px-4 py-2.5 text-sm" style={{ border: "1px solid var(--border)" }}>
@@ -288,7 +343,7 @@ export default function NewBrandPage() {
           </button>
         ) : (
           <button type="button" onClick={() => router.push("/brands")}
-            className="rounded-lg px-4 py-2.5 text-sm text-muted-foreground hover:text-foreground">
+            className="ml-auto rounded-lg px-4 py-2.5 text-sm text-muted-foreground hover:text-foreground">
             Cancel
           </button>
         )}
