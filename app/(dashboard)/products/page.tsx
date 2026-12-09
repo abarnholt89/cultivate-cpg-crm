@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import * as XLSX from "xlsx";
 import { supabase } from "@/lib/supabaseClient";
+import { fetchAllPages } from "@/lib/fetchAllPages";
 import { getBlockedBrandIds } from "@/lib/brandTeamAccess";
 import RetailerHeaders from "@/components/products/RetailerHeader";
 import MultiSelect from "@/components/ui/multi-select";
@@ -212,17 +213,34 @@ function ProductsLibraryContent() {
     if (nextRole === "client") { router.replace("/brands"); return; }
     setAuthorized(true);
 
-    const [brandsRes, authRowsRes] = await Promise.all([
-      // The library shows active brands only (not archived, not brand_status
-      // 'Inactive'), using the same rule as Roster and the exports.
-      supabase.from("brands").select("id,name,archived,brand_status").order("name"),
-      supabase.from("authorized_products").select("upc,retailer_id"),
-    ]);
+    // Authorized items power the "Auth." column. They download in the background so the
+    // table can show first; the column fills in a moment later.
+    loadAuthorizedCounts();
+
+    // Brands, brand access and every product download at the same time.
+    let allProducts: Product[];
+    let brandsRes, blockedBrands;
+    try {
+      [brandsRes, blockedBrands, allProducts] = await Promise.all([
+        // The library shows active brands only (not archived, not brand_status
+        // 'Inactive'), using the same rule as Roster and the exports.
+        supabase.from("brands").select("id,name,archived,brand_status").order("name"),
+        // Brand Access: reps only see open brands and the ones they're on the team for (their SKUs follow).
+        getBlockedBrandIds(),
+        // All active SKUs, four 1,000-row pages at a time (Supabase caps each request at 1,000).
+        fetchAllPages<Product>((from, to) =>
+          supabase.from("brand_products").select(PRODUCT_SELECT).eq("status", "active")
+            .order("description").order("id").range(from, to)
+        ),
+      ]);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn't load products.");
+      setLoading(false);
+      return;
+    }
 
     if (brandsRes.error) { setError(brandsRes.error.message); setLoading(false); return; }
 
-    // Brand Access: reps only see open brands and the ones they're on the team for (their SKUs follow).
-    const blockedBrands = await getBlockedBrandIds();
     const brandsData = ((brandsRes.data as Brand[]) ?? [])
       .filter((b) => !isInactiveBrand({ archived: b.archived ?? null, brand_status: b.brand_status ?? null }))
       .filter((b) => !blockedBrands.has(b.id));
@@ -231,44 +249,49 @@ function ProductsLibraryContent() {
     brandsData.forEach((b) => { byId[b.id] = b; });
     setBrandsById(byId);
 
-    // Paginate brand_products to load all SKUs (Supabase default cap is 1000)
-    const PCHUNK = 1000;
-    const allProducts: Product[] = [];
-    let pfrom = 0;
-    while (true) {
-      const { data: pdata, error: perr } = await supabase
-        .from("brand_products").select(PRODUCT_SELECT).eq("status", "active").order("description")
-        .range(pfrom, pfrom + PCHUNK - 1);
-      if (perr) { setError(perr.message); setLoading(false); return; }
-      if (!pdata || pdata.length === 0) break;
-      allProducts.push(...(pdata as unknown as Product[]));
-      if (pdata.length < PCHUNK) break;
-      pfrom += PCHUNK;
-    }
     // Drop SKUs whose brand is archived/inactive (not in the active brand list).
     setProducts(allProducts.filter((p) => byId[p.brand_id]));
-
-    const counts: Record<string, Set<string>> = {};
-    ((authRowsRes.data ?? []) as { upc: string; retailer_id: string }[]).forEach((r) => {
-      if (!r.upc || !r.retailer_id) return;
-      if (!counts[r.upc]) counts[r.upc] = new Set();
-      counts[r.upc].add(r.retailer_id);
-    });
-    const flat: Record<string, number> = {};
-    Object.entries(counts).forEach(([upc, set]) => { flat[upc] = set.size; });
-    setAuthorizedCounts(flat);
 
     setLoading(false);
   }
 
+  // Every authorized item (UPC × retailer), downloaded once and shared by the
+  // "Auth." column and the Authorized Products tab. All pages, so counts aren't
+  // cut off at Supabase's 1,000-row limit.
+  const authRowsPromise = useRef<Promise<{ upc: string; retailer_id: string }[]> | null>(null);
+  function getAuthRows() {
+    if (!authRowsPromise.current) {
+      authRowsPromise.current = fetchAllPages<{ upc: string; retailer_id: string }>((from, to) =>
+        supabase.from("authorized_products").select("upc,retailer_id").order("upc").order("retailer_id").range(from, to)
+      ).catch((e) => { authRowsPromise.current = null; throw e; });
+    }
+    return authRowsPromise.current;
+  }
+
+  async function loadAuthorizedCounts() {
+    try {
+      const rows = await getAuthRows();
+      const counts: Record<string, Set<string>> = {};
+      rows.forEach((r) => {
+        if (!r.upc || !r.retailer_id) return;
+        if (!counts[r.upc]) counts[r.upc] = new Set();
+        counts[r.upc].add(r.retailer_id);
+      });
+      const flat: Record<string, number> = {};
+      Object.entries(counts).forEach(([upc, set]) => { flat[upc] = set.size; });
+      setAuthorizedCounts(flat);
+    } catch {
+      // Leave the column at 0 rather than blocking the page.
+    }
+  }
+
   async function loadApl() {
-    console.log("[loadApl] called — aplLoaded:", aplLoaded, "aplLoading:", aplLoading);
     if (aplLoaded || aplLoading) return;
     setAplLoading(true);
-    // Fetch retailers + ALL authorized_products (paginated)
-    const CHUNK = 1000;
-    const [retailersRes] = await Promise.all([
+    // Retailers + all authorized items (the same download the "Auth." column uses).
+    const [retailersRes, authRows] = await Promise.all([
       supabase.from("retailers").select("id,name,banner").order("name"),
+      getAuthRows().catch(() => [] as { upc: string; retailer_id: string }[]),
     ]);
     // Deduplicate retailers by banner (falling back to name)
     const rawRetailers = (retailersRes.data as Retailer[]) ?? [];
@@ -278,39 +301,12 @@ function ProductsLibraryContent() {
       const key = r.banner ?? r.name;
       if (!seenBanners.has(key)) { seenBanners.add(key); dedupedRetailers.push(r); }
     }
-    console.log("[loadApl] rawRetailers:", rawRetailers.length, "→ deduped:", dedupedRetailers.length);
-    console.log("[loadApl] first 3 deduped retailers:", dedupedRetailers.slice(0, 3).map(r => ({ id: r.id, banner: r.banner, name: r.name })));
     setAplRetailers(dedupedRetailers);
 
     const authSet = new Set<string>();
-    let from = 0;
-    let totalAuthRows = 0;
-    let sampleAuthRows: any[] = [];
-    while (true) {
-      const { data, error } = await supabase
-        .from("authorized_products")
-        .select("upc,retailer_id")
-        .range(from, from + CHUNK - 1);
-      console.log(`[loadApl] auth fetch page ${from}: rows=${data?.length ?? 0} error=${error?.message ?? "none"}`);
-      if (!data || data.length === 0) break;
-      if (from === 0) sampleAuthRows = data.slice(0, 5);
-      totalAuthRows += data.length;
-      (data as { upc: string; retailer_id: string }[]).forEach((r) => {
-        if (r.upc && r.retailer_id) authSet.add(`${r.upc}|${r.retailer_id}`);
-      });
-      if (data.length < CHUNK) break;
-      from += CHUNK;
-    }
-    console.log("[loadApl] total auth rows:", totalAuthRows, "| auth set size:", authSet.size);
-    console.log("[loadApl] first 5 auth rows from DB:", sampleAuthRows);
-    console.log("[loadApl] first 5 auth SET keys:", [...authSet].slice(0, 5));
-
-    // Cross-check: do any auth retailer_ids match deduped retailer ids?
-    const dedupedIds = new Set(dedupedRetailers.map(r => r.id));
-    const authRetailerIds = new Set(sampleAuthRows.map((r: any) => r.retailer_id));
-    console.log("[loadApl] sample auth retailer_ids:", [...authRetailerIds]);
-    console.log("[loadApl] any sample auth retailer_id in deduped list?",
-      [...authRetailerIds].some(id => dedupedIds.has(id)));
+    authRows.forEach((r) => {
+      if (r.upc && r.retailer_id) authSet.add(`${r.upc}|${r.retailer_id}`);
+    });
 
     setAplAuthorized(authSet);
     setAplLoaded(true);

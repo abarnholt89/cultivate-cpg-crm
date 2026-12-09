@@ -10,6 +10,7 @@ import { useParams, useSearchParams } from "next/navigation";
 import { useViewAsClient, effectiveRole } from "@/lib/viewAsClient";
 import * as XLSX from "xlsx";
 import { exportPromoMatrixExcel } from "@/lib/promoMatrixExport";
+import { fetchAllPages } from "@/lib/fetchAllPages";
 import { getBlockedBrandIds, withoutBlocked } from "@/lib/brandTeamAccess";
 import PromoMatrixGrouped from "@/components/promotions/PromoMatrixGrouped";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -372,19 +373,9 @@ function normalizeStageRow(r: any): PromotionRow {
   };
 }
 
-async function fetchAllRows<T>(query: any): Promise<T[]> {
-  const pageSize = 1000;
-  let from = 0;
-  let allRows: T[] = [];
-  while (true) {
-    const { data, error } = await query.range(from, from + pageSize - 1);
-    if (error) throw error;
-    const rows = (data ?? []) as T[];
-    allRows = allRows.concat(rows);
-    if (rows.length < pageSize) break;
-    from += pageSize;
-  }
-  return allRows;
+// Downloads every row, four 1,000-row pages at a time. `makeQuery` must build a fresh query each call.
+async function fetchAllRows<T>(makeQuery: () => any): Promise<T[]> {
+  return fetchAllPages<T>((from, to) => makeQuery().range(from, to));
 }
 
 function isDistributorRow(row: PromotionRow) {
@@ -597,15 +588,29 @@ function PromotionsInner() {
         const nextRole = (profile?.role as Role) ?? null;
         setRole(nextRole);
 
-        // Fetch brands for bulk builder
-        const { data: brandsData } = await supabase.from("brands").select("id,name").eq("archived", false).order("name");
-        // Brand Access: reps only see open brands and the ones they're on the team for.
-        const blockedBrands = await getBlockedBrandIds();
+        // Download brands, brand access, rep names and promotions all at once (not one after another).
+        const promosOrdered = (q: any) =>
+          q.order("promo_year", { ascending: false }).order("promo_month", { ascending: true }).order("id", { ascending: true });
+        const rawPromosPromise: Promise<any[] | null> =
+          nextRole === "client"
+            ? (async () => {
+                const { data: brandUsers } = await supabase.from("brand_users").select("brand_id").eq("user_id", uid);
+                const brandIds = (brandUsers ?? []).map((r: any) => r.brand_id);
+                if (brandIds.length === 0) return null;
+                return fetchAllRows<any>(() => promosOrdered(supabase.from("promotions_stage").select("*").in("brand_id", brandIds)));
+              })()
+            : fetchAllRows<any>(() => promosOrdered(supabase.from("promotions_stage").select("*")));
+        const [{ data: brandsData }, blockedBrands, { data: repRows }, rawPromos] = await Promise.all([
+          supabase.from("brands").select("id,name").eq("archived", false).order("name"),
+          // Brand Access: reps only see open brands and the ones they're on the team for.
+          getBlockedBrandIds(),
+          supabase.from("profiles").select("id,full_name").in("role", ["rep","admin"]).order("full_name"),
+          rawPromosPromise,
+        ]);
         const brandsList = ((brandsData as BrandOption[]) ?? []).filter((b) => !blockedBrands.has(b.id));
         setAllBrands(brandsList);
 
-        // Fetch rep names for the cultivate_rep dropdown
-        const { data: repRows } = await supabase.from("profiles").select("id,full_name").in("role", ["rep","admin"]).order("full_name");
+        // Rep names for the cultivate_rep dropdown
         const repList = ((repRows ?? []) as { id: string; full_name: string }[]).filter((r) => r.full_name);
         setRepProfiles(repList);
 
@@ -617,26 +622,10 @@ function PromotionsInner() {
 
         let rows: PromotionRow[];
         if (nextRole === "client") {
-          const { data: brandUsers } = await supabase.from("brand_users").select("brand_id").eq("user_id", uid);
-          const brandIds = (brandUsers ?? []).map((r: any) => r.brand_id);
-          if (brandIds.length === 0) { setPromotions([]); setLoading(false); return; }
-
-          const clientRaw = await fetchAllRows<any>(
-            supabase.from("promotions_stage").select("*")
-              .in("brand_id", brandIds)
-              .order("promo_year", { ascending: false })
-              .order("promo_month", { ascending: true })
-              .order("id", { ascending: true })
-          );
-          rows = clientRaw.map(normalizeStageRow).map(applyDisplayStatus);
+          if (!rawPromos) { setPromotions([]); setLoading(false); return; }
+          rows = rawPromos.map(normalizeStageRow).map(applyDisplayStatus);
         } else {
-          const rawRows = await fetchAllRows<any>(
-            supabase.from("promotions_stage").select("*")
-              .order("promo_year", { ascending: false })
-              .order("promo_month", { ascending: true })
-              .order("id", { ascending: true })
-          );
-          rows = withoutBlocked(rawRows.map(normalizeStageRow).map(applyDisplayStatus), blockedBrands);
+          rows = withoutBlocked((rawPromos ?? []).map(normalizeStageRow).map(applyDisplayStatus), blockedBrands);
         }
 
         setPromotions(rows);
@@ -846,7 +835,7 @@ function PromotionsInner() {
   const brandOptions = useMemo(() => allBrands.map((b) => ({ value: b.id, label: b.name })), [allBrands]);
   // Reload promotions and show the saved toast (used by both add pop-ups).
   async function afterPromosAdded(title: string, detail: string) {
-    const reloadRaw = await fetchAllRows<any>(supabase.from("promotions_stage").select("*").order("promo_year", { ascending: false }).order("promo_month", { ascending: true }).order("id", { ascending: true }));
+    const reloadRaw = await fetchAllRows<any>(() => supabase.from("promotions_stage").select("*").order("promo_year", { ascending: false }).order("promo_month", { ascending: true }).order("id", { ascending: true }));
     setPromotions(withoutBlocked(reloadRaw.map(normalizeStageRow).map(applyDisplayStatus), await getBlockedBrandIds()));
     setBulkToast({ title, detail });
     if (bulkToastTimer.current) clearTimeout(bulkToastTimer.current);
@@ -1225,13 +1214,13 @@ function PromotionsInner() {
         .gte("end_date", today)
         .not("promo_status", "in", '("completed","submitted")');
       // Reload
-      const rawRows = await fetchAllRows<any>(
+      const rawRows = await fetchAllRows<any>(() =>
         supabase.from("promotions_stage").select("*")
           .order("promo_year", { ascending: false })
           .order("promo_month", { ascending: true })
           .order("id", { ascending: true })
       );
-      setPromotions(rawRows.map(normalizeStageRow).map(applyDisplayStatus));
+      setPromotions(withoutBlocked(rawRows.map(normalizeStageRow).map(applyDisplayStatus), await getBlockedBrandIds()));
     } catch (err: any) {
       alert(err?.message || "Sync failed.");
     } finally {
