@@ -4,6 +4,10 @@ import { useEffect, useState, useMemo, useRef } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { supabase } from "@/lib/supabaseClient";
+import { imageFromPaste, messageAttachmentPath } from "@/lib/pasteImage";
+import FileThumb from "@/components/messages/FileThumb";
+import FileDropZone from "@/components/messages/FileDropZone";
+import { AttachmentList, hideAttachmentPlaceholder, useMessageAttachments } from "@/components/messages/MessageAttachments";
 import { getBlockedBrandIds } from "@/lib/brandTeamAccess";
 import { notInBrandIdsFilter } from "@/lib/activeBrands";
 import { Combobox } from "@/components/ui/combobox";
@@ -67,9 +71,11 @@ type BoardRetailerRow = {
   categories: CategoryEntry[];   // sorted: null/primary first, then alpha
   catDateEntries: CatDateEntry[];
   latestClientNote: string | null;
+  latestClientNoteId: string | null;
   latestClientNoteDate: string | null;
   latestClientNoteBy: string | null;
   latestInternalNote: string | null;
+  latestInternalNoteId: string | null;
   latestInternalNoteDate: string | null;
   latestInternalNoteBy: string | null;
 };
@@ -318,6 +324,19 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
   const [brandFilter, setBrandFilter] = useState<string[]>([]);
   const [retailerFilter, setRetailerFilter] = useState<string[]>([]);
   const brandSet = useMemo(() => new Set(brandFilter), [brandFilter]);
+
+  // Attachments on each retailer's latest client / internal note (shown as file links).
+  const latestNoteIds = useMemo(
+    () => Object.values(brandRows).flat().flatMap((r) => [r.latestClientNoteId, r.latestInternalNoteId]).filter((id): id is string => !!id),
+    [brandRows]
+  );
+  const { byMessage: noteAttachments } = useMessageAttachments(latestNoteIds);
+  // A file-only note's text is "[Attachment]": show the file name instead.
+  const noteText = (body: string | null, id: string | null) => {
+    if (!body) return body;
+    const files = id ? noteAttachments[id] : undefined;
+    return hideAttachmentPlaceholder(body, files) ? `📎 ${files![0].file_name}` : body;
+  };
   const retailerSet = useMemo(() => new Set(retailerFilter), [retailerFilter]);
   // Inbox (embedded) layout: short brand list → retailers side panel → edit side panel.
   const [panelBrandId, setPanelBrandId] = useState<string | null>(null);
@@ -329,6 +348,8 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const [clientNoteText, setClientNoteText] = useState("");
   const [internalNoteText, setInternalNoteText] = useState("");
+  // File attached (📎, pasted or dropped) to the client / internal note box.
+  const [noteFile, setNoteFile] = useState<{ client: File | null; internal: File | null }>({ client: null, internal: null });
   const [saving, setSaving] = useState<"client" | "internal" | null>(null);
   const [saveStatus, setSaveStatus] = useState<Record<string, string>>({});
   // Task form state — key is `${brandId}__${retailerId}`
@@ -865,9 +886,11 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
           }),
           catDateEntries,
           latestClientNote: latestClient?.body ?? null,
+          latestClientNoteId: latestClient?.id ?? null,
           latestClientNoteDate: latestClient?.created_at ?? null,
           latestClientNoteBy: nameOf(latestClient),
           latestInternalNote: latestInternal?.body ?? null,
+          latestInternalNoteId: latestInternal?.id ?? null,
           latestInternalNoteDate: latestInternal?.created_at ?? null,
           latestInternalNoteBy: nameOf(latestInternal),
         };
@@ -919,9 +942,31 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
     }
   }
 
+  // 📎 attach control + thumbnail for a note box.
+  function noteAttach(visibility: "client" | "internal") {
+    const f = noteFile[visibility];
+    return (
+      <span className="inline-flex min-w-0 items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+        <label title="Attach a file — or drag it onto the box, or paste an image (⌘V)"
+          className="flex min-w-0 cursor-pointer items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
+          <input type="file" className="hidden"
+            onChange={(e) => { const file = e.target.files?.[0] ?? null; setNoteFile((p) => ({ ...p, [visibility]: file })); e.target.value = ""; }} />
+          📎 <span className="max-w-[140px] truncate">{f ? f.name : "Attach file"}</span>
+        </label>
+        <FileThumb file={f} size={26} />
+        {f && (
+          <button type="button" className="text-xs text-muted-foreground hover:text-foreground"
+            onClick={() => setNoteFile((p) => ({ ...p, [visibility]: null }))}>✕</button>
+        )}
+      </span>
+    );
+  }
+
   async function saveNote(brandId: string, retailerId: string, visibility: "client" | "internal") {
-    const text = (visibility === "client" ? clientNoteText : internalNoteText).trim();
-    if (!text || !userId) return;
+    const typed = (visibility === "client" ? clientNoteText : internalNoteText).trim();
+    const file = noteFile[visibility];
+    if ((!typed && !file) || !userId) return;
+    const text = typed || "[Attachment]";
     const key = `${brandId}__${retailerId}`;
 
     setSaving(visibility);
@@ -934,18 +979,41 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
       .single();
     const senderName = profileData?.full_name ?? null;
 
-    const { error } = await supabase.from("brand_retailer_messages").insert({
+    const { data: inserted, error } = await supabase.from("brand_retailer_messages").insert({
       brand_id: brandId,
       retailer_id: retailerId,
       visibility,
       sender_id: userId,
       sender_name: senderName,
       body: text,
-    });
+    }).select("id").single();
+
+    if (error || !inserted) { setSaving(null); setSaveStatus((s) => ({ ...s, [key]: error?.message ?? "Couldn't save." })); return; }
+
+    // Attach the file to the message, the same way the retailer card does.
+    if (file) {
+      const filePath = messageAttachmentPath(brandId, retailerId, file.name);
+      const { error: upErr } = await supabase.storage.from("brand-message-attachments").upload(filePath, file);
+      if (upErr) {
+        setSaveStatus((s) => ({ ...s, [key]: `Saved, but the file didn't upload: ${upErr.message}` }));
+      } else {
+        await supabase.from("brand_retailer_attachments").insert({
+          brand_id: brandId,
+          retailer_id: retailerId,
+          message_id: (inserted as { id: string }).id,
+          visibility,
+          bucket_name: "brand-message-attachments",
+          storage_path: filePath,
+          file_name: file.name,
+          mime_type: file.type || null,
+          file_size: file.size,
+          uploaded_by_user_id: userId,
+        });
+      }
+      setNoteFile((f) => ({ ...f, [visibility]: null }));
+    }
 
     setSaving(null);
-
-    if (error) { setSaveStatus((s) => ({ ...s, [key]: error.message })); return; }
 
     if (visibility === "client") setClientNoteText("");
     else setInternalNoteText("");
@@ -1486,7 +1554,7 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
                         })}
                       </div>
                       {row.latestClientNote && (
-                        <div className="mt-1 line-clamp-1 text-[11px]" style={{ color: "var(--muted-foreground)" }}>{row.latestClientNote}</div>
+                        <div className="mt-1 line-clamp-1 text-[11px]" style={{ color: "var(--muted-foreground)" }}>{noteText(row.latestClientNote, row.latestClientNoteId)}</div>
                       )}
                     </button>
                   );
@@ -1937,7 +2005,7 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
                                 <td className="px-4 py-2.5 max-w-xs" style={{ color: row.latestClientNote ? "var(--foreground)" : "var(--muted-foreground)" }}>
                                   {row.latestClientNote ? (
                                     <span className="line-clamp-1">
-                                      {row.latestClientNote.length > 80 ? row.latestClientNote.slice(0, 80) + "…" : row.latestClientNote}
+                                      {(() => { const t = noteText(row.latestClientNote, row.latestClientNoteId) ?? ""; return t.length > 80 ? t.slice(0, 80) + "…" : t; })()}
                                     </span>
                                   ) : (
                                     <span className="italic text-xs">No notes yet</span>
@@ -2266,10 +2334,12 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
                                           </p>
                                           {row.latestClientNote && (
                                             <div className="text-xs rounded px-2 py-1.5" style={{ background: "var(--card)", color: "var(--muted-foreground)", border: "1px solid var(--border)" }}>
-                                              <p className="line-clamp-2">{row.latestClientNote}</p>
+                                              {!hideAttachmentPlaceholder(row.latestClientNote, row.latestClientNoteId ? noteAttachments[row.latestClientNoteId] : undefined) && <p className="line-clamp-2">{row.latestClientNote}</p>}
+                                              {row.latestClientNoteId && <AttachmentList items={noteAttachments[row.latestClientNoteId]} />}
                                               <p className="mt-0.5 text-[11px] opacity-70">{relativeTime(row.latestClientNoteDate)} · {row.latestClientNoteBy ?? "Unknown sender"}</p>
                                             </div>
                                           )}
+                                          <FileDropZone onFile={(f) => setNoteFile((p) => ({ ...p, client: f }))} className="rounded-lg">
                                           <textarea
                                             className="w-full rounded-lg px-3 py-2 text-sm resize-none focus:outline-none focus:ring-2"
                                             style={{
@@ -2281,21 +2351,26 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
                                             placeholder={isClientUser ? "Write a message…" : "Write a client-facing note…"}
                                             value={clientNoteText}
                                             onChange={(e) => setClientNoteText(e.target.value)}
+                                            onPaste={(e) => { const img = imageFromPaste(e); if (img) setNoteFile((p) => ({ ...p, client: img })); }}
                                             onClick={(e) => e.stopPropagation()}
                                           />
+                                          </FileDropZone>
+                                          <div className="flex flex-wrap items-center gap-2">
                                           <button
                                             className="px-3 py-1.5 rounded-lg text-sm font-medium"
                                             style={{
                                               background: "var(--foreground)",
                                               color: "var(--background)",
-                                              opacity: saving === "client" || !clientNoteText.trim() ? 0.5 : 1,
-                                              cursor: saving === "client" || !clientNoteText.trim() ? "not-allowed" : "pointer",
+                                              opacity: saving === "client" || (!clientNoteText.trim() && !noteFile.client) ? 0.5 : 1,
+                                              cursor: saving === "client" || (!clientNoteText.trim() && !noteFile.client) ? "not-allowed" : "pointer",
                                             }}
-                                            disabled={saving === "client" || !clientNoteText.trim()}
+                                            disabled={saving === "client" || (!clientNoteText.trim() && !noteFile.client)}
                                             onClick={(e) => { e.stopPropagation(); saveNote(brand.id, row.retailerId, "client"); }}
                                           >
                                             {saving === "client" ? "Saving…" : isClientUser ? "Send Message" : "Save Client Note"}
                                           </button>
+                                          {noteAttach("client")}
+                                          </div>
                                         </div>
 
                                         {/* Internal note — hidden for client/owner users */}
@@ -2306,10 +2381,12 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
                                           </p>
                                           {row.latestInternalNote && (
                                             <div className="text-xs rounded px-2 py-1.5" style={{ background: "#f1f5f9", color: "#475569", border: "1px solid #cbd5e1" }}>
-                                              <p className="line-clamp-2">{row.latestInternalNote}</p>
+                                              {!hideAttachmentPlaceholder(row.latestInternalNote, row.latestInternalNoteId ? noteAttachments[row.latestInternalNoteId] : undefined) && <p className="line-clamp-2">{row.latestInternalNote}</p>}
+                                              {row.latestInternalNoteId && <AttachmentList items={noteAttachments[row.latestInternalNoteId]} />}
                                               <p className="mt-0.5 text-[11px] opacity-70">{relativeTime(row.latestInternalNoteDate)} · {row.latestInternalNoteBy ?? "Unknown sender"}</p>
                                             </div>
                                           )}
+                                          <FileDropZone onFile={(f) => setNoteFile((p) => ({ ...p, internal: f }))} className="rounded-lg">
                                           <textarea
                                             className="w-full rounded-lg px-3 py-2 text-sm resize-none focus:outline-none focus:ring-2"
                                             style={{
@@ -2321,21 +2398,26 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
                                             placeholder="Write an internal-only note…"
                                             value={internalNoteText}
                                             onChange={(e) => setInternalNoteText(e.target.value)}
+                                            onPaste={(e) => { const img = imageFromPaste(e); if (img) setNoteFile((p) => ({ ...p, internal: img })); }}
                                             onClick={(e) => e.stopPropagation()}
                                           />
+                                          </FileDropZone>
+                                          <div className="flex flex-wrap items-center gap-2">
                                           <button
                                             className="px-3 py-1.5 rounded-lg text-sm font-medium"
                                             style={{
                                               background: "#334155",
                                               color: "#f8fafc",
-                                              opacity: saving === "internal" || !internalNoteText.trim() ? 0.5 : 1,
-                                              cursor: saving === "internal" || !internalNoteText.trim() ? "not-allowed" : "pointer",
+                                              opacity: saving === "internal" || (!internalNoteText.trim() && !noteFile.internal) ? 0.5 : 1,
+                                              cursor: saving === "internal" || (!internalNoteText.trim() && !noteFile.internal) ? "not-allowed" : "pointer",
                                             }}
-                                            disabled={saving === "internal" || !internalNoteText.trim()}
+                                            disabled={saving === "internal" || (!internalNoteText.trim() && !noteFile.internal)}
                                             onClick={(e) => { e.stopPropagation(); saveNote(brand.id, row.retailerId, "internal"); }}
                                           >
                                             {saving === "internal" ? "Saving…" : "Save Internal Note"}
                                           </button>
+                                          {noteAttach("internal")}
+                                          </div>
                                         </div>
                                         )}
                                       </div>
