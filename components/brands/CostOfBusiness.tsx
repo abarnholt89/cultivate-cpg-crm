@@ -46,19 +46,25 @@ export const emptyCostOfBusiness = (): CostOfBusiness => ({
 
 const yesNoText = (v: boolean | null) => (v === true ? "Yes" : v === false ? "No" : "");
 
-/** Read-only box on the retailer card; "Edit" opens the side panel. */
-export function CostOfBusinessBox({ value, onEdit }: { value: CostOfBusiness | undefined; onEdit: () => void }) {
+/** Box on the retailer card; "Edit" opens the side panel. `onEdit` left out = read only (clients). */
+export function costOfBusinessFilled(v: CostOfBusiness | undefined) {
+  return !!v && COB_FIELDS.some((f) => (f.yesNo ? v[f.key] !== null : !!(v[f.key] as string | null)?.trim()));
+}
+
+export function CostOfBusinessBox({ value, onEdit }: { value: CostOfBusiness | undefined; onEdit?: () => void }) {
   const v = value ?? emptyCostOfBusiness();
-  const filled = COB_FIELDS.some((f) => (f.yesNo ? v[f.key] !== null : !!(v[f.key] as string | null)?.trim()));
+  const filled = costOfBusinessFilled(value);
   return (
     <div data-tour="rc-cob" className="rounded-xl p-3 space-y-2 min-w-0 h-full" style={{ border: "1px solid var(--border)" }}>
       <div className="flex items-center justify-between gap-2">
         <div className="text-sm font-semibold" style={{ color: "var(--foreground)" }}>Cost of Business</div>
-        <button type="button" onClick={onEdit}
-          className="rounded-md px-2.5 py-1 text-xs font-semibold transition hover:opacity-85"
-          style={{ background: DARK_TEAL, color: MINT }}>
-          {filled ? "Edit" : "+ Add"}
-        </button>
+        {onEdit && (
+          <button type="button" onClick={onEdit}
+            className="rounded-md px-2.5 py-1 text-xs font-semibold transition hover:opacity-85"
+            style={{ background: DARK_TEAL, color: MINT }}>
+            {filled ? "Edit" : "+ Add"}
+          </button>
+        )}
       </div>
       {filled ? (
         <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
@@ -79,10 +85,12 @@ export function CostOfBusinessBox({ value, onEdit }: { value: CostOfBusiness | u
             );
           })}
         </dl>
-      ) : (
+      ) : onEdit ? (
         <button type="button" onClick={onEdit} className="w-full rounded-lg px-3 py-4 text-left text-xs text-muted-foreground hover:bg-muted">
           Nothing added yet. Click + Add to fill in stores, type, states, cost, competitors and more.
         </button>
+      ) : (
+        <p className="px-1 py-2 text-xs text-muted-foreground">Nothing added yet.</p>
       )}
     </div>
   );

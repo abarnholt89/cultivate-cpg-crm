@@ -13,7 +13,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { loadCategoryOptions } from "@/components/brands/CategoryPicker";
 import { useBrandHeaderSlot } from "@/components/brands/BrandHeaderContext";
 import { useViewAsClient } from "@/lib/viewAsClient";
-import { CostOfBusinessBox, CostOfBusinessPanel, type CostOfBusiness } from "@/components/brands/CostOfBusiness";
+import { CostOfBusinessBox, CostOfBusinessPanel, costOfBusinessFilled, type CostOfBusiness } from "@/components/brands/CostOfBusiness";
 
 type Brand = { id: string; name: string; message_notifications_enabled: boolean };
 
@@ -620,7 +620,7 @@ function BrandRetailersInner() {
       });
       setPipelineMap(nextPipelineMap);
 
-      // Cost of Business (team only). If the table isn't set up yet the box still shows.
+      // Cost of Business: the team edits it; clients read it (database allows read only).
       {
         const { data: cobData, error: cobErr } = await supabase
           .from("brand_retailer_cost_of_business")
@@ -2344,8 +2344,9 @@ function BrandRetailersInner() {
                       ].filter(Boolean).join("  |  ")}
                     </div>
 
-                    {/* Account Status (one stacked column) with Cost of Business beside it (team only) */}
-                    <div className={`grid grid-cols-1 gap-3${isRepOrAdmin ? " xl:grid-cols-2" : ""}`}>
+                    {/* Account Status (one stacked column) with Cost of Business beside it.
+                        Team: always, editable. Clients: read only, and only once something is filled in. */}
+                    <div className={`grid grid-cols-1 gap-3${isRepOrAdmin || costOfBusinessFilled(cobMap[r.id]) ? " xl:grid-cols-2" : ""}`}>
                       <div data-tour="rc-status" className="rounded-xl p-3 space-y-2 min-w-0 h-full" style={{ border: "1px solid var(--border)" }}>
                         <div className="text-sm font-semibold" style={{ color: "var(--foreground)" }}>Account Status</div>
                         {!isRepOrAdmin && pipelineRows.length > 0 && (
@@ -2474,7 +2475,9 @@ function BrandRetailersInner() {
                           </div>
                         )}
                       </div>
-                      {isRepOrAdmin && <CostOfBusinessBox value={cobMap[r.id]} onEdit={() => setCobFor(r.id)} />}
+                      {isRepOrAdmin
+                        ? <CostOfBusinessBox value={cobMap[r.id]} onEdit={() => setCobFor(r.id)} />
+                        : costOfBusinessFilled(cobMap[r.id]) && <CostOfBusinessBox value={cobMap[r.id]} />}
                     </div>
 
                     {hasLegacyNotes ? (
