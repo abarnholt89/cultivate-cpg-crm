@@ -10,6 +10,7 @@ import { useParams, useSearchParams } from "next/navigation";
 import { useViewAsClient, effectiveRole } from "@/lib/viewAsClient";
 import * as XLSX from "xlsx";
 import { exportPromoMatrixExcel } from "@/lib/promoMatrixExport";
+import MultiSelect from "@/components/ui/multi-select";
 import { fetchAllPages } from "@/lib/fetchAllPages";
 import { getBlockedBrandIds, withoutBlocked } from "@/lib/brandTeamAccess";
 import PromoMatrixGrouped from "@/components/promotions/PromoMatrixGrouped";
@@ -390,6 +391,22 @@ function distributorOf(row: PromotionRow): string {
   return DISTRIBUTOR_NAME_RE.test(r) ? r : "Unknown Distributor";
 }
 
+// Distributor a row goes through, for the Distributor filter ("" if none).
+function rowDistributor(row: PromotionRow): string {
+  const d = (row.distributor || "").trim();
+  if (d) return d;
+  const r = (row.retailer_name || "").trim();
+  return DISTRIBUTOR_NAME_RE.test(r) ? r : "";
+}
+
+// Month and Distributor/Retailer scope filters, shared by every view and export.
+function passesMonthScope(row: PromotionRow, monthFilter: string, scopeFilter: string) {
+  if (monthFilter !== "all" && String(row.promo_month) !== monthFilter) return false;
+  if (scopeFilter === "distributor" && !isDistributorRow(row)) return false;
+  if (scopeFilter === "retailer" && isDistributorRow(row)) return false;
+  return true;
+}
+
 function isDistributorRow(row: PromotionRow) {
   const scope = (row.promo_scope || "").toLowerCase();
   const promoName = (row.promo_name || "").toLowerCase();
@@ -535,6 +552,7 @@ function PromotionsInner() {
   const [monthFilter, setMonthFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
   const [repFilter, setRepFilter] = useState("all");
+  const [distributorFilter, setDistributorFilter] = useState<string[]>([]); // ticked distributors; none = all
   const [scopeFilter, setScopeFilter] = useState("all");
   const [hideEdlp, setHideEdlp] = useState(true); // Feature 1
   const [filtersOpen, setFiltersOpen] = useState(false); // brand tab: filters drop-down
@@ -687,15 +705,20 @@ function PromotionsInner() {
     rows = rows.filter((r) => r.promo_year === calYear);
     if (statusFilter !== "all") rows = rows.filter((r) => r.promo_status === statusFilter);
     if (repFilter !== "all") rows = rows.filter((r) => (r.cultivate_rep || "") === repFilter);
+    if (distributorFilter.length) rows = rows.filter((r) => distributorFilter.includes(rowDistributor(r)));
     if (scopeFilter === "distributor") rows = rows.filter(isDistributorRow);
     else if (scopeFilter === "retailer") rows = rows.filter((r) => !isDistributorRow(r));
     setFiltered(rows);
-  }, [promotionsActive, brandFilter, retailerFilter, monthFilter, statusFilter, repFilter, scopeFilter, calYear]);
+  }, [promotionsActive, brandFilter, retailerFilter, monthFilter, statusFilter, repFilter, scopeFilter, calYear, distributorFilter]);
 
   // ── Filter options ─────────────────────────────────────────────────────────
 
   const brands = useMemo(() => [...new Set(promotionsActive.map((r) => r.brand_name).filter(Boolean))].sort(), [promotionsActive]);
   const retailers = useMemo(() => [...new Set(promotions.map((r) => r.retailer_name).filter(Boolean))].sort(), [promotions]);
+  const distributors = useMemo(
+    () => [...new Set(promotionsActive.map(rowDistributor).filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" })),
+    [promotionsActive]
+  );
   const statuses = useMemo(() => [...new Set(promotions.map((r) => r.promo_status).filter(Boolean))].sort(), [promotions]);
   const reps = useMemo(() => [...new Set(promotions.map((r) => r.cultivate_rep || "").filter((r) => r !== ""))].sort(), [promotions]);
   const years = useMemo(() => [...new Set(promotions.map((r) => r.promo_year))].sort((a, b) => b - a), [promotions]);
@@ -720,11 +743,13 @@ function PromotionsInner() {
       (r) =>
         r.promo_year === calYear &&
         !isDistributorRow(r) &&
+        passesMonthScope(r, monthFilter, scopeFilter) &&
         (!hideEdlp || !isEdlpEdlc(r)) &&
         (brandFilter === "all" || r.brand_name === brandFilter) &&
         (retailerFilter === "all" || r.retailer_name === retailerFilter) &&
         (statusFilter === "all" || r.promo_status === statusFilter) &&
-        (repFilter === "all" || (r.cultivate_rep || "") === repFilter)
+        (repFilter === "all" || (r.cultivate_rep || "") === repFilter) &&
+        (!distributorFilter.length || distributorFilter.includes(rowDistributor(r)))
     );
 
     const retailerMap = new Map<string, {
@@ -789,7 +814,7 @@ function PromotionsInner() {
               .map(([sku, { upc, months }]) => ({ sku, upc, months })),
           })),
       }));
-  }, [promotionsActive, calYear, hideEdlp, brandFilter, retailerFilter, statusFilter, repFilter]);
+  }, [promotionsActive, calYear, hideEdlp, brandFilter, retailerFilter, statusFilter, repFilter, distributorFilter, monthFilter, scopeFilter]);
 
   const oiMatrixData = useMemo(() => {
     if (!showOis && role !== "client") return [];
@@ -797,11 +822,13 @@ function PromotionsInner() {
       (r) =>
         r.promo_year === calYear &&
         isDistributorRow(r) &&
+        passesMonthScope(r, monthFilter, scopeFilter) &&
+        (retailerFilter === "all" || r.retailer_name === retailerFilter) &&
         (!hideEdlp || !isEdlpEdlc(r)) &&
         (brandFilter === "all" || r.brand_name === brandFilter) &&
         (statusFilter === "all" || r.promo_status === statusFilter) &&
-        (repFilter === "all" || (r.cultivate_rep || "") === repFilter)
-      // intentionally no retailerFilter — OIs are cross-retailer
+        (repFilter === "all" || (r.cultivate_rep || "") === repFilter) &&
+        (!distributorFilter.length || distributorFilter.includes(rowDistributor(r)))
     );
 
     const distMap = new Map<string, Map<string, Map<string, { upc: string | null; months: Record<number, string[]> }>>>();
@@ -839,7 +866,7 @@ function PromotionsInner() {
               .map(([sku, { upc, months }]) => ({ sku, upc, months })),
           })),
       }));
-  }, [promotionsActive, calYear, showOis, role, hideEdlp, brandFilter, statusFilter, repFilter]);
+  }, [promotionsActive, calYear, showOis, role, hideEdlp, brandFilter, retailerFilter, statusFilter, repFilter, distributorFilter, monthFilter, scopeFilter]);
 
   // allBrands is already limited to non-archived brands.
   // Typeable dropdown options for the Add Promotion and Bulk Add sheets.
@@ -1537,14 +1564,17 @@ function PromotionsInner() {
   }
 
   // Rows for the "By Distributor and Retailer" tab and the New Style export.
-  // Same filters as the matrix; the Distributor section ignores the retailer filter.
+  // Uses every filter in use, so the exports contain only what's filtered.
   const groupedMatrixRows = useMemo(() => {
     const base = (r: PromotionRow) =>
       r.promo_year === calYear &&
+      passesMonthScope(r, monthFilter, scopeFilter) &&
+      (retailerFilter === "all" || r.retailer_name === retailerFilter) &&
       (!hideEdlp || !isEdlpEdlc(r)) &&
       (brandFilter === "all" || r.brand_name === brandFilter) &&
       (statusFilter === "all" || r.promo_status === statusFilter) &&
-      (repFilter === "all" || (r.cultivate_rep || "") === repFilter);
+      (repFilter === "all" || (r.cultivate_rep || "") === repFilter) &&
+      (!distributorFilter.length || distributorFilter.includes(rowDistributor(r)));
     return {
       distributorRows: [
         ...promotionsActive
@@ -1556,18 +1586,29 @@ function PromotionsInner() {
           .filter((r) => base(r) && !isDistributorRow(r) && /^(unfi|united natural foods)\b/i.test((r.distributor || "").trim()))
           .map((r) => ({ ...r, distributor: "UNFI", cell_prefix: r.retailer_banner?.trim() || r.retailer_name || "" })),
       ],
-      retailerRows: promotionsActive.filter(
-        (r) => base(r) && !isDistributorRow(r) && (retailerFilter === "all" || r.retailer_name === retailerFilter)
-      ),
+      retailerRows: promotionsActive.filter((r) => base(r) && !isDistributorRow(r)),
     };
-  }, [promotionsActive, calYear, hideEdlp, brandFilter, retailerFilter, statusFilter, repFilter]);
+  }, [promotionsActive, calYear, hideEdlp, brandFilter, retailerFilter, statusFilter, repFilter, distributorFilter, monthFilter, scopeFilter]);
   const brandLabel = brandFilter === "all" ? "All Brands" : brandFilter;
+
+  // Filters in use, shown as chips under the toolbar and in the export title.
+  const activeFilters: { key: string; label: string; clear: () => void }[] = [
+    ...(!embedded && brandFilter !== "all" ? [{ key: "brand", label: `Brand: ${brandFilter}`, clear: () => setBrandFilter("all") }] : []),
+    ...(retailerFilter !== "all" ? [{ key: "retailer", label: `Retailer: ${retailerFilter}`, clear: () => setRetailerFilter("all") }] : []),
+    ...distributorFilter.map((d) => ({ key: `dist-${d}`, label: `Distributor: ${d}`, clear: () => setDistributorFilter((prev) => prev.filter((x) => x !== d)) })),
+    ...(monthFilter !== "all" ? [{ key: "month", label: `Month: ${monthLabel(Number(monthFilter))}`, clear: () => setMonthFilter("all") }] : []),
+    ...(statusFilter !== "all" ? [{ key: "status", label: `Status: ${statusFilter}`, clear: () => setStatusFilter("all") }] : []),
+    ...(scopeFilter !== "all" ? [{ key: "scope", label: `Scope: ${scopeFilter === "distributor" ? "Distributor" : "Retailer"}`, clear: () => setScopeFilter("all") }] : []),
+    ...(repFilter !== "all" ? [{ key: "rep", label: `Rep: ${repFilter}`, clear: () => setRepFilter("all") }] : []),
+  ];
+  // e.g. "Distributor: UNFI · Month: Jun" — the brand is already in the title.
+  const filterSummary = activeFilters.filter((f) => f.key !== "brand").map((f) => f.label).join(" · ");
 
   const [styledExporting, setStyledExporting] = useState(false);
   async function exportStyled() {
     const { distributorRows, retailerRows } = groupedMatrixRows;
     const opts = {
-      brandLabel,
+      brandLabel: filterSummary ? `${brandLabel} (${filterSummary})` : brandLabel,
       year: calYear,
       distributorRows,
       retailerRows,
@@ -1848,6 +1889,17 @@ function PromotionsInner() {
         )}
         <FilterCombo compact width="w-full" value={retailerFilter} onSelect={setRetailerFilter} allLabel="All Retailers"
           options={retailers.map((r) => ({ value: r, label: r }))} />
+        <div className="w-full text-xs [&_button]:h-8 [&_button]:py-1">
+          <MultiSelect
+            options={distributors.map((d) => ({ value: d, label: d }))}
+            selected={distributorFilter}
+            onChange={setDistributorFilter}
+            placeholder="All Distributors"
+            searchPlaceholder="Search distributors…"
+            noun="distributors"
+            allLabel="All Distributors"
+          />
+        </div>
         <FilterCombo compact width="w-full" value={monthFilter} onSelect={setMonthFilter} allLabel="All Months"
           options={Array.from({ length: 12 }, (_, i) => i + 1).map((m) => ({ value: String(m), label: monthLabel(m) }))} />
         <FilterCombo compact width="w-full" value={statusFilter} onSelect={setStatusFilter} allLabel="All Statuses"
@@ -1920,8 +1972,8 @@ function PromotionsInner() {
           </div>
           {/* All filters in one drop-down behind a filter icon; the badge counts filters in use */}
           {(() => {
-            const inUse = [retailerFilter, monthFilter, statusFilter, scopeFilter, repFilter].filter((v) => v !== "all").length;
-            const clearAll = () => { setRetailerFilter("all"); setMonthFilter("all"); setStatusFilter("all"); setScopeFilter("all"); setRepFilter("all"); };
+            const inUse = [retailerFilter, monthFilter, statusFilter, scopeFilter, repFilter].filter((v) => v !== "all").length + (distributorFilter.length ? 1 : 0);
+            const clearAll = () => { setRetailerFilter("all"); setDistributorFilter([]); setMonthFilter("all"); setStatusFilter("all"); setScopeFilter("all"); setRepFilter("all"); };
             return (
               <div className="relative">
                 <button
@@ -2014,6 +2066,26 @@ function PromotionsInner() {
         </div>
       )}
 
+      {/* What's filtered: one chip per filter in use, × removes it */}
+      {activeFilters.length > 0 && (
+        <div className="-mt-3 flex flex-wrap items-center gap-1.5 text-xs">
+          <span className="font-medium text-muted-foreground">Filtered by:</span>
+          {activeFilters.map((f) => (
+            <span key={f.key} className="inline-flex items-center gap-1 rounded-full py-0.5 pl-2.5 pr-1 font-medium"
+              style={{ background: "#e3f8f0", color: "#123b52", border: "1px solid #b8ead8" }}>
+              {f.label}
+              <button type="button" onClick={f.clear} aria-label={`Remove ${f.label}`}
+                className="flex h-4 w-4 items-center justify-center rounded-full hover:bg-white/70">×</button>
+            </span>
+          ))}
+          {activeFilters.length > 1 && (
+            <button type="button" className="ml-1 font-medium text-muted-foreground underline hover:text-foreground"
+              onClick={() => { activeFilters.forEach((f) => f.clear()); }}>
+              Clear all
+            </button>
+          )}
+        </div>
+      )}
 
       {status ? <div className="text-sm text-red-600">{status}</div> : null}
 
