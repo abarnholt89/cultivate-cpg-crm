@@ -378,6 +378,18 @@ async function fetchAllRows<T>(makeQuery: () => any): Promise<T[]> {
   return fetchAllPages<T>((from, to) => makeQuery().range(from, to));
 }
 
+// Distributors that are sometimes saved in the retailer field (e.g. retailer "UNFI").
+const DISTRIBUTOR_NAME_RE = /^(unfi|united natural foods|kehe)\b/i;
+
+// The distributor a row belongs to: the distributor field, or a distributor
+// written in the retailer field.
+function distributorOf(row: PromotionRow): string {
+  const d = (row.distributor || "").trim();
+  if (d) return d;
+  const r = (row.retailer_name || "").trim();
+  return DISTRIBUTOR_NAME_RE.test(r) ? r : "Unknown Distributor";
+}
+
 function isDistributorRow(row: PromotionRow) {
   const scope = (row.promo_scope || "").toLowerCase();
   const promoName = (row.promo_name || "").toLowerCase();
@@ -390,7 +402,8 @@ function isDistributorRow(row: PromotionRow) {
     promoType === "distributor oi" ||
     (!hasRetailerName && Boolean(row.distributor)) ||
     retailerName === "distributor" ||
-    retailerName === "distributor oi"
+    retailerName === "distributor oi" ||
+    DISTRIBUTOR_NAME_RE.test(retailerName.trim())
   );
 }
 
@@ -403,9 +416,10 @@ function splitPromotions(rows: PromotionRow[]) {
 function groupDistributorSupport(rows: PromotionRow[]): DistributorGroup[] {
   const grouped = new Map<string, DistributorGroup>();
   for (const row of rows) {
-    const key = [row.distributor || "Distributor Program", row.promo_year, row.promo_month, row.brand_name].join("||");
+    const dist = distributorOf(row) === "Unknown Distributor" ? "Distributor Program" : distributorOf(row);
+    const key = [dist, row.promo_year, row.promo_month, row.brand_name].join("||");
     if (!grouped.has(key)) {
-      grouped.set(key, { key, distributor: row.distributor || "Distributor Program", brand_name: row.brand_name, promo_year: row.promo_year, promo_month: row.promo_month, promo_name: row.promo_name, promo_type: row.promo_type, promo_status: row.promo_status, start_date: row.start_date, end_date: row.end_date, promo_text_raw: row.promo_text_raw, rows: [] });
+      grouped.set(key, { key, distributor: dist, brand_name: row.brand_name, promo_year: row.promo_year, promo_month: row.promo_month, promo_name: row.promo_name, promo_type: row.promo_type, promo_status: row.promo_status, start_date: row.start_date, end_date: row.end_date, promo_text_raw: row.promo_text_raw, rows: [] });
     }
     grouped.get(key)!.rows.push(row);
   }
@@ -793,7 +807,7 @@ function PromotionsInner() {
     const distMap = new Map<string, Map<string, Map<string, { upc: string | null; months: Record<number, string[]> }>>>();
 
     for (const row of rows) {
-      const distName = (row.distributor || "Unknown Distributor").trim();
+      const distName = distributorOf(row);
       if (!distMap.has(distName)) distMap.set(distName, new Map());
       const brandMap = distMap.get(distName)!;
       const brandName = row.brand_name || "Unknown Brand";
@@ -1532,7 +1546,16 @@ function PromotionsInner() {
       (statusFilter === "all" || r.promo_status === statusFilter) &&
       (repFilter === "all" || (r.cultivate_rep || "") === repFilter);
     return {
-      distributorRows: promotionsActive.filter((r) => base(r) && isDistributorRow(r)),
+      distributorRows: [
+        ...promotionsActive
+          .filter((r) => base(r) && isDistributorRow(r))
+          .map((r) => ({ ...r, distributor: distributorOf(r) })),
+        // Store promos that go through UNFI are also listed under UNFI, with the
+        // store name in front ("Raleys: …"). They stay under their store too.
+        ...promotionsActive
+          .filter((r) => base(r) && !isDistributorRow(r) && /^(unfi|united natural foods)\b/i.test((r.distributor || "").trim()))
+          .map((r) => ({ ...r, distributor: "UNFI", cell_prefix: r.retailer_banner?.trim() || r.retailer_name || "" })),
+      ],
       retailerRows: promotionsActive.filter(
         (r) => base(r) && !isDistributorRow(r) && (retailerFilter === "all" || r.retailer_name === retailerFilter)
       ),

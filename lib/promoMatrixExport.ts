@@ -16,6 +16,9 @@ export type MatrixExportRow = {
   notes: string | null;
   discount_percent: number | null;
   discount_amount: number | null;
+  // Shown before the promo text, e.g. the store name when a store promo is
+  // also listed under its distributor ("Raleys: 20% TPR").
+  cell_prefix?: string;
 };
 
 export const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -83,7 +86,8 @@ export function promoCellText(r: MatrixExportRow): string {
   }
   // Brackets around the extra text, unless it already starts with its own.
   const extra = extras.join(" · ");
-  return [main, extra ? (extra.startsWith("(") ? extra : `(${extra})`) : ""].filter(Boolean).join(" ");
+  const text = [main, extra ? (extra.startsWith("(") ? extra : `(${extra})`) : ""].filter(Boolean).join(" ");
+  return r.cell_prefix ? `${r.cell_prefix}: ${text}` : text;
 }
 
 export type SkuLine = { brand: string; sku: string; upc: string; months: string[][] };
