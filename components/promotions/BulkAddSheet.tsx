@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "@/lib/supabaseClient";
 import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { downloadPromoTemplate, readPromoFile, upcKey } from "@/lib/promoCsvImport";
 
 // Spreadsheet-style "Bulk Add" for promotions. Each row is one promotion line
 // (one retailer, one SKU or all of a brand's SKUs, one month). Rows can be
@@ -163,6 +164,11 @@ export default function BulkAddSheet({
   // Drag-to-copy: which row is being dragged and how many copies it will make.
   const [drag, setDrag] = useState<{ rowId: number; startY: number; copies: number } | null>(null);
   const loadingBrands = useRef<Set<string>>(new Set());
+  // CSV import: what couldn't be matched on each imported row, and a summary line.
+  const [rowIssues, setRowIssues] = useState<Record<number, string[]>>({});
+  const [importNote, setImportNote] = useState("");
+  const [importing, setImporting] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
 
   // Fresh sheet each time it opens; load retailers once.
   useEffect(() => {
@@ -171,6 +177,8 @@ export default function BulkAddSheet({
     setShowErrors(false);
     setConfirming(false);
     setError("");
+    setRowIssues({});
+    setImportNote("");
     if (retailers.length === 0) {
       supabase
         .from("retailers")
@@ -219,6 +227,110 @@ export default function BulkAddSheet({
       { value: ALL_SKUS, label: `All SKUs (${skus.length})` },
       ...skus.map((s) => ({ value: s.key, label: `${s.description} · ${s.upc}` })),
     ];
+  }
+
+  async function fetchSkus(brandId: string): Promise<Sku[]> {
+    const { data } = await supabase
+      .from("brand_products")
+      .select("id,retail_upc,description")
+      .eq("brand_id", brandId)
+      .neq("status", "archived")
+      .order("description");
+    return ((data ?? []) as { id: string | number; retail_upc: string | null; description: string }[])
+      .filter((p) => p.retail_upc)
+      .map((p) => ({ key: String(p.id), upc: p.retail_upc!, description: p.description }));
+  }
+
+  // ── Import a CSV / Excel file into the grid (nothing is saved until Save) ───
+  async function importFile(file: File) {
+    setImporting(true);
+    setError("");
+    try {
+      const { rows: csvRows, unknownColumns } = await readPromoFile(file);
+      if (csvRows.length === 0) { setImportNote(`No promotion rows found in ${file.name}.`); return; }
+
+      let rets = retailers;
+      if (rets.length === 0) {
+        const { data } = await supabase.from("retailers").select("id,name,banner,distributor").order("name");
+        rets = (data as RetailerRow[]) ?? [];
+        setRetailers(rets);
+      }
+      const lc = (v: string) => v.trim().toLowerCase();
+      const findBrand = (v: string) =>
+        brandOptions.find((b) => lc(b.label) === lc(v)) ??
+        (lc(v) ? brandOptions.find((b) => lc(b.label).includes(lc(v)) || lc(v).includes(lc(b.label))) : undefined);
+      const findRetailer = (v: string) =>
+        rets.find((r) => lc(r.name) === lc(v) || lc(r.banner ?? "") === lc(v)) ??
+        rets.find((r) => { const lbl = retailerOptions.find((o) => o.value === r.id)?.label ?? ""; return lc(lbl) === lc(v); });
+      const findOpt = (opts: ComboboxOption[], v: string) => opts.find((o) => o.value && (lc(o.value) === lc(v) || lc(o.label) === lc(v)));
+
+      // SKUs for every brand in the file (loaded now so they can be matched).
+      const brandIds = [...new Set(csvRows.map((r) => findBrand(r.brand)?.value).filter((x): x is string => !!x))];
+      const skuMap: Record<string, Sku[]> = { ...skusByBrand };
+      await Promise.all(brandIds.filter((b) => !skuMap[b]).map(async (b) => { skuMap[b] = await fetchSkus(b); }));
+      setSkusByBrand(skuMap);
+
+      const issues: Record<number, string[]> = {};
+      const newRows: SheetRow[] = csvRows.map((c) => {
+        const row = blankRow(defaultYear);
+        const why: string[] = [];
+        const brand = findBrand(c.brand);
+        if (brand) row.brand_id = brand.value;
+        else why.push(c.brand ? `Brand "${c.brand}" not found` : "No brand");
+        const ret = findRetailer(c.retailer);
+        if (ret) row.retailer_id = ret.id;
+        else why.push(c.retailer ? `Retailer "${c.retailer}" not found` : "No retailer");
+        if (brand) {
+          const skus = skuMap[brand.value] ?? [];
+          if (/^all( skus)?$/i.test(c.sku.trim()) && !c.upc) row.sku_key = ALL_SKUS;
+          else {
+            const byUpc = c.upc ? skus.find((s) => upcKey(s.upc) === upcKey(c.upc)) : undefined;
+            const bySku = c.sku ? skus.find((s) => lc(s.description) === lc(c.sku) || upcKey(s.upc) === upcKey(c.sku)) : undefined;
+            const hit = byUpc ?? bySku;
+            if (hit) row.sku_key = hit.key;
+            else why.push(c.upc || c.sku ? `SKU "${c.upc || c.sku}" not found for ${brand.label}` : "No SKU (use \"All SKUs\" for every SKU)");
+          }
+        }
+        if (c.type) row.promo_type = findOpt(promoTypeOptions, c.type)?.value ?? c.type;
+        if (c.name) row.promo_name = findOpt(promoNameOptions, c.name)?.value ?? c.name;
+        const st = findOpt(statusOptions, c.status);
+        if (st) row.promo_status = st.value;
+        else why.push(c.status ? `Status "${c.status}" isn't Planned/Submitted/Live/Completed` : "No status");
+        if (c.rep) row.cultivate_rep = findOpt(repOptions, c.rep)?.value ?? c.rep;
+        row.start_date = c.start;
+        row.end_date = c.end;
+        // Year / month from their columns, else from the start date.
+        const [sy, sm] = c.start ? c.start.split("-") : ["", ""];
+        row.promo_year = /^\d{4}$/.test(c.year) ? c.year : sy || defaultYear;
+        row.promo_month = c.month || (sm ? String(parseInt(sm, 10)) : "");
+        if (!row.promo_month) why.push("No month");
+        row.discount_percent = c.pct;
+        row.discount_amount = c.amt;
+        row.promo_text_raw = c.text;
+        row.notes = c.notes;
+        if (why.length) issues[row.id] = why;
+        return row;
+      });
+
+      // Replace an untouched sheet; otherwise add below what's there.
+      setRows((prev) => {
+        const kept = prev.filter((r) => !isBlank(r, defaultYear));
+        return [...kept, ...newRows];
+      });
+      setRowIssues((prev) => ({ ...prev, ...issues }));
+      setShowErrors(true);
+      setConfirming(false);
+      const bad = Object.keys(issues).length;
+      setImportNote(
+        `Imported ${newRows.length} row${newRows.length === 1 ? "" : "s"} from ${file.name}.` +
+        (bad ? ` ${bad} need${bad === 1 ? "s" : ""} a fix: hover ⚠ on the row to see why, and fill the red cells.` : " Everything matched. Review, then click Save.") +
+        (unknownColumns.length ? ` Ignored column${unknownColumns.length === 1 ? "" : "s"}: ${unknownColumns.join(", ")}.` : "")
+      );
+    } catch (e) {
+      setImportNote(`Couldn't read ${file.name}: ${e instanceof Error ? e.message : "unknown error"}`);
+    } finally {
+      setImporting(false);
+    }
   }
 
   function update(id: number, patch: Partial<SheetRow>) {
@@ -436,6 +548,9 @@ export default function BulkAddSheet({
                 ⠿
               </span>
               <span className="w-5 text-right tabular-nums">{index + 1}</span>
+              {rowIssues[r.id] && missingFields(r).size > 0 && (
+                <span title={rowIssues[r.id].join("\n")} className="cursor-help text-[13px] leading-none" style={{ color: "#b45309" }}>⚠</span>
+              )}
               <button type="button" onClick={() => duplicate(r.id)} title="Duplicate this row" aria-label={`Duplicate row ${index + 1}`}
                 className="ml-auto rounded border border-border bg-background px-1 leading-5 text-[13px] text-foreground hover:bg-secondary">
                 ⧉
@@ -516,10 +631,25 @@ export default function BulkAddSheet({
         <DialogHeader>
           <DialogTitle>Bulk Add Promotions</DialogTitle>
           <DialogDescription>
-            One row per promotion line. Click ⧉ next to a row to copy it, or drag ⠿ down to make several copies. Pick &quot;All SKUs&quot; to add every SKU of the brand.
+            One row per promotion line, or click Import CSV to fill the sheet from a file and review it here before saving. Click ⧉ next to a row to copy it, or drag ⠿ down to make several copies. Pick &quot;All SKUs&quot; to add every SKU of the brand.
             Leave dates blank to use the first to last day of the month.
           </DialogDescription>
         </DialogHeader>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <input ref={fileInput} type="file" accept=".csv,.xlsx,.xls,text/csv" className="hidden"
+            onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void importFile(f); }} />
+          <button type="button" onClick={() => fileInput.current?.click()} disabled={importing}
+            className="rounded-lg px-3 py-1.5 text-sm font-semibold disabled:opacity-50"
+            style={{ background: "#123b52", color: "#78f5cd" }}>
+            {importing ? "Reading file…" : "⬆ Import CSV"}
+          </button>
+          <button type="button" onClick={downloadPromoTemplate}
+            className="text-xs text-muted-foreground underline hover:text-foreground">
+            Download CSV template
+          </button>
+          {importNote && <span className="text-xs" style={{ color: "#123b52" }}>{importNote}</span>}
+        </div>
 
         <div className="overflow-auto border min-h-0 flex-1" style={{ borderColor: grid }}>
           <table className="border-collapse text-[13px] table-fixed" style={{ width: totalWidth }}>
