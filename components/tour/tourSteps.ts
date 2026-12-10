@@ -169,7 +169,7 @@ export function retailerTourSteps(): TourStep[] {
     {
       target: "rc-actions",
       title: "Client-visible vs Internal",
-      body: "Messages have two tabs. Client-visible: the brand can read and reply. Internal: only the Cultivate team sees it. Check the tab before you send.",
+      body: "Messages have two tabs. Client-visible: the brand can read and reply. Internal: only the Cultivate team sees it. Check the tab before you send. Paste a screenshot straight into the box (⌘V) to attach it.",
     },
     {
       target: "rc-actions",
@@ -237,7 +237,7 @@ export function clientTourSteps(brandId: string | null): TourStep[] {
       path: at("/retailers"),
       target: "rc-right",
       title: "Message your Cultivate team",
-      body: "Each card has its own message thread about that retailer. Type here to ask a question or share an update (attachments welcome) — your team replies right on the card.",
+      body: "Each card has its own message thread about that retailer. Type here to ask a question or share an update. Attach files with 📎, or paste a screenshot right into the box (⌘V). Your team replies right on the card.",
     },
     {
       path: at("/products"),

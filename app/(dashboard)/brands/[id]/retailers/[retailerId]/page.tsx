@@ -5,6 +5,8 @@ import { useEffect, useMemo, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { supabase } from "@/lib/supabaseClient";
+import { imageFromPaste } from "@/lib/pasteImage";
+import FileThumb from "@/components/messages/FileThumb";
 import ViewAsToggle from "@/components/brands/ViewAsToggle";
 import { useViewAsClient, effectiveRole } from "@/lib/viewAsClient";
 
@@ -1251,6 +1253,7 @@ const clientTimeline = useMemo<ClientTimelineItem[]>(() => {
           rows={3}
           value={body}
           onChange={(e) => setBody(e.target.value)}
+          onPaste={(e) => { const img = imageFromPaste(e); if (img) setSelectedFile(img); }}
           placeholder={
             isRepOrAdmin
               ? tab === "client"
@@ -1286,11 +1289,12 @@ const clientTimeline = useMemo<ClientTimelineItem[]>(() => {
               onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
             />
 
-            <span className="text-gray-600">or drag and drop a file here</span>
+            <span className="text-gray-600">or drag and drop a file here, or paste an image into the message (⌘V)</span>
           </div>
 
           {selectedFile ? (
-            <div className="mt-3 text-sm text-gray-700">
+            <div className="mt-3 flex items-center gap-2 text-sm text-gray-700">
+              <FileThumb file={selectedFile} size={40} />
               Selected: {selectedFile.name}
               <button
                 type="button"
