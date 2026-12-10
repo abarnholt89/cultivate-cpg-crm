@@ -2338,7 +2338,7 @@ function BrandRetailersInner() {
                         Team: always, editable. Clients: read only, and only once something is filled in. */}
                     <div className={`grid grid-cols-1 gap-3${isRepOrAdmin || cobMap[r.id]?.trim() ? " xl:grid-cols-2" : ""}`}>
                       <div data-tour="rc-status" className="rounded-xl p-3 space-y-2 min-w-0 h-full" style={{ border: "1px solid var(--border)" }}>
-                        <div className="text-sm font-semibold" style={{ color: "var(--foreground)" }}>Account Status</div>
+                        <div className="text-sm font-bold" style={{ color: "#123b52" }}>Account Status</div>
                         {!isRepOrAdmin && pipelineRows.length > 0 && (
                           <div className="grid gap-2 grid-cols-1">
                             {pipelineRows.map((pRow) => {
@@ -2466,8 +2466,8 @@ function BrandRetailersInner() {
                         )}
                       </div>
                       {isRepOrAdmin
-                        ? <CostOfBusinessBox value={cobMap[r.id]} onSave={(next) => saveCostOfBusiness(r.id, next)} editedAt={cobEdited[r.id]?.at} editedBy={cobEdited[r.id]?.by} />
-                        : cobMap[r.id]?.trim() && <CostOfBusinessBox value={cobMap[r.id]} editedAt={cobEdited[r.id]?.at} editedBy={cobEdited[r.id]?.by} />}
+                        ? <CostOfBusinessBox value={cobMap[r.id]} onSave={(next) => saveCostOfBusiness(r.id, next)} editedAt={cobEdited[r.id]?.at} editedBy={cobEdited[r.id]?.by} brandName={brand?.name ?? ""} retailerName={headline} />
+                        : cobMap[r.id]?.trim() && <CostOfBusinessBox value={cobMap[r.id]} editedAt={cobEdited[r.id]?.at} editedBy={cobEdited[r.id]?.by} brandName={brand?.name ?? ""} retailerName={headline} />}
                     </div>
 
                     {hasLegacyNotes ? (
