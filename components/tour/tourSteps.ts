@@ -157,6 +157,11 @@ export function retailerTourSteps(): TourStep[] {
       body: "One box per category: pick where the account stands (e.g. Awaiting Submission, In Process, Under Review, Active), add a submitted date and notes, then click that box's Save.",
     },
     {
+      target: "rc-cob",
+      title: "Cost of Business",
+      body: "Beside Account Status: stores, type, states, review, distribution, cost, competitors, adoption, plus Data driven and Halo Effect (Yes/No). Click Edit to open the side panel, fill it in and Save. Team only — clients don't see it.",
+    },
+    {
       target: "rc-save",
       title: "Save all changes",
       body: "Turns mint and shows a number when something on this card isn't saved yet — click it to save every box at once. Grey “✓ All changes saved” means you're done.",

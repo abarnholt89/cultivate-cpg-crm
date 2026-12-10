@@ -13,6 +13,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { loadCategoryOptions } from "@/components/brands/CategoryPicker";
 import { useBrandHeaderSlot } from "@/components/brands/BrandHeaderContext";
 import { useViewAsClient } from "@/lib/viewAsClient";
+import { CostOfBusinessBox, CostOfBusinessPanel, type CostOfBusiness } from "@/components/brands/CostOfBusiness";
 
 type Brand = { id: string; name: string; message_notifications_enabled: boolean };
 
@@ -306,6 +307,10 @@ function BrandRetailersInner() {
 
   const [brand, setBrand] = useState<Brand | null>(null);
   const [retailers, setRetailers] = useState<Retailer[]>([]);
+  // Cost of Business per retailer (this brand), and the retailer whose panel is open.
+  const [cobMap, setCobMap] = useState<Record<string, CostOfBusiness>>({});
+  const [cobMissing, setCobMissing] = useState(false);
+  const [cobFor, setCobFor] = useState<string | null>(null);
   const [pipelineMap, setPipelineMap] = useState<Record<string, PipelineRow[]>>({});
   // "Save all changes": what each Account Status box looked like when last loaded/saved,
   // so the card knows which boxes have unsaved edits. Key: `${retailerId}|${category}`.
@@ -614,6 +619,18 @@ function BrandRetailersInner() {
         });
       });
       setPipelineMap(nextPipelineMap);
+
+      // Cost of Business (team only). If the table isn't set up yet the box still shows.
+      {
+        const { data: cobData, error: cobErr } = await supabase
+          .from("brand_retailer_cost_of_business")
+          .select("retailer_id,stores,store_type,states_in,review,distribution,cost,competitors,data_driven,adoption,halo_effect")
+          .eq("brand_id", brandId);
+        setCobMissing(!!cobErr);
+        const m: Record<string, CostOfBusiness> = {};
+        ((cobData ?? []) as (CostOfBusiness & { retailer_id: string })[]).forEach(({ retailer_id, ...rest }) => { m[retailer_id] = rest; });
+        setCobMap(m);
+      }
       {
         const sigs: Record<string, string> = {};
         Object.entries(nextPipelineMap).forEach(([rid, rows]) => rows.forEach((pr) => { sigs[rowSigKey(rid, pr)] = rowSig(pr); }));
@@ -994,6 +1011,33 @@ function BrandRetailersInner() {
     } finally {
       setSavingAll(null);
     }
+  }
+
+  async function saveCostOfBusiness(retailerId: string, next: CostOfBusiness): Promise<string | null> {
+    const clean = (v: string | null) => (v ?? "").trim() || null;
+    const row = {
+      brand_id: brandId,
+      retailer_id: retailerId,
+      stores: clean(next.stores),
+      store_type: clean(next.store_type),
+      states_in: clean(next.states_in),
+      review: clean(next.review),
+      distribution: clean(next.distribution),
+      cost: clean(next.cost),
+      competitors: clean(next.competitors),
+      data_driven: next.data_driven,
+      adoption: clean(next.adoption),
+      halo_effect: next.halo_effect,
+      updated_by: userId,
+      updated_at: new Date().toISOString(),
+    };
+    const { error } = await supabase.from("brand_retailer_cost_of_business").upsert(row, { onConflict: "brand_id,retailer_id" });
+    if (error) return error.message;
+    const { brand_id: _b, retailer_id: _r, updated_by: _u, updated_at: _t, ...saved } = row;
+    void _b; void _r; void _u; void _t;
+    setCobMap((prev) => ({ ...prev, [retailerId]: saved }));
+    setCobMissing(false);
+    return null;
   }
 
   async function saveRow(retailerId: string, pRow: PipelineRow): Promise<boolean> {
@@ -2300,12 +2344,12 @@ function BrandRetailersInner() {
                       ].filter(Boolean).join("  |  ")}
                     </div>
 
-                    {/* Account Status (two per line) */}
-                    <div className="grid grid-cols-1 gap-3">
+                    {/* Account Status (one stacked column) with Cost of Business beside it (team only) */}
+                    <div className={`grid grid-cols-1 gap-3${isRepOrAdmin ? " xl:grid-cols-2" : ""}`}>
                       <div data-tour="rc-status" className="rounded-xl p-3 space-y-2 min-w-0 h-full" style={{ border: "1px solid var(--border)" }}>
                         <div className="text-sm font-semibold" style={{ color: "var(--foreground)" }}>Account Status</div>
                         {!isRepOrAdmin && pipelineRows.length > 0 && (
-                          <div className="grid gap-2 grid-cols-1 sm:grid-cols-2">
+                          <div className="grid gap-2 grid-cols-1">
                             {pipelineRows.map((pRow) => {
                               const pRowKey = pRow.id ?? `default-${r.id}-${pRow.universal_category ?? "none"}`;
                               return (
@@ -2335,7 +2379,7 @@ function BrandRetailersInner() {
                           </div>
                         )}
                         {isRepOrAdmin && (
-                          <div className="grid gap-2 grid-cols-1 sm:grid-cols-2">
+                          <div className="grid gap-2 grid-cols-1">
                             {pipelineRows.map((pRow) => {
                               const pRowKey = pRow.id ?? `default-${r.id}-${pRow.universal_category ?? "none"}`;
                               const moreOpen = rowMoreOpen[pRowKey] ?? false;
@@ -2430,6 +2474,7 @@ function BrandRetailersInner() {
                           </div>
                         )}
                       </div>
+                      {isRepOrAdmin && <CostOfBusinessBox value={cobMap[r.id]} onEdit={() => setCobFor(r.id)} />}
                     </div>
 
                     {hasLegacyNotes ? (
@@ -3658,6 +3703,22 @@ function BrandRetailersInner() {
           </div>
         </div>
       )}
+
+      {/* Cost of Business side panel (view + edit) */}
+      {cobFor && (() => {
+        const ret = retailers.find((x) => x.id === cobFor);
+        return (
+          <CostOfBusinessPanel
+            open
+            brandName={brand?.name ?? ""}
+            retailerName={ret ? (ret.banner?.trim() || ret.name) : ""}
+            value={cobMap[cobFor]}
+            tableMissing={cobMissing}
+            onClose={() => setCobFor(null)}
+            onSave={(next) => saveCostOfBusiness(cobFor, next)}
+          />
+        );
+      })()}
     </div>
   );
 }
