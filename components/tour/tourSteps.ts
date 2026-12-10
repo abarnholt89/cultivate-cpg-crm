@@ -159,7 +159,7 @@ export function retailerTourSteps(): TourStep[] {
     {
       target: "rc-cob",
       title: "Cost of Business",
-      body: "A notepad beside Account Status for this brand at this retailer. The grey guide suggests what to note (stores, type, states, cost, competitors…). Type, then click Save. Clients can read it but not edit it.",
+      body: "Notes for this brand at this retailer, beside Account Status. The card shows the first three lines — click the notes or See more to open the side panel, write or update, and Save. \"✓ Changes saved\" shows next to the title. Clients can read it but not edit it.",
     },
     {
       target: "rc-save",
