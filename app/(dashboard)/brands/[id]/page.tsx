@@ -7,6 +7,7 @@ import { useParams, useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabaseClient";
 import { imageFromPaste, messageAttachmentPath } from "@/lib/pasteImage";
 import FileThumb from "@/components/messages/FileThumb";
+import FileDropZone from "@/components/messages/FileDropZone";
 import { AttachmentList, hideAttachmentPlaceholder, useMessageAttachments } from "@/components/messages/MessageAttachments";
 import { useBrandHeaderSlot } from "@/components/brands/BrandHeaderContext";
 import { useViewAsClient, effectiveRole } from "@/lib/viewAsClient";
@@ -956,7 +957,7 @@ export default function BrandDashboardPage() {
 
                         {/* Inline reply compose */}
                         {isRepOrAdmin && isReplyOpen && (
-                          <div className="mt-2 space-y-1.5">
+                          <FileDropZone onFile={(f) => setReplyFile((prev) => ({ ...prev, [row.retailer_id]: f }))} className="mt-2 space-y-1.5 rounded-lg">
                             <textarea
                               rows={2}
                               placeholder="Write a client-visible reply…"
@@ -979,7 +980,7 @@ export default function BrandDashboardPage() {
                               >
                                 {replySending[row.retailer_id] ? "Sending…" : "Send reply"}
                               </button>
-                              <label title="Attach a file, or paste an image into the box (⌘V)" className="flex min-w-0 cursor-pointer items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
+                              <label title="Attach a file — or drag it onto the box, or paste an image (⌘V)" className="flex min-w-0 cursor-pointer items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
                                 <input type="file" className="hidden"
                                   onChange={(e) => { const f = e.target.files?.[0] ?? null; setReplyFile((prev) => ({ ...prev, [row.retailer_id]: f })); e.target.value = ""; }} />
                                 📎 <span className="max-w-[160px] truncate">{replyFile[row.retailer_id]?.name ?? "Attach file"}</span>
@@ -990,7 +991,7 @@ export default function BrandDashboardPage() {
                                   onClick={() => setReplyFile((prev) => ({ ...prev, [row.retailer_id]: null }))}>✕</button>
                               )}
                             </div>
-                          </div>
+                          </FileDropZone>
                         )}
                       </div>
                     );

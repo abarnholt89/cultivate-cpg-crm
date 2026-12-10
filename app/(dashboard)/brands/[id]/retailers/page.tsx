@@ -6,6 +6,7 @@ import Link from "next/link";
 import { supabase } from "@/lib/supabaseClient";
 import { imageFromPaste } from "@/lib/pasteImage";
 import FileThumb from "@/components/messages/FileThumb";
+import FileDropZone from "@/components/messages/FileDropZone";
 import { logActivity } from "@/lib/logActivity";
 import { Combobox } from "@/components/ui/combobox";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
@@ -2137,8 +2138,9 @@ function BrandRetailersInner() {
                             })
                           )}
                         </div>
-                        <div className="flex items-end gap-2 p-2" style={{ borderTop: "1px solid #c9d4dc", background: "#fff" }}>
-                          <label className="shrink-0 cursor-pointer px-1.5 py-2 text-sm" title={cardFile[r.id] ? cardFile[r.id]!.name : "Attach a file, or paste an image into the box (⌘V)"} style={{ color: cardFile[r.id] ? "#123b52" : "var(--muted-foreground)" }}>
+                        <FileDropZone onFile={(f) => setCardFile((prev) => ({ ...prev, [r.id]: f }))}
+                          className="flex items-end gap-2 p-2" style={{ borderTop: "1px solid #c9d4dc", background: "#fff" }}>
+                          <label className="shrink-0 cursor-pointer px-1.5 py-2 text-sm" title={cardFile[r.id] ? cardFile[r.id]!.name : "Attach a file — or drag it onto the box, or paste an image (⌘V)"} style={{ color: cardFile[r.id] ? "#123b52" : "var(--muted-foreground)" }}>
                             <input
                               type="file"
                               className="hidden"
@@ -2179,7 +2181,7 @@ function BrandRetailersInner() {
                           >
                             {cardSending[r.id] ? "Sending…" : isInternal ? "Comment" : "Send"}
                           </button>
-                        </div>
+                        </FileDropZone>
                       </div>
                     );
             };

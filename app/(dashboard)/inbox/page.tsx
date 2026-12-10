@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabaseClient";
 import { imageFromPaste } from "@/lib/pasteImage";
 import FileThumb from "@/components/messages/FileThumb";
+import FileDropZone from "@/components/messages/FileDropZone";
 import { AttachmentList, hideAttachmentPlaceholder, useMessageAttachments } from "@/components/messages/MessageAttachments";
 import { getBlockedBrandIds, withoutBlocked } from "@/lib/brandTeamAccess";
 import BoardView from "@/components/board/BoardView";
@@ -1113,7 +1114,8 @@ if (clientMessagesResult.error) {
     const draft = replyDrafts[m.id] ?? "";
     const file = replyFiles[m.id] ?? null;
     return (
-      <div className="rounded-xl border p-2" style={{ borderColor: "rgba(18,59,82,0.25)", background: "var(--card)" }}>
+      <FileDropZone onFile={(f) => setReplyFiles((prev) => ({ ...prev, [m.id]: f }))}
+        className="rounded-xl border p-2" style={{ borderColor: "rgba(18,59,82,0.25)", background: "var(--card)" }}>
         <textarea
           autoFocus={autoFocus}
           rows={2}
@@ -1129,7 +1131,7 @@ if (clientMessagesResult.error) {
         />
         <div className="flex items-center justify-end gap-2 pt-1">
           <FileThumb file={file} size={32} />
-          <label title="Attach a file, or paste an image into the box (⌘V)" className="flex min-w-0 cursor-pointer items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
+          <label title="Attach a file — or drag it onto the box, or paste an image (⌘V)" className="flex min-w-0 cursor-pointer items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
             <input
               type="file"
               className="hidden"
@@ -1154,7 +1156,7 @@ if (clientMessagesResult.error) {
             {sending ? "Sending…" : "Send reply"}
           </button>
         </div>
-      </div>
+      </FileDropZone>
     );
   }
 
