@@ -13,7 +13,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { loadCategoryOptions } from "@/components/brands/CategoryPicker";
 import { useBrandHeaderSlot } from "@/components/brands/BrandHeaderContext";
 import { useViewAsClient } from "@/lib/viewAsClient";
-import { CostOfBusinessBox, CostOfBusinessPanel, costOfBusinessFilled, type CostOfBusiness } from "@/components/brands/CostOfBusiness";
+import { CostOfBusinessBox } from "@/components/brands/CostOfBusiness";
 
 type Brand = { id: string; name: string; message_notifications_enabled: boolean };
 
@@ -307,10 +307,9 @@ function BrandRetailersInner() {
 
   const [brand, setBrand] = useState<Brand | null>(null);
   const [retailers, setRetailers] = useState<Retailer[]>([]);
-  // Cost of Business per retailer (this brand), and the retailer whose panel is open.
-  const [cobMap, setCobMap] = useState<Record<string, CostOfBusiness>>({});
-  const [cobMissing, setCobMissing] = useState(false);
-  const [cobFor, setCobFor] = useState<string | null>(null);
+  // Cost of Business notepad text per retailer (this brand).
+  const [cobMap, setCobMap] = useState<Record<string, string>>({});
+  const [cobEdited, setCobEdited] = useState<Record<string, { at: string | null; by: string | null }>>({});
   const [pipelineMap, setPipelineMap] = useState<Record<string, PipelineRow[]>>({});
   // "Save all changes": what each Account Status box looked like when last loaded/saved,
   // so the card knows which boxes have unsaved edits. Key: `${retailerId}|${category}`.
@@ -622,13 +621,17 @@ function BrandRetailersInner() {
 
       // Cost of Business: the team edits it; clients read it (database allows read only).
       {
-        const { data: cobData, error: cobErr } = await supabase
+        const { data: cobData } = await supabase
           .from("brand_retailer_cost_of_business")
-          .select("retailer_id,stores,store_type,states_in,review,distribution,cost,competitors,data_driven,adoption,halo_effect")
+          .select("retailer_id,notes,updated_at,updated_by_name")
           .eq("brand_id", brandId);
-        setCobMissing(!!cobErr);
-        const m: Record<string, CostOfBusiness> = {};
-        ((cobData ?? []) as (CostOfBusiness & { retailer_id: string })[]).forEach(({ retailer_id, ...rest }) => { m[retailer_id] = rest; });
+        const m: Record<string, string> = {};
+        const edited: Record<string, { at: string | null; by: string | null }> = {};
+        ((cobData ?? []) as { retailer_id: string; notes: string | null; updated_at: string | null; updated_by_name: string | null }[]).forEach((c) => {
+          if (c.notes) m[c.retailer_id] = c.notes;
+          edited[c.retailer_id] = { at: c.updated_at, by: c.updated_by_name };
+        });
+        setCobEdited(edited);
         setCobMap(m);
       }
       {
@@ -1013,30 +1016,17 @@ function BrandRetailersInner() {
     }
   }
 
-  async function saveCostOfBusiness(retailerId: string, next: CostOfBusiness): Promise<string | null> {
-    const clean = (v: string | null) => (v ?? "").trim() || null;
-    const row = {
-      brand_id: brandId,
-      retailer_id: retailerId,
-      stores: clean(next.stores),
-      store_type: clean(next.store_type),
-      states_in: clean(next.states_in),
-      review: clean(next.review),
-      distribution: clean(next.distribution),
-      cost: clean(next.cost),
-      competitors: clean(next.competitors),
-      data_driven: next.data_driven,
-      adoption: clean(next.adoption),
-      halo_effect: next.halo_effect,
-      updated_by: userId,
-      updated_at: new Date().toISOString(),
-    };
-    const { error } = await supabase.from("brand_retailer_cost_of_business").upsert(row, { onConflict: "brand_id,retailer_id" });
+  async function saveCostOfBusiness(retailerId: string, next: string): Promise<string | null> {
+    const notes = next.trim() ? next : null;
+    const at = new Date().toISOString();
+    const by = userFullName || null;
+    const { error } = await supabase.from("brand_retailer_cost_of_business").upsert(
+      { brand_id: brandId, retailer_id: retailerId, notes, updated_by: userId, updated_by_name: by, updated_at: at },
+      { onConflict: "brand_id,retailer_id" }
+    );
     if (error) return error.message;
-    const { brand_id: _b, retailer_id: _r, updated_by: _u, updated_at: _t, ...saved } = row;
-    void _b; void _r; void _u; void _t;
-    setCobMap((prev) => ({ ...prev, [retailerId]: saved }));
-    setCobMissing(false);
+    setCobMap((prev) => ({ ...prev, [retailerId]: notes ?? "" }));
+    setCobEdited((prev) => ({ ...prev, [retailerId]: { at, by } }));
     return null;
   }
 
@@ -2346,7 +2336,7 @@ function BrandRetailersInner() {
 
                     {/* Account Status (one stacked column) with Cost of Business beside it.
                         Team: always, editable. Clients: read only, and only once something is filled in. */}
-                    <div className={`grid grid-cols-1 gap-3${isRepOrAdmin || costOfBusinessFilled(cobMap[r.id]) ? " xl:grid-cols-2" : ""}`}>
+                    <div className={`grid grid-cols-1 gap-3${isRepOrAdmin || cobMap[r.id]?.trim() ? " xl:grid-cols-2" : ""}`}>
                       <div data-tour="rc-status" className="rounded-xl p-3 space-y-2 min-w-0 h-full" style={{ border: "1px solid var(--border)" }}>
                         <div className="text-sm font-semibold" style={{ color: "var(--foreground)" }}>Account Status</div>
                         {!isRepOrAdmin && pipelineRows.length > 0 && (
@@ -2476,8 +2466,8 @@ function BrandRetailersInner() {
                         )}
                       </div>
                       {isRepOrAdmin
-                        ? <CostOfBusinessBox value={cobMap[r.id]} onEdit={() => setCobFor(r.id)} />
-                        : costOfBusinessFilled(cobMap[r.id]) && <CostOfBusinessBox value={cobMap[r.id]} />}
+                        ? <CostOfBusinessBox value={cobMap[r.id]} onSave={(next) => saveCostOfBusiness(r.id, next)} editedAt={cobEdited[r.id]?.at} editedBy={cobEdited[r.id]?.by} />
+                        : cobMap[r.id]?.trim() && <CostOfBusinessBox value={cobMap[r.id]} editedAt={cobEdited[r.id]?.at} editedBy={cobEdited[r.id]?.by} />}
                     </div>
 
                     {hasLegacyNotes ? (
@@ -3707,21 +3697,6 @@ function BrandRetailersInner() {
         </div>
       )}
 
-      {/* Cost of Business side panel (view + edit) */}
-      {cobFor && (() => {
-        const ret = retailers.find((x) => x.id === cobFor);
-        return (
-          <CostOfBusinessPanel
-            open
-            brandName={brand?.name ?? ""}
-            retailerName={ret ? (ret.banner?.trim() || ret.name) : ""}
-            value={cobMap[cobFor]}
-            tableMissing={cobMissing}
-            onClose={() => setCobFor(null)}
-            onSave={(next) => saveCostOfBusiness(cobFor, next)}
-          />
-        );
-      })()}
     </div>
   );
 }

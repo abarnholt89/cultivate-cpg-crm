@@ -159,7 +159,7 @@ export function retailerTourSteps(): TourStep[] {
     {
       target: "rc-cob",
       title: "Cost of Business",
-      body: "Beside Account Status: stores, type, states, review, distribution, cost, competitors, adoption, plus Data driven and Halo Effect (Yes/No). Click Edit to open the side panel, fill it in and Save. Clients can see it but can't edit it.",
+      body: "A notepad beside Account Status for this brand at this retailer. The grey guide suggests what to note (stores, type, states, cost, competitors…). Type, then click Save. Clients can read it but not edit it.",
     },
     {
       target: "rc-save",
