@@ -5,6 +5,9 @@ import Link from "next/link";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { useParams, useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabaseClient";
+import { imageFromPaste, messageAttachmentPath } from "@/lib/pasteImage";
+import FileThumb from "@/components/messages/FileThumb";
+import { AttachmentList, hideAttachmentPlaceholder, useMessageAttachments } from "@/components/messages/MessageAttachments";
 import { useBrandHeaderSlot } from "@/components/brands/BrandHeaderContext";
 import { useViewAsClient, effectiveRole } from "@/lib/viewAsClient";
 
@@ -199,6 +202,7 @@ export default function BrandDashboardPage() {
   const [submissionRows, setSubmissionRows] = useState<SubmissionRow[]>([]);
   const [reactions, setReactions] = useState<Record<string, string[]>>({});
   const [replyCompose, setReplyCompose] = useState<Record<string, string>>({});
+  const [replyFile, setReplyFile] = useState<Record<string, File | null>>({}); // attached or pasted file, per retailer
   const [replySending, setReplySending] = useState<Record<string, boolean>>({});
   const [replyOpen, setReplyOpen] = useState<Record<string, boolean>>({});
 
@@ -436,8 +440,10 @@ export default function BrandDashboardPage() {
   }
 
   async function sendReply(retailerId: string) {
-    const text = (replyCompose[retailerId] ?? "").trim();
-    if (!text || !brandId) return;
+    const typed = (replyCompose[retailerId] ?? "").trim();
+    const file = replyFile[retailerId] ?? null;
+    if ((!typed && !file) || !brandId) return;
+    const text = typed || "[Attachment]";
     setReplySending((prev) => ({ ...prev, [retailerId]: true }));
     const senderName = userFullName || "Cultivate";
 
@@ -459,6 +465,28 @@ export default function BrandDashboardPage() {
       return;
     }
 
+    // Attach the file to the message, the same way the retailer card does.
+    if (file) {
+      const filePath = messageAttachmentPath(brandId, retailerId, file.name);
+      const { error: storageError } = await supabase.storage.from("brand-message-attachments").upload(filePath, file);
+      if (!storageError) {
+        await supabase.from("brand_retailer_attachments").insert({
+          brand_id: brandId,
+          retailer_id: retailerId,
+          message_id: insertedMsg.id,
+          visibility: "client",
+          bucket_name: "brand-message-attachments",
+          storage_path: filePath,
+          file_name: file.name,
+          mime_type: file.type || null,
+          file_size: file.size,
+          uploaded_by_user_id: userId,
+        });
+      } else {
+        console.error("Upload failed:", storageError.message);
+      }
+    }
+
     // Optimistically update the What's New summary
     setMessagesByRetailer((prev) => {
       const existing = prev[retailerId] ?? { count: 0, latest_id: null, latest_at: null, latest_sender: null, latest_body: null };
@@ -476,6 +504,7 @@ export default function BrandDashboardPage() {
     });
 
     setReplyCompose((prev) => ({ ...prev, [retailerId]: "" }));
+    setReplyFile((prev) => ({ ...prev, [retailerId]: null }));
     setReplyOpen((prev) => ({ ...prev, [retailerId]: false }));
     setReplySending((prev) => ({ ...prev, [retailerId]: false }));
 
@@ -522,6 +551,13 @@ export default function BrandDashboardPage() {
     retailer_id: string | null;
     category_review_id: string | null;
   };
+
+  // Attachments on each retailer's latest message (picture previews + file links).
+  const latestMessageIds = useMemo(
+    () => Object.values(messagesByRetailer).map((m) => m.latest_id).filter((id): id is string => !!id),
+    [messagesByRetailer]
+  );
+  const { byMessage: attachmentsByMessage } = useMessageAttachments(latestMessageIds);
 
   const upcomingList = useMemo(() => {
     const today = todayISO();
@@ -871,9 +907,10 @@ export default function BrandDashboardPage() {
                         {row.notes ? (
                           <div className="text-sm text-gray-700 mt-2">{row.notes}</div>
                         ) : null}
-                        {msgInfo?.latest_body ? (
+                        {msgInfo?.latest_body && !hideAttachmentPlaceholder(msgInfo.latest_body, msgInfo.latest_id ? attachmentsByMessage[msgInfo.latest_id] : undefined) ? (
                           <div className="text-xs text-gray-500 mt-2 whitespace-pre-wrap">{msgInfo.latest_body}</div>
                         ) : null}
+                        {msgInfo?.latest_id && <AttachmentList items={attachmentsByMessage[msgInfo.latest_id]} />}
 
                         {/* Action row: message count · 👍 · Reply · Open */}
                         <div className="flex items-center gap-3 mt-2 flex-wrap">
@@ -925,21 +962,34 @@ export default function BrandDashboardPage() {
                               placeholder="Write a client-visible reply…"
                               value={replyCompose[row.retailer_id] ?? ""}
                               onChange={(e) => setReplyCompose((prev) => ({ ...prev, [row.retailer_id]: e.target.value }))}
+                              onPaste={(e) => { const img = imageFromPaste(e); if (img) setReplyFile((prev) => ({ ...prev, [row.retailer_id]: img })); }}
                               onKeyDown={(e) => {
                                 if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) sendReply(row.retailer_id);
                               }}
                               className="w-full text-xs rounded-lg px-2 py-1.5 resize-none focus:outline-none focus:ring-1"
                               style={{ border: "1px solid #d1d5db", color: "#374151" }}
                             />
-                            <button
-                              type="button"
-                              disabled={!replyCompose[row.retailer_id]?.trim() || !!replySending[row.retailer_id]}
-                              onClick={() => sendReply(row.retailer_id)}
-                              className="text-xs px-3 py-1 rounded-lg font-medium disabled:opacity-50"
-                              style={{ background: "#0F6E56", color: "#fff" }}
-                            >
-                              {replySending[row.retailer_id] ? "Sending…" : "Send reply"}
-                            </button>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={(!replyCompose[row.retailer_id]?.trim() && !replyFile[row.retailer_id]) || !!replySending[row.retailer_id]}
+                                onClick={() => sendReply(row.retailer_id)}
+                                className="text-xs px-3 py-1 rounded-lg font-medium disabled:opacity-50"
+                                style={{ background: "#0F6E56", color: "#fff" }}
+                              >
+                                {replySending[row.retailer_id] ? "Sending…" : "Send reply"}
+                              </button>
+                              <label title="Attach a file, or paste an image into the box (⌘V)" className="flex min-w-0 cursor-pointer items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
+                                <input type="file" className="hidden"
+                                  onChange={(e) => { const f = e.target.files?.[0] ?? null; setReplyFile((prev) => ({ ...prev, [row.retailer_id]: f })); e.target.value = ""; }} />
+                                📎 <span className="max-w-[160px] truncate">{replyFile[row.retailer_id]?.name ?? "Attach file"}</span>
+                              </label>
+                              <FileThumb file={replyFile[row.retailer_id]} size={28} />
+                              {replyFile[row.retailer_id] && (
+                                <button type="button" className="text-xs text-muted-foreground hover:text-foreground"
+                                  onClick={() => setReplyFile((prev) => ({ ...prev, [row.retailer_id]: null }))}>✕</button>
+                              )}
+                            </div>
                           </div>
                         )}
                       </div>

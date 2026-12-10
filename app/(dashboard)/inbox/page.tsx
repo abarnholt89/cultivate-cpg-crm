@@ -4,6 +4,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabaseClient";
+import { imageFromPaste } from "@/lib/pasteImage";
+import FileThumb from "@/components/messages/FileThumb";
 import { AttachmentList, hideAttachmentPlaceholder, useMessageAttachments } from "@/components/messages/MessageAttachments";
 import { getBlockedBrandIds, withoutBlocked } from "@/lib/brandTeamAccess";
 import BoardView from "@/components/board/BoardView";
@@ -1118,6 +1120,7 @@ if (clientMessagesResult.error) {
           value={draft}
           placeholder={`Reply to ${m.sender_name ?? "client"}… (client can see this)`}
           onChange={(e) => setReplyDrafts((prev) => ({ ...prev, [m.id]: e.target.value }))}
+          onPaste={(e) => { const img = imageFromPaste(e); if (img) setReplyFiles((prev) => ({ ...prev, [m.id]: img })); }}
           onKeyDown={(e) => {
             if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void sendReply(m); }
           }}
@@ -1125,7 +1128,8 @@ if (clientMessagesResult.error) {
           style={{ color: "var(--foreground)" }}
         />
         <div className="flex items-center justify-end gap-2 pt-1">
-          <label className="flex min-w-0 cursor-pointer items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
+          <FileThumb file={file} size={32} />
+          <label title="Attach a file, or paste an image into the box (⌘V)" className="flex min-w-0 cursor-pointer items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
             <input
               type="file"
               className="hidden"
