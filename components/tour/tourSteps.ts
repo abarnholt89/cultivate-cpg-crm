@@ -52,7 +52,7 @@ export function repAdminTourSteps(isAdmin: boolean): TourStep[] {
     {
       target: "nav-board",
       title: "Board",
-      body: "Every brand at a glance. The time next to a brand (e.g. “1w ago”) is the last time ANY rep worked on that brand, at any retailer. To see the time for one retailer, click the brand, then the retailer. Green is recent, red needs attention.",
+      body: "Every brand at a glance. The time next to a brand (e.g. “1w ago”) is the last time ANY rep worked on that brand, at any retailer. To see the time for one retailer, click the brand, then the retailer. Green is recent, red needs attention. The Cost of Business button next to the title lets you write a retailer's notes once for every brand.",
     },
     {
       target: "nav-promotions",
@@ -159,7 +159,7 @@ export function retailerTourSteps(): TourStep[] {
     {
       target: "rc-cob",
       title: "Cost of Business",
-      body: "Notes for this brand at this retailer, beside Account Status. The card shows the first three lines — click the notes or See more to open the side panel, write or update, and Save. \"✓ Changes saved\" shows next to the title. Clients can read it but not edit it.",
+      body: "Notes for this retailer, beside Account Status — the same for every brand, so saving here updates this retailer's card on all brands (you can also write them from the Cost of Business button on the All Brands Board). The card shows the first three lines — click the notes or See more to open the side panel, write or update, and Save. \"✓ Changes saved\" shows next to the title. Clients can read it but not edit it.",
     },
     {
       target: "rc-save",
