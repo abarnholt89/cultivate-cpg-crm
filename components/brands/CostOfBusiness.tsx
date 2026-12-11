@@ -284,7 +284,7 @@ export function CostOfBusinessBoardButton() {
           <div className="min-h-0 flex-1 overflow-y-auto p-4 flex flex-col gap-3">
             <div>
               <div className="mb-1 text-xs font-semibold" style={{ color: DARK_TEAL }}>Retailer</div>
-              <Combobox options={retailers} value={retailerId} onSelect={pick}
+              <Combobox inline options={retailers} value={retailerId} onSelect={pick}
                 placeholder={retailers.length ? "Search retailers…" : "Loading retailers…"} emptyText="No matches" />
               <p className="mt-1 text-[11px] text-muted-foreground">✓ = notes already written</p>
             </div>
