@@ -4,7 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "@/lib/supabaseClient";
 import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { downloadPromoTemplate, readPromoFile, upcKey } from "@/lib/promoCsvImport";
+import { downloadCsv, downloadPromoTemplate, promoRowToTemplate, readPromoFile, TEMPLATE_HEADERS, upcKey, type CsvPromoRow } from "@/lib/promoCsvImport";
 
 // Spreadsheet-style "Bulk Add" for promotions. Each row is one promotion line
 // (one retailer, one SKU or all of a brand's SKUs, one month). Rows can be
@@ -31,6 +31,9 @@ type SheetRow = {
   promo_text_raw: string;
   notes: string;
 };
+
+// Why an imported row couldn't be matched, tied to the column it's about.
+type Issue = { field: string; text: string };
 
 type Props = {
   open: boolean;
@@ -165,7 +168,12 @@ export default function BulkAddSheet({
   const [drag, setDrag] = useState<{ rowId: number; startY: number; copies: number } | null>(null);
   const loadingBrands = useRef<Set<string>>(new Set());
   // CSV import: what couldn't be matched on each imported row, and a summary line.
-  const [rowIssues, setRowIssues] = useState<Record<number, string[]>>({});
+  const [rowIssues, setRowIssues] = useState<Record<number, Issue[]>>({});
+  // The file's own values for each imported row (copies keep them), so rows that
+  // can't be saved download exactly as they were in the file.
+  const [csvSource, setCsvSource] = useState<Record<number, CsvPromoRow>>({});
+  // After a save that skipped rows: "Saved N promotions…" shown above the sheet.
+  const [savedNote, setSavedNote] = useState("");
   const [importNote, setImportNote] = useState("");
   const [importing, setImporting] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -178,7 +186,9 @@ export default function BulkAddSheet({
     setConfirming(false);
     setError("");
     setRowIssues({});
+    setCsvSource({});
     setImportNote("");
+    setSavedNote("");
     if (retailers.length === 0) {
       supabase
         .from("retailers")
@@ -270,16 +280,18 @@ export default function BulkAddSheet({
       await Promise.all(brandIds.filter((b) => !skuMap[b]).map(async (b) => { skuMap[b] = await fetchSkus(b); }));
       setSkusByBrand(skuMap);
 
-      const issues: Record<number, string[]> = {};
+      const issues: Record<number, Issue[]> = {};
+      const sources: Record<number, CsvPromoRow> = {};
       const newRows: SheetRow[] = csvRows.map((c) => {
         const row = blankRow(defaultYear);
-        const why: string[] = [];
+        sources[row.id] = c;
+        const why: Issue[] = [];
         const brand = findBrand(c.brand);
         if (brand) row.brand_id = brand.value;
-        else why.push(c.brand ? `Brand "${c.brand}" not found` : "No brand");
+        else why.push({ field: "brand", text: c.brand ? `Brand "${c.brand}" not found` : "No brand" });
         const ret = findRetailer(c.retailer);
         if (ret) row.retailer_id = ret.id;
-        else why.push(c.retailer ? `Retailer "${c.retailer}" not found` : "No retailer");
+        else why.push({ field: "retailer", text: c.retailer ? `Retailer "${c.retailer}" not found` : "No retailer" });
         if (brand) {
           const skus = skuMap[brand.value] ?? [];
           if (/^all( skus)?$/i.test(c.sku.trim()) && !c.upc) row.sku_key = ALL_SKUS;
@@ -288,14 +300,14 @@ export default function BulkAddSheet({
             const bySku = c.sku ? skus.find((s) => lc(s.description) === lc(c.sku) || upcKey(s.upc) === upcKey(c.sku)) : undefined;
             const hit = byUpc ?? bySku;
             if (hit) row.sku_key = hit.key;
-            else why.push(c.upc || c.sku ? `SKU "${c.upc || c.sku}" not found for ${brand.label}` : "No SKU (use \"All SKUs\" for every SKU)");
+            else why.push({ field: "sku", text: c.upc || c.sku ? `${c.upc ? "UPC" : "SKU"} "${c.upc || c.sku}" not on ${brand.label}'s Brand Products` : "No SKU (use \"All SKUs\" for every SKU)" });
           }
         }
         if (c.type) row.promo_type = findOpt(promoTypeOptions, c.type)?.value ?? c.type;
         if (c.name) row.promo_name = findOpt(promoNameOptions, c.name)?.value ?? c.name;
         const st = findOpt(statusOptions, c.status);
         if (st) row.promo_status = st.value;
-        else why.push(c.status ? `Status "${c.status}" isn't Planned/Submitted/Live/Completed` : "No status");
+        else why.push({ field: "status", text: c.status ? `Status "${c.status}" isn't Planned/Submitted/Live/Completed` : "No status" });
         if (c.rep) row.cultivate_rep = findOpt(repOptions, c.rep)?.value ?? c.rep;
         row.start_date = c.start;
         row.end_date = c.end;
@@ -303,7 +315,7 @@ export default function BulkAddSheet({
         const [sy, sm] = c.start ? c.start.split("-") : ["", ""];
         row.promo_year = /^\d{4}$/.test(c.year) ? c.year : sy || defaultYear;
         row.promo_month = c.month || (sm ? String(parseInt(sm, 10)) : "");
-        if (!row.promo_month) why.push("No month");
+        if (!row.promo_month) why.push({ field: "month", text: c.month ? `Month "${c.month}" not understood` : "No month" });
         row.discount_percent = c.pct;
         row.discount_amount = c.amt;
         row.promo_text_raw = c.text;
@@ -318,12 +330,14 @@ export default function BulkAddSheet({
         return [...kept, ...newRows];
       });
       setRowIssues((prev) => ({ ...prev, ...issues }));
+      setCsvSource((prev) => ({ ...prev, ...sources }));
+      setSavedNote("");
       setShowErrors(true);
       setConfirming(false);
       const bad = Object.keys(issues).length;
       setImportNote(
         `Imported ${newRows.length} row${newRows.length === 1 ? "" : "s"} from ${file.name}.` +
-        (bad ? ` ${bad} need${bad === 1 ? "s" : ""} a fix: hover ⚠ on the row to see why, and fill the red cells.` : " Everything matched. Review, then click Save.") +
+        (bad ? ` ${bad} need${bad === 1 ? "s" : ""} a fix: hover ⚠ on the row to see why. Fix the red cells, or just Save: those rows are skipped and you can download them.` : " Everything matched. Review, then click Save.") +
         (unknownColumns.length ? ` Ignored column${unknownColumns.length === 1 ? "" : "s"}: ${unknownColumns.join(", ")}.` : "")
       );
     } catch (e) {
@@ -345,6 +359,10 @@ export default function BulkAddSheet({
       const i = prev.findIndex((r) => r.id === id);
       if (i < 0) return prev;
       const clones = Array.from({ length: copies }, () => ({ ...prev[i], id: nextId++ }));
+      const src = csvSource[id];
+      const iss = rowIssues[id];
+      if (src) setCsvSource((p) => ({ ...p, ...Object.fromEntries(clones.map((c) => [c.id, src])) }));
+      if (iss) setRowIssues((p) => ({ ...p, ...Object.fromEntries(clones.map((c) => [c.id, iss])) }));
       return [...prev.slice(0, i + 1), ...clones, ...prev.slice(i + 1)];
     });
   }
@@ -374,27 +392,65 @@ export default function BulkAddSheet({
   // Rows that will be saved: everything except untouched blank rows.
   const filledRows = useMemo(() => rows.filter((r) => !isBlank(r, defaultYear)), [rows, defaultYear]);
 
+  // Why a row can't be saved yet (empty = it can). Uses the import's reason when
+  // there is one, e.g. "UPC … not on Brand Products".
+  function rowProblems(r: SheetRow): string[] {
+    const out: string[] = [];
+    const imported = rowIssues[r.id] ?? [];
+    for (const f of missingFields(r)) {
+      out.push(imported.find((i) => i.field === f)?.text ?? `No ${COLUMNS.find((c) => c.key === f)?.label ?? f}`);
+    }
+    if (r.sku_key === ALL_SKUS && r.brand_id && skusByBrand[r.brand_id] && skusByBrand[r.brand_id].length === 0) {
+      out.push("All SKUs: this brand has no products with a UPC on Brand Products");
+    }
+    if (r.start_date && r.end_date && r.end_date < r.start_date) out.push("End Date is before Start Date");
+    return out;
+  }
+
+  // Rows that can be saved, and rows that will be skipped (with why).
+  const goodRows = useMemo(() => filledRows.filter((r) => rowProblems(r).length === 0),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [filledRows, rowIssues, skusByBrand]);
+  const skippedRows = useMemo(() => filledRows.filter((r) => rowProblems(r).length > 0),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [filledRows, rowIssues, skusByBrand]);
+
   // Each sheet row becomes one promotion per SKU ("All SKUs" expands).
   const promoCount = useMemo(
-    () => filledRows.reduce((n, r) => n + (r.sku_key === ALL_SKUS ? skusByBrand[r.brand_id]?.length ?? 0 : r.sku_key ? 1 : 0), 0),
-    [filledRows, skusByBrand]
+    () => goodRows.reduce((n, r) => n + (r.sku_key === ALL_SKUS ? skusByBrand[r.brand_id]?.length ?? 0 : r.sku_key ? 1 : 0), 0),
+    [goodRows, skusByBrand]
   );
 
-  function validate(): string {
-    if (filledRows.length === 0) return "Add at least one row.";
-    const bad = filledRows.findIndex((r) => missingFields(r).size > 0);
-    if (bad >= 0) return `Row ${rows.indexOf(filledRows[bad]) + 1} is missing required fields (marked in red).`;
-    for (const r of filledRows) {
-      if (r.start_date && r.end_date && r.end_date < r.start_date) {
-        return `Row ${rows.indexOf(r) + 1}: End Date is before Start Date.`;
-      }
-    }
-    return "";
+  // Rows that can't be saved: "Reason" first, then the template's columns.
+  // Imported rows use the file's own values (so an unmatched UPC is kept as typed).
+  function downloadSkipped() {
+    const labelOf = (opts: ComboboxOption[], v: string) => opts.find((o) => o.value === v)?.label ?? v;
+    const lines = skippedRows.map((r) => {
+      const src = csvSource[r.id];
+      const sku = r.sku_key === ALL_SKUS ? undefined : skusByBrand[r.brand_id]?.find((s) => s.key === r.sku_key);
+      const cells = src ? promoRowToTemplate(src) : [
+        labelOf(brandOptions, r.brand_id),
+        retailers.find((x) => x.id === r.retailer_id)?.name ?? "",
+        r.sku_key === ALL_SKUS ? "All SKUs" : sku?.description ?? "",
+        sku?.upc ?? "",
+        r.promo_type, r.promo_name, labelOf(statusOptions, r.promo_status), r.cultivate_rep,
+        r.promo_year, r.promo_month, r.start_date, r.end_date,
+        r.discount_percent, r.discount_amount, r.promo_text_raw, r.notes,
+      ];
+      return [rowProblems(r).join("; "), ...cells];
+    });
+    const d = new Date();
+    const stamp = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    downloadCsv([["Reason", ...TEMPLATE_HEADERS], ...lines], `promotions-not-saved_${stamp}.csv`);
   }
 
   function askToSave() {
     setShowErrors(true);
-    const msg = validate();
+    setSavedNote("");
+    let msg = "";
+    if (filledRows.length === 0) msg = "Add at least one row.";
+    else if (goodRows.length === 0) msg = "None of the rows can be saved yet: fix the red cells, or download them to fix in the file.";
+    else if (promoCount === 0) msg = "These rows don't add up to any promotions (no SKUs).";
     setError(msg);
     if (!msg) setConfirming(true);
   }
@@ -403,7 +459,9 @@ export default function BulkAddSheet({
     setSaving(true);
     setError("");
     const insertRows: object[] = [];
-    for (const r of filledRows) {
+    const savedIds = new Set(goodRows.map((r) => r.id));
+    const skipped = skippedRows.length;
+    for (const r of goodRows) {
       const brand = brandOptions.find((b) => b.value === r.brand_id);
       const retailer = retailers.find((x) => x.id === r.retailer_id);
       const skus = skusByBrand[r.brand_id] ?? [];
@@ -445,7 +503,14 @@ export default function BulkAddSheet({
     await onSaved(insertRows.length);
     setSaving(false);
     setConfirming(false);
-    onOpenChange(false);
+    if (skipped === 0) { onOpenChange(false); return; }
+    // Keep the sheet open with only the rows that weren't saved, ready to fix or download.
+    setRows((prev) => prev.filter((r) => !savedIds.has(r.id)));
+    setImportNote("");
+    setSavedNote(
+      `✓ Saved ${insertRows.length} promotion${insertRows.length === 1 ? "" : "s"}. ` +
+      `${skipped} row${skipped === 1 ? "" : "s"} weren't saved and ${skipped === 1 ? "is" : "are"} still below: fix and Save again, or download them.`
+    );
   }
 
   // ── Summary shown before saving: one line per sheet row ────────────────────
@@ -464,7 +529,7 @@ export default function BulkAddSheet({
               </tr>
             </thead>
             <tbody>
-              {filledRows.map((r) => {
+              {goodRows.map((r) => {
                 const skus = skusByBrand[r.brand_id] ?? [];
                 const sku = r.sku_key === ALL_SKUS ? `All SKUs (${skus.length})` : skus.find((s) => s.key === r.sku_key);
                 const disc = [r.discount_percent && `${r.discount_percent}%`, r.discount_amount && `$${r.discount_amount}`].filter(Boolean).join(" · ");
@@ -494,8 +559,15 @@ export default function BulkAddSheet({
           </table>
         </div>
         <p className="text-sm font-medium text-foreground">
-          {filledRows.length} row{filledRows.length !== 1 ? "s" : ""} = {promoCount} promotion{promoCount !== 1 ? "s" : ""}
+          {goodRows.length} row{goodRows.length !== 1 ? "s" : ""} = {promoCount} promotion{promoCount !== 1 ? "s" : ""}
         </p>
+        {skippedRows.length > 0 && (
+          <div className="rounded-lg px-3 py-2 text-sm" style={{ background: "#fef3c7", color: "#92400e" }}>
+            <span className="font-semibold">{skippedRows.length} row{skippedRows.length !== 1 ? "s" : ""} can&apos;t be saved and will be skipped</span>
+            {" "}(e.g. {rowProblems(skippedRows[0])[0]}). They stay in the sheet after saving, and you can{" "}
+            <button type="button" onClick={downloadSkipped} className="font-semibold underline">download them</button>.
+          </div>
+        )}
       </>
     );
   }
@@ -548,8 +620,8 @@ export default function BulkAddSheet({
                 ⠿
               </span>
               <span className="w-5 text-right tabular-nums">{index + 1}</span>
-              {rowIssues[r.id] && missingFields(r).size > 0 && (
-                <span title={rowIssues[r.id].join("\n")} className="cursor-help text-[13px] leading-none" style={{ color: "#b45309" }}>⚠</span>
+              {showErrors && !isBlank(r, defaultYear) && rowProblems(r).length > 0 && (
+                <span title={rowProblems(r).join("\n")} className="cursor-help text-[13px] leading-none" style={{ color: "#b45309" }}>⚠</span>
               )}
               <button type="button" onClick={() => duplicate(r.id)} title="Duplicate this row" aria-label={`Duplicate row ${index + 1}`}
                 className="ml-auto rounded border border-border bg-background px-1 leading-5 text-[13px] text-foreground hover:bg-secondary">
@@ -649,6 +721,15 @@ export default function BulkAddSheet({
             Download CSV template
           </button>
           {importNote && <span className="text-xs" style={{ color: "#123b52" }}>{importNote}</span>}
+          {savedNote && <span className="text-xs font-semibold" style={{ color: "#166534" }}>{savedNote}</span>}
+          {showErrors && skippedRows.length > 0 && (
+            <button type="button" onClick={downloadSkipped}
+              title="Reason first, then the same columns as the template"
+              className="rounded-lg px-3 py-1.5 text-xs font-semibold"
+              style={{ background: "#fef3c7", color: "#92400e", border: "1px solid #fcd34d" }}>
+              ⬇ Download {skippedRows.length} row{skippedRows.length !== 1 ? "s" : ""} not saved
+            </button>
+          )}
         </div>
 
         <div className="overflow-auto border min-h-0 flex-1" style={{ borderColor: grid }}>
@@ -674,7 +755,8 @@ export default function BulkAddSheet({
             + Add row
           </button>
           <span className="text-xs text-muted-foreground">
-            {filledRows.length} row{filledRows.length !== 1 ? "s" : ""} · {promoCount} promotion{promoCount !== 1 ? "s" : ""} to save
+            {goodRows.length} row{goodRows.length !== 1 ? "s" : ""} · {promoCount} promotion{promoCount !== 1 ? "s" : ""} to save
+            {showErrors && skippedRows.length > 0 && ` · ${skippedRows.length} will be skipped`}
           </span>
           {error && <span className="text-sm text-red-600">{error}</span>}
           <div className="ml-auto flex items-center gap-2">
