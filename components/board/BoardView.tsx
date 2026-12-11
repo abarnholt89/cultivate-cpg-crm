@@ -11,6 +11,7 @@ import { AttachmentList, hideAttachmentPlaceholder, useMessageAttachments } from
 import { getBlockedBrandIds } from "@/lib/brandTeamAccess";
 import { notInBrandIdsFilter } from "@/lib/activeBrands";
 import { Combobox } from "@/components/ui/combobox";
+import { CostOfBusinessBoardButton } from "@/components/brands/CostOfBusiness";
 import { MultiPicker } from "@/components/ui/multi-picker";
 
 type Role = "admin" | "rep" | "client" | "owner" | null;
@@ -1584,11 +1585,15 @@ export default function BoardView({ embedded = false, lockedRepId = null }: { em
       )}
 
       {!embedded && <div>
-        <h1 className="text-3xl font-bold" style={{ color: "var(--foreground)" }}>
-          {role === "client"
-            ? (brandSummaries.length === 1 ? brandSummaries[0].name : "My Board")
-            : "All Brands Board"}
-        </h1>
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="text-3xl font-bold" style={{ color: "var(--foreground)" }}>
+            {role === "client"
+              ? (brandSummaries.length === 1 ? brandSummaries[0].name : "My Board")
+              : "All Brands Board"}
+          </h1>
+          {/* Cost of Business: one note per retailer, shared by every brand (team only). */}
+          {(role === "admin" || role === "rep") && <CostOfBusinessBoardButton />}
+        </div>
         {role !== "client" && (
           <p className="mt-1 text-sm" style={{ color: "var(--muted-foreground)" }}>
             Click a brand to see its retailers · click a retailer to edit it.

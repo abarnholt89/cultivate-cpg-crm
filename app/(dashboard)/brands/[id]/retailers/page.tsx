@@ -13,7 +13,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { loadCategoryOptions } from "@/components/brands/CategoryPicker";
 import { useBrandHeaderSlot } from "@/components/brands/BrandHeaderContext";
 import { useViewAsClient } from "@/lib/viewAsClient";
-import { CostOfBusinessBox } from "@/components/brands/CostOfBusiness";
+import { CostOfBusinessBox, loadRetailerCob, saveRetailerCob } from "@/components/brands/CostOfBusiness";
 
 type Brand = { id: string; name: string; message_notifications_enabled: boolean };
 
@@ -307,7 +307,7 @@ function BrandRetailersInner() {
 
   const [brand, setBrand] = useState<Brand | null>(null);
   const [retailers, setRetailers] = useState<Retailer[]>([]);
-  // Cost of Business notepad text per retailer (this brand).
+  // Cost of Business notes per retailer (shared by every brand).
   const [cobMap, setCobMap] = useState<Record<string, string>>({});
   const [cobEdited, setCobEdited] = useState<Record<string, { at: string | null; by: string | null }>>({});
   const [pipelineMap, setPipelineMap] = useState<Record<string, PipelineRow[]>>({});
@@ -619,17 +619,15 @@ function BrandRetailersInner() {
       });
       setPipelineMap(nextPipelineMap);
 
-      // Cost of Business: the team edits it; clients read it (database allows read only).
+      // Cost of Business: one note per retailer, the same for every brand.
+      // The team edits it; clients read it (database allows read only).
       {
-        const { data: cobData } = await supabase
-          .from("brand_retailer_cost_of_business")
-          .select("retailer_id,notes,updated_at,updated_by_name")
-          .eq("brand_id", brandId);
+        const cobData = await loadRetailerCob();
         const m: Record<string, string> = {};
         const edited: Record<string, { at: string | null; by: string | null }> = {};
-        ((cobData ?? []) as { retailer_id: string; notes: string | null; updated_at: string | null; updated_by_name: string | null }[]).forEach((c) => {
-          if (c.notes) m[c.retailer_id] = c.notes;
-          edited[c.retailer_id] = { at: c.updated_at, by: c.updated_by_name };
+        Object.entries(cobData).forEach(([rid, c]) => {
+          if (c.notes) m[rid] = c.notes;
+          edited[rid] = { at: c.at, by: c.by };
         });
         setCobEdited(edited);
         setCobMap(m);
@@ -1017,16 +1015,11 @@ function BrandRetailersInner() {
   }
 
   async function saveCostOfBusiness(retailerId: string, next: string): Promise<string | null> {
-    const notes = next.trim() ? next : null;
-    const at = new Date().toISOString();
-    const by = userFullName || null;
-    const { error } = await supabase.from("brand_retailer_cost_of_business").upsert(
-      { brand_id: brandId, retailer_id: retailerId, notes, updated_by: userId, updated_by_name: by, updated_at: at },
-      { onConflict: "brand_id,retailer_id" }
-    );
-    if (error) return error.message;
-    setCobMap((prev) => ({ ...prev, [retailerId]: notes ?? "" }));
-    setCobEdited((prev) => ({ ...prev, [retailerId]: { at, by } }));
+    // Shared by every brand: this shows on the retailer's card for all brands.
+    const res = await saveRetailerCob(retailerId, next, userId, userFullName);
+    if (typeof res === "string") return res;
+    setCobMap((prev) => ({ ...prev, [retailerId]: res.notes }));
+    setCobEdited((prev) => ({ ...prev, [retailerId]: { at: res.at, by: res.by } }));
     return null;
   }
 
