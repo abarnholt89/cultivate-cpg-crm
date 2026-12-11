@@ -106,7 +106,8 @@ export async function readPromoFile(file: File): Promise<{ rows: CsvPromoRow[]; 
     const h = headers.find((x) => !used.has(x) && ALIASES[field].includes(norm(x)));
     if (h) { colFor[field] = h; used.add(h); }
   }
-  const unknownColumns = headers.filter((h) => !used.has(h) && !/^__EMPTY/.test(h));
+  // "Reason" comes from a "rows not saved" download: ignored quietly on re-import.
+  const unknownColumns = headers.filter((h) => !used.has(h) && !/^__EMPTY/.test(h) && norm(h) !== "reason");
 
   const get = (r: Record<string, unknown>, f: keyof CsvPromoRow) => {
     const h = colFor[f];
@@ -146,17 +147,28 @@ export async function readPromoFile(file: File): Promise<{ rows: CsvPromoRow[]; 
 /** UPC digits without leading zeros, for matching "0 12345 67890 5" to "012345678905". */
 export const upcKey = (v: string) => v.replace(/\D/g, "").replace(/^0+/, "");
 
-/** Downloads an empty template with the column headers and one example row. */
-export function downloadPromoTemplate() {
-  const example = ["Acme Snacks", "Whole Foods", "All SKUs", "", "TPR", "", "Planned", "", "2026", "6", "", "", "15", "", "Summer sale", ""];
+/** A file row back in template column order (for re-downloading rows). */
+export function promoRowToTemplate(r: CsvPromoRow): string[] {
+  return [r.brand, r.retailer, r.sku, r.upc, r.type, r.name, r.status, r.rep,
+    r.year, r.month, r.start, r.end, r.pct, r.amt, r.text, r.notes];
+}
+
+/** Downloads rows as a CSV file (first row = headers). */
+export function downloadCsv(rows: string[][], fileName: string) {
   const esc = (s: string) => (/[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
-  const csv = [TEMPLATE_HEADERS, example].map((r) => r.map(esc).join(",")).join("\n");
+  const csv = rows.map((r) => r.map(esc).join(",")).join("\n");
   const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
   const a = document.createElement("a");
   a.href = url;
-  a.download = "promotions-template.csv";
+  a.download = fileName;
   document.body.appendChild(a);
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/** Downloads an empty template with the column headers and one example row. */
+export function downloadPromoTemplate() {
+  const example = ["Acme Snacks", "Whole Foods", "All SKUs", "", "TPR", "", "Planned", "", "2026", "6", "", "", "15", "", "Summer sale", ""];
+  downloadCsv([TEMPLATE_HEADERS, example], "promotions-template.csv");
 }
