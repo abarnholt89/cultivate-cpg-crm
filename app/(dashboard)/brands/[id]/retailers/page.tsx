@@ -13,7 +13,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { loadCategoryOptions } from "@/components/brands/CategoryPicker";
 import { useBrandHeaderSlot } from "@/components/brands/BrandHeaderContext";
 import { useViewAsClient } from "@/lib/viewAsClient";
-import { CostOfBusinessBox, loadRetailerCob, saveRetailerCob } from "@/components/brands/CostOfBusiness";
+import { CostOfBusinessBoxes, filterForBrand, loadRetailerCob, loadRetailerCategoryCob, type CategoryCob, type CobRecord } from "@/components/brands/CostOfBusiness";
 
 type Brand = { id: string; name: string; message_notifications_enabled: boolean };
 
@@ -307,9 +307,9 @@ function BrandRetailersInner() {
 
   const [brand, setBrand] = useState<Brand | null>(null);
   const [retailers, setRetailers] = useState<Retailer[]>([]);
-  // Cost of Business notes per retailer (shared by every brand).
-  const [cobMap, setCobMap] = useState<Record<string, string>>({});
-  const [cobEdited, setCobEdited] = useState<Record<string, { at: string | null; by: string | null }>>({});
+  // Cost of Business per retailer (shared by every brand): General notes, and category notes for Specialized COB.
+  const [cobGeneral, setCobGeneral] = useState<Record<string, CobRecord>>({});
+  const [cobCats, setCobCats] = useState<Record<string, CategoryCob[]>>({});
   const [pipelineMap, setPipelineMap] = useState<Record<string, PipelineRow[]>>({});
   // "Save all changes": what each Account Status box looked like when last loaded/saved,
   // so the card knows which boxes have unsaved edits. Key: `${retailerId}|${category}`.
@@ -619,18 +619,12 @@ function BrandRetailersInner() {
       });
       setPipelineMap(nextPipelineMap);
 
-      // Cost of Business: one note per retailer, the same for every brand.
-      // The team edits it; clients read it (database allows read only).
+      // Cost of Business: General + category notes per retailer, the same for every brand.
+      // The team edits them; clients read them (database allows read only).
       {
-        const cobData = await loadRetailerCob();
-        const m: Record<string, string> = {};
-        const edited: Record<string, { at: string | null; by: string | null }> = {};
-        Object.entries(cobData).forEach(([rid, c]) => {
-          if (c.notes) m[rid] = c.notes;
-          edited[rid] = { at: c.at, by: c.by };
-        });
-        setCobEdited(edited);
-        setCobMap(m);
+        const [general, cats] = await Promise.all([loadRetailerCob(), loadRetailerCategoryCob()]);
+        setCobGeneral(general);
+        setCobCats(cats);
       }
       {
         const sigs: Record<string, string> = {};
@@ -1012,15 +1006,6 @@ function BrandRetailersInner() {
     } finally {
       setSavingAll(null);
     }
-  }
-
-  async function saveCostOfBusiness(retailerId: string, next: string): Promise<string | null> {
-    // Shared by every brand: this shows on the retailer's card for all brands.
-    const res = await saveRetailerCob(retailerId, next, userId, userFullName);
-    if (typeof res === "string") return res;
-    setCobMap((prev) => ({ ...prev, [retailerId]: res.notes }));
-    setCobEdited((prev) => ({ ...prev, [retailerId]: { at: res.at, by: res.by } }));
-    return null;
   }
 
   async function saveRow(retailerId: string, pRow: PipelineRow): Promise<boolean> {
@@ -2327,9 +2312,10 @@ function BrandRetailersInner() {
                       ].filter(Boolean).join("  |  ")}
                     </div>
 
-                    {/* Account Status (one stacked column) with Cost of Business beside it.
+                    {/* Account Status (one stacked column) with Cost of Business beside it:
+                        General COB and Specialized COB (category notes for this brand's categories).
                         Team: always, editable. Clients: read only, and only once something is filled in. */}
-                    <div className={`grid grid-cols-1 gap-3${isRepOrAdmin || cobMap[r.id]?.trim() ? " xl:grid-cols-2" : ""}`}>
+                    <div className={`grid grid-cols-1 gap-3${isRepOrAdmin || cobGeneral[r.id]?.notes.trim() || filterForBrand(cobCats[r.id] ?? [], brandCategories).length ? " xl:grid-cols-2" : ""}`}>
                       <div data-tour="rc-status" className="rounded-xl p-3 space-y-2 min-w-0 h-full" style={{ border: "1px solid var(--border)" }}>
                         <div className="text-sm font-bold" style={{ color: "#123b52" }}>Account Status</div>
                         {!isRepOrAdmin && pipelineRows.length > 0 && (
@@ -2458,9 +2444,20 @@ function BrandRetailersInner() {
                           </div>
                         )}
                       </div>
-                      {isRepOrAdmin
-                        ? <CostOfBusinessBox value={cobMap[r.id]} onSave={(next) => saveCostOfBusiness(r.id, next)} editedAt={cobEdited[r.id]?.at} editedBy={cobEdited[r.id]?.by} brandName={brand?.name ?? ""} retailerName={headline} />
-                        : cobMap[r.id]?.trim() && <CostOfBusinessBox value={cobMap[r.id]} editedAt={cobEdited[r.id]?.at} editedBy={cobEdited[r.id]?.by} brandName={brand?.name ?? ""} retailerName={headline} />}
+                      {(isRepOrAdmin || cobGeneral[r.id]?.notes.trim() || filterForBrand(cobCats[r.id] ?? [], brandCategories).length > 0) && (
+                        <CostOfBusinessBoxes
+                          retailerId={r.id}
+                          general={cobGeneral[r.id]}
+                          categories={cobCats[r.id]}
+                          brandCategories={brandCategories}
+                          canEdit={isRepOrAdmin}
+                          retailerName={headline}
+                          onSaved={(g, cats) => {
+                            setCobGeneral((prev) => ({ ...prev, [r.id]: g }));
+                            setCobCats((prev) => ({ ...prev, [r.id]: cats }));
+                          }}
+                        />
+                      )}
                     </div>
 
                     {hasLegacyNotes ? (
