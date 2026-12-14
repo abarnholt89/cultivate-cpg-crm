@@ -97,6 +97,11 @@ export async function saveRetailerCob(
 const DARK_TEAL = "#123b52";
 const MINT = "#78f5cd";
 
+// A slight colour difference between the two kinds of notes (see-through, so it suits dark mode too):
+// General = soft blue-teal with a dark teal edge; Specialized = soft mint with a green edge.
+const GENERAL_TINT: React.CSSProperties = { background: "rgba(18, 59, 82, 0.05)", borderLeft: `4px solid ${DARK_TEAL}` };
+const SPECIAL_TINT: React.CSSProperties = { background: "rgba(16, 185, 129, 0.08)", borderLeft: "4px solid #10b981" };
+
 // One-line guide shown in the empty notes box.
 export const COB_GUIDE = "e.g. Stores, Type, States in, Review, Distribution, Cost, Competitors, Data driven (Y/N), Adoption, Halo Effect (Y/N)";
 
@@ -139,7 +144,7 @@ export function CostOfBusinessBoxes({
     <div data-tour="rc-cob" className="space-y-3 min-w-0">
       {/* ── General COB ── */}
       {(canEdit || text) && (
-        <div className="rounded-xl p-3 space-y-1.5 min-w-0" style={{ border: "1px solid var(--border)" }}>
+        <div className="rounded-xl p-3 space-y-1.5 min-w-0" style={{ border: "1px solid var(--border)", ...GENERAL_TINT }}>
           <div className="flex items-center justify-between gap-2">
             <div className="text-sm font-bold" style={{ color: DARK_TEAL }}>General COB</div>
             {savedTag}
@@ -162,14 +167,14 @@ export function CostOfBusinessBoxes({
       {/* ── Specialized COB (by category): hidden when this brand has no category notes here.
           Reps add them from the panel (+ under Retailer Category Specific). */}
       {mine.length > 0 && (
-        <div data-tour="rc-cob-specialized" className="rounded-xl p-3 space-y-1.5 min-w-0" style={{ border: "1px solid var(--border)" }}>
+        <div data-tour="rc-cob-specialized" className="rounded-xl p-3 space-y-1.5 min-w-0" style={{ border: "1px solid var(--border)", ...SPECIAL_TINT }}>
           <div className="flex items-center justify-between gap-2">
             <div className="text-sm font-bold" style={{ color: DARK_TEAL }}>Specialized COB</div>
             {!(canEdit || text) && savedTag}
           </div>
           {mine.map((c) => (
                 <button key={c.id ?? catKey(c)} type="button" onClick={() => setOpen("category")} title="Open notes"
-                  className="block w-full rounded-lg px-2 py-1.5 text-left hover:bg-muted">
+                  className="block w-full rounded-lg px-2 py-1.5 text-left hover:bg-[rgba(16,185,129,0.12)]">
                   <span className="block text-xs font-semibold" style={{ color: DARK_TEAL }}>{categoryLabel(c)}</span>
                   <span className="line-clamp-2 whitespace-pre-wrap break-words text-sm leading-relaxed" style={{ color: "var(--foreground)" }}>{c.notes}</span>
                 </button>
@@ -387,7 +392,7 @@ function CostOfBusinessEditor({
     <>
       <div className="min-h-0 flex-1 overflow-y-auto">
         {/* ── General ── */}
-        <section className="space-y-2 p-4" style={{ borderBottom: "1px solid var(--border)" }}>
+        <section className="space-y-2 p-4" style={{ borderBottom: "1px solid var(--border)", ...GENERAL_TINT }}>
           <div className="flex items-baseline justify-between gap-2">
             <h3 className="text-sm font-bold" style={{ color: DARK_TEAL }}>General COB</h3>
             {general.notes.trim() && general.at && <span className="text-[11px] text-muted-foreground">{editedLine(general.at, general.by)}</span>}
@@ -411,7 +416,7 @@ function CostOfBusinessEditor({
         </section>
 
         {/* ── Retailer Category Specific ── */}
-        <section ref={categorySection} className="space-y-3 p-4">
+        <section ref={categorySection} className="space-y-3 p-4" style={SPECIAL_TINT}>
           <div className="flex items-center gap-2">
             <h3 className="text-sm font-bold" style={{ color: DARK_TEAL }}>Retailer Category Specific</h3>
             {canEdit && (
@@ -447,7 +452,7 @@ function CostOfBusinessEditor({
           )}
 
           {shownCategories.map((d) => (
-            <div key={d.id ?? catKey(d)} className="space-y-2 rounded-lg p-3" style={{ border: "1px solid var(--border)" }}>
+            <div key={d.id ?? catKey(d)} className="space-y-2 rounded-lg p-3" style={{ border: "1px solid var(--border)", background: "var(--card)" }}>
               <div className="flex items-start gap-2">
                 <div className="grid flex-1 grid-cols-3 gap-2">
                   {field("Retailer Review Name", d.review || "—")}
