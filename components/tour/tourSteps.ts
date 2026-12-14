@@ -159,7 +159,7 @@ export function retailerTourSteps(): TourStep[] {
     {
       target: "rc-cob",
       title: "Cost of Business",
-      body: "Notes for this retailer, beside Account Status — the same for every brand, so saving here updates this retailer's card on all brands (you can also write them from the Cost of Business button on the All Brands Board). The card shows the first three lines — click the notes or See more to open the side panel, write or update, and Save. \"✓ Changes saved\" shows next to the title. Clients can read it but not edit it.",
+      body: "Beside Account Status, the same for every brand at this retailer. General COB is the retailer's main notes. Specialized COB is for a category whose cost of business is different: open the panel and click + next to Retailer Category Specific to pick the category (Retailer Review Name, Department, Universal Category) — only when you need it. Each brand's card shows the specialized notes for its own categories. Save once for both; clients can read but not edit. You can also write them from the Cost of Business button on the All Brands Board.",
     },
     {
       target: "rc-save",
