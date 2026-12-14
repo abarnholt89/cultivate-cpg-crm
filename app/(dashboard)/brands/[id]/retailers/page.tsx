@@ -13,7 +13,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { loadCategoryOptions } from "@/components/brands/CategoryPicker";
 import { useBrandHeaderSlot } from "@/components/brands/BrandHeaderContext";
 import { useViewAsClient } from "@/lib/viewAsClient";
-import { CostOfBusinessBoxes, loadRetailerCob, loadRetailerCategoryCob, type CategoryCob, type CobRecord } from "@/components/brands/CostOfBusiness";
+import { CostOfBusinessBoxes, filterForBrand, loadRetailerCob, loadRetailerCategoryCob, type CategoryCob, type CobRecord } from "@/components/brands/CostOfBusiness";
 
 type Brand = { id: string; name: string; message_notifications_enabled: boolean };
 
@@ -2315,7 +2315,7 @@ function BrandRetailersInner() {
                     {/* Account Status (one stacked column) with Cost of Business beside it:
                         General COB and Specialized COB (category notes for this brand's categories).
                         Team: always, editable. Clients: read only, and only once something is filled in. */}
-                    <div className={`grid grid-cols-1 gap-3${isRepOrAdmin || cobGeneral[r.id]?.notes.trim() || cobCats[r.id]?.length ? " xl:grid-cols-2" : ""}`}>
+                    <div className={`grid grid-cols-1 gap-3${isRepOrAdmin || cobGeneral[r.id]?.notes.trim() || filterForBrand(cobCats[r.id] ?? [], brandCategories).length ? " xl:grid-cols-2" : ""}`}>
                       <div data-tour="rc-status" className="rounded-xl p-3 space-y-2 min-w-0 h-full" style={{ border: "1px solid var(--border)" }}>
                         <div className="text-sm font-bold" style={{ color: "#123b52" }}>Account Status</div>
                         {!isRepOrAdmin && pipelineRows.length > 0 && (
@@ -2444,12 +2444,12 @@ function BrandRetailersInner() {
                           </div>
                         )}
                       </div>
-                      {(isRepOrAdmin || cobGeneral[r.id]?.notes.trim() || cobCats[r.id]?.length) && (
+                      {(isRepOrAdmin || cobGeneral[r.id]?.notes.trim() || filterForBrand(cobCats[r.id] ?? [], brandCategories).length > 0) && (
                         <CostOfBusinessBoxes
                           retailerId={r.id}
                           general={cobGeneral[r.id]}
                           categories={cobCats[r.id]}
-                          brandCategories={pipelineRows.map((p) => p.universal_category)}
+                          brandCategories={brandCategories}
                           canEdit={isRepOrAdmin}
                           retailerName={headline}
                           onSaved={(g, cats) => {

@@ -104,8 +104,8 @@ const editedLine = (at?: string | null, by?: string | null) =>
   at ? `Last edited ${new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}${by ? ` by ${by}` : ""}` : "";
 
 /** The two boxes on a retailer card: General COB and Specialized COB.
- *  Specialized shows only the categories the brand carries at this retailer
- *  (`brandCategories`; every category when the brand has none set). Both open one side panel. */
+ *  Specialized shows only category notes for categories the brand carries
+ *  (`brandCategories`), and is hidden when there are none. Both open one side panel. */
 export function CostOfBusinessBoxes({
   retailerId,
   general,
@@ -159,29 +159,22 @@ export function CostOfBusinessBoxes({
         </div>
       )}
 
-      {/* ── Specialized COB (by category) ── */}
-      {(canEdit || mine.length > 0) && (
+      {/* ── Specialized COB (by category): hidden when this brand has no category notes here.
+          Reps add them from the panel (+ under Retailer Category Specific). */}
+      {mine.length > 0 && (
         <div data-tour="rc-cob-specialized" className="rounded-xl p-3 space-y-1.5 min-w-0" style={{ border: "1px solid var(--border)" }}>
           <div className="flex items-center justify-between gap-2">
             <div className="text-sm font-bold" style={{ color: DARK_TEAL }}>Specialized COB</div>
-            {!text && savedTag}
+            {!(canEdit || text) && savedTag}
           </div>
-          {mine.length ? (
-            <>
-              {mine.map((c) => (
+          {mine.map((c) => (
                 <button key={c.id ?? catKey(c)} type="button" onClick={() => setOpen("category")} title="Open notes"
                   className="block w-full rounded-lg px-2 py-1.5 text-left hover:bg-muted">
                   <span className="block text-xs font-semibold" style={{ color: DARK_TEAL }}>{categoryLabel(c)}</span>
                   <span className="line-clamp-2 whitespace-pre-wrap break-words text-sm leading-relaxed" style={{ color: "var(--foreground)" }}>{c.notes}</span>
                 </button>
               ))}
-              {seeMore("category")}
-            </>
-          ) : (
-            <button type="button" onClick={() => setOpen("category")} className="w-full rounded-lg px-2 py-2 text-left text-xs text-muted-foreground hover:bg-muted">
-              No category notes. Click to add one for a category whose cost of business is different.
-            </button>
-          )}
+          {seeMore("category")}
         </div>
       )}
 
@@ -211,10 +204,10 @@ export function CostOfBusinessBoxes({
   );
 }
 
-/** Category notes for the brand's own categories; all of them when the brand has none set. */
-function filterForBrand(categories: CategoryCob[], brandCategories: (string | null)[]) {
+/** Category notes for the brand's own categories only. */
+export function filterForBrand(categories: CategoryCob[], brandCategories: (string | null)[]) {
   const wanted = new Set(brandCategories.map((c) => (c ?? "").trim().toLowerCase()).filter(Boolean));
-  return wanted.size ? categories.filter((c) => wanted.has(c.category.trim().toLowerCase())) : categories;
+  return categories.filter((c) => wanted.has(c.category.trim().toLowerCase()));
 }
 
 /** The panel body: General on top, Retailer Category Specific below, and the

@@ -159,7 +159,7 @@ export function retailerTourSteps(): TourStep[] {
     {
       target: "rc-cob",
       title: "Cost of Business",
-      body: "Beside Account Status, the same for every brand at this retailer. General COB is the retailer's main notes. Specialized COB is for a category whose cost of business is different: open the panel and click + next to Retailer Category Specific to pick the category (Retailer Review Name, Department, Universal Category) — only when you need it. Each brand's card shows the specialized notes for its own categories. Save once for both; clients can read but not edit. You can also write them from the Cost of Business button on the All Brands Board.",
+      body: "Beside Account Status, the same for every brand at this retailer. General COB is the retailer's main notes. Specialized COB is for a category whose cost of business is different: open the panel and click + next to Retailer Category Specific to pick the category (Retailer Review Name, Department, Universal Category) — only when you need it. Specialized COB only shows on the cards of brands that carry that category, and is hidden when there are none. Save once for both; clients can read but not edit. You can also write them from the Cost of Business button on the All Brands Board.",
     },
     {
       target: "rc-save",
