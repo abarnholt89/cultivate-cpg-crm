@@ -12,41 +12,19 @@ import { ACCESS_APPROVERS, isAccessApprover } from "@/lib/accessApprovers";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-// Welcome email for each new login: credentials plus how to change the password.
-function welcomeHtml(name: string, brandName: string): string {
+// Welcome email for each approved person: credentials plus how to change the password.
+// Wording is Zyrah's template, verbatim.
+function welcomeHtml(name: string): string {
   const p = 'style="margin:0 0 14px;"';
   return `<p ${p}>Hi, <strong>${escapeHtml(name)}!</strong></p>
-<p ${p}>Welcome to The HUB! You now have access to <strong>${escapeHtml(brandName)}</strong>. Below are your login credentials:</p>
-<p ${p}><strong>Link:</strong> <a href="${APP_URL}/login" style="color:#2563eb;">The HUB</a><br>
+<p ${p}>Welcome to The HUB! Below are your login credentials:</p>
+<p ${p}><strong>Link:</strong> <a href="${APP_URL}/login" style="color:#2563eb;">Cultivate CRM</a><br>
 <strong>Username:</strong> Your Email Address<br>
 <strong>Password:</strong> ${escapeHtml(TEMP_PASSWORD)}</p>
 <p style="margin:20px 0 14px;"><strong>TWO WAYS TO CHANGE YOUR PASSWORD:</strong></p>
-<p ${p}>1. If you forgot your password, click "Forgot password?" on the login page. A password reset link will be sent to you by email.</p>
-<p ${p}>2. If you'd like to change your password while logged in, click <strong>Change Password</strong> in the upper right corner of The HUB.</p>
-<img src="${APP_URL}/email/change-password.png" width="536" alt="Change Password is in the upper right corner of The HUB" style="display:block;width:100%;max-width:536px;height:auto;border:1px solid #e2e8f0;border-radius:8px;margin:4px 0 8px;">`;
-}
-
-type Caller = { id: string; email: string; name: string; role: string };
-
-async function getCaller(req: Request): Promise<{ admin: SupabaseClient; caller: Caller } | NextResponse> {
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!supabaseUrl || !anonKey || !serviceKey) {
-    return NextResponse.json({ error: "Server is missing Supabase env vars." }, { status: 500 });
-  }
-  const jwt = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
-  if (!jwt) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  const userClient = createClient(supabaseUrl, anonKey, { global: { headers: { Authorization: `Bearer ${jwt}` } } });
-  const { data: { user } } = await userClient.auth.getUser();
-  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  const admin = createClient(supabaseUrl, serviceKey);
-  const { data: prof } = await admin.from("profiles").select("full_name, role").eq("id", user.id).maybeSingle();
-  const p = prof as { full_name?: string | null; role?: string | null } | null;
-  return {
-    admin,
-    caller: { id: user.id, email: user.email ?? "", name: p?.full_name?.trim() || user.email || "Someone", role: p?.role ?? "client" },
-  };
+<p ${p}>1. If you forgot your password, you can click "Forgot password?" on the login page. A password reset link will be sent via email.</p>
+<p ${p}>2. If you'd like to change your password while logged in, please do so in the upper right corner of The HUB.</p>
+<img src="${APP_URL}/email/change-password.png" width="536" alt="Change Password is in the upper right corner of The HUB" style="display:block;width:100%;max-width:536px;height:auto;border:1px solid #e2e8f0;border-radius:8px;margin:4px 0 16px;">`;
 }
 
 export async function POST(req: Request) {
@@ -174,35 +152,19 @@ export async function PATCH(req: Request) {
       results = await addBrandUsers(admin, brand as { id: string; name: string }, r.users ?? []);
       await admin.from("brand_access_requests").update({ results }).eq("id", r.id);
 
-      // Email each person: new logins get their credentials; existing logins just hear they now see this brand.
+      // Email each person the welcome with login details (same email whether the login is new or existing).
       await Promise.all((results ?? []).filter((x) => x.status !== "error").map((x) => {
         const person = (r.users ?? []).find((u) => u.email.toLowerCase() === x.email);
-        const name = person?.contact_name?.trim() || "there";
-        return x.status === "created"
-          ? sendHubEmail({
-              to: [x.email],
-              subject: "Welcome to The HUB: your login details",
-              heading: "Welcome to The HUB",
-              innerHtml: welcomeHtml(name, brandName),
-              plainText: `Welcome to The HUB! Link: ${APP_URL}/login  Username: your email address  Password: ${TEMP_PASSWORD}`,
-              ctaUrl: `${APP_URL}/login`,
-              ctaLabel: "Log in to The HUB",
-              brandName,
-              actorName: "The HUB",
-              brandId: r.brand_id,
-            })
-          : sendHubEmail({
-              to: [x.email],
-              subject: `You now have access to ${brandName} in The HUB`,
-              heading: "New brand access",
-              innerHtml: `<p style="margin:0 0 14px;">Hi, <strong>${escapeHtml(name)}!</strong></p><p style="margin:0;">You now have access to <strong>${escapeHtml(brandName)}</strong> in The HUB. Log in with your usual email and password.</p>`,
-              plainText: `You now have access to ${brandName} in The HUB.`,
-              ctaUrl: `${APP_URL}/login`,
-              ctaLabel: "Log in to The HUB",
-              brandName,
-              actorName: "The HUB",
-              brandId: r.brand_id,
-            });
+        return sendHubEmail({
+          to: [x.email],
+          subject: "Welcome to The HUB: your login credentials",
+          heading: "Welcome to The HUB",
+          innerHtml: welcomeHtml(person?.contact_name?.trim() || "there"),
+          plainText: `Welcome to The HUB! Link: ${APP_URL}/login  Username: Your Email Address  Password: ${TEMP_PASSWORD}`,
+          brandName,
+          actorName: "The HUB",
+          brandId: r.brand_id,
+        });
       }));
     }
 
