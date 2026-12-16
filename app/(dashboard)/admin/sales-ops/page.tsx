@@ -1,6 +1,8 @@
 "use client";
 
 import { Fragment, useEffect, useMemo, useState } from "react";
+import AccessRequests from "@/components/brands/AccessRequests";
+import { isAccessApprover } from "@/lib/accessApprovers";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { supabase } from "@/lib/supabaseClient";
@@ -115,6 +117,7 @@ export default function SalesOpsPage() {
   const [checklistId, setChecklistId] = useState<string | null>(null); // brand whose OB Checklist is open
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [isApprover, setIsApprover] = useState(false);
 
 
   async function loadData() {
@@ -151,6 +154,7 @@ export default function SalesOpsPage() {
       const myRole = (profile as { role: Role } | null)?.role;
       if (myRole !== "admin" && myRole !== "rep") { router.replace("/brands"); return; }
       setAuthorized(true);
+      setIsApprover(myRole === "admin" && isAccessApprover(authData.user?.email));
       if (myRole === "rep") {
         // Reps see OB Progress only, read-only (no tasks/updates).
         setRepView(true);
@@ -208,6 +212,9 @@ export default function SalesOpsPage() {
 
       {error && <p className="text-sm text-red-600">Error: {error}</p>}
       {loading && <p className="text-sm text-muted-foreground">Loading…</p>}
+
+      {/* Request Access approvals: only Zyrah and Siobhan (lib/accessApprovers) */}
+      {isApprover && <div id="access-requests" className="scroll-mt-4"><AccessRequests /></div>}
 
       {!loading && (
         <PersonCard
