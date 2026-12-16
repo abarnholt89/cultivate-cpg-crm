@@ -15,6 +15,7 @@ type BrandRow = {
   tier: string | null;
   brand_status: string | null;
   status_note: string | null;
+  end_date: string | null; // YYYY-MM-DD; the brand turns Inactive the day after (daily pg_cron job)
   archived: boolean;
 };
 
@@ -23,9 +24,10 @@ type Draft = {
   tier: string;
   brand_status: string;
   status_note: string;
+  end_date: string;
 };
 
-type SortCol = "name" | "lead" | "tier" | "status";
+type SortCol = "name" | "lead" | "tier" | "status" | "end";
 type SortDir = "asc" | "desc";
 type FilterTab = "all" | "active" | "inactive";
 
@@ -35,8 +37,13 @@ function rowDraft(b: BrandRow): Draft {
     tier: b.tier ?? "",
     brand_status: b.brand_status ?? "Active",
     status_note: b.status_note ?? "",
+    end_date: b.end_date ?? "",
   };
 }
+
+// Today as YYYY-MM-DD in local time.
+const todayISO = () => new Date().toLocaleDateString("en-CA");
+const fmtDate = (d: string) => new Date(`${d}T00:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 
 const inputCls =
   "w-full border-0 bg-transparent text-sm focus:outline-none focus:ring-1 focus:ring-blue-300 rounded px-1 py-0.5";
@@ -90,7 +97,7 @@ export default function BrandRosterPage() {
   async function loadBrands() {
     const { data, error: err } = await supabase
       .from("brands")
-      .select("id,name,cultivate_lead,tier,brand_status,status_note,archived")
+      .select("id,name,cultivate_lead,tier,brand_status,status_note,end_date,archived")
       .order("name");
     if (err) { setRowErrors({ _global: err.message }); return; }
     const rows = (data ?? []) as BrandRow[];
@@ -105,8 +112,8 @@ export default function BrandRosterPage() {
     setRowErrors((prev) => { const next = { ...prev }; delete next[brandId]; return next; });
   }
 
-  async function saveRow(brandId: string) {
-    const draft = drafts[brandId];
+  async function saveRow(brandId: string, override?: Partial<Draft>) {
+    const draft = drafts[brandId] ? { ...drafts[brandId], ...override } : undefined;
     if (!draft) return;
     setSaving((prev) => ({ ...prev, [brandId]: true }));
 
@@ -115,9 +122,19 @@ export default function BrandRosterPage() {
       tier: draft.tier.trim() || null,
       brand_status: draft.brand_status || null,
       status_note: draft.status_note.trim() || null,
+      end_date: draft.end_date || null,
     };
-    if (draft.brand_status === "Inactive") patch.archived = true;
-    else if (draft.brand_status === "Active") patch.archived = false;
+    const prevStatus = brands.find((b) => b.id === brandId)?.brand_status ?? "Active";
+    const endPassed = !!draft.end_date && draft.end_date < todayISO();
+    if (endPassed && draft.brand_status === "Active" && prevStatus === "Inactive") {
+      // Switched back to Active by hand: drop the past end date so the daily job doesn't undo it.
+      patch.end_date = null;
+    } else if (endPassed) {
+      // End date already passed: mark Inactive now instead of waiting for tonight's job.
+      patch.brand_status = "Inactive";
+    }
+    if (patch.brand_status === "Inactive") patch.archived = true;
+    else if (patch.brand_status === "Active") patch.archived = false;
 
     const { error: err } = await supabase.from("brands").update(patch).eq("id", brandId);
 
@@ -142,11 +159,13 @@ export default function BrandRosterPage() {
                 tier: (patch.tier as string | null),
                 brand_status: (patch.brand_status as string | null),
                 status_note: (patch.status_note as string | null),
+                end_date: (patch.end_date as string | null),
                 archived: patch.archived !== undefined ? (patch.archived as boolean) : b.archived,
               }
             : b
         )
       );
+      setDrafts((prev) => ({ ...prev, [brandId]: { ...prev[brandId], brand_status: (patch.brand_status as string) || "Active", end_date: (patch.end_date as string | null) ?? "" } }));
       setRowErrors((prev) => { const next = { ...prev }; delete next[brandId]; return next; });
     }
     setSaving((prev) => ({ ...prev, [brandId]: false }));
@@ -168,7 +187,9 @@ export default function BrandRosterPage() {
     // Explicit reactivate — if check_brand_active trigger allows it when setting Active,
     // this succeeds. If the trigger blocks ALL updates on paused brands, you'll need to
     // modify the trigger to add: IF NEW.brand_status = 'Active' THEN RETURN NEW; END IF;
-    const patch = { brand_status: "Active", archived: false };
+    const cur = brands.find((b) => b.id === brandId);
+    const clearEnd = !!cur?.end_date && cur.end_date < todayISO(); // otherwise tonight's job would set it Inactive again
+    const patch = { brand_status: "Active", archived: false, ...(clearEnd ? { end_date: null } : {}) };
     const { error: err } = await supabase.from("brands").update(patch).eq("id", brandId);
     if (err) {
       setRowErrors((prev) => ({
@@ -176,8 +197,8 @@ export default function BrandRosterPage() {
         [brandId]: `Reactivate blocked: ${err.message}. The check_brand_active trigger may need to allow Active transitions — share the trigger SQL to fix.`,
       }));
     } else {
-      setBrands((prev) => prev.map((b) => b.id === brandId ? { ...b, brand_status: "Active", archived: false } : b));
-      setDrafts((prev) => ({ ...prev, [brandId]: { ...prev[brandId], brand_status: "Active" } }));
+      setBrands((prev) => prev.map((b) => b.id === brandId ? { ...b, brand_status: "Active", archived: false, end_date: clearEnd ? null : b.end_date } : b));
+      setDrafts((prev) => ({ ...prev, [brandId]: { ...prev[brandId], brand_status: "Active", end_date: clearEnd ? "" : prev[brandId].end_date } }));
       setRowErrors((prev) => { const next = { ...prev }; delete next[brandId]; return next; });
     }
   }
@@ -203,18 +224,19 @@ export default function BrandRosterPage() {
       .filter((b) => scope === "all" || !isInactiveBrand(b))
       .sort((a, b) => a.name.localeCompare(b.name));
     const data = [
-      [...(withId ? ["Brand ID"] : []), "Brand", "Cultivate Lead", "Tier", "Status", "Note"],
+      [...(withId ? ["Brand ID"] : []), "Brand", "Cultivate Lead", "Tier", "Status", "End Date", "Note"],
       ...rows.map((b) => [
         ...(withId ? [b.id] : []),
         b.name,
         b.cultivate_lead ?? "",
         b.tier ?? "",
         isInactiveBrand(b) ? "Inactive" : "Active",
+        b.end_date ?? "",
         b.status_note ?? "",
       ]),
     ];
     const ws = XLSX.utils.aoa_to_sheet(data);
-    ws["!cols"] = [...(withId ? [{ wch: 38 }] : []), { wch: 32 }, { wch: 20 }, { wch: 8 }, { wch: 10 }, { wch: 50 }];
+    ws["!cols"] = [...(withId ? [{ wch: 38 }] : []), { wch: 32 }, { wch: 20 }, { wch: 8 }, { wch: 10 }, { wch: 12 }, { wch: 50 }];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Brand Roster");
     const today = new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD, local time
@@ -241,6 +263,11 @@ export default function BrandRosterPage() {
       if (sortCol === "name") { va = a.name; vb = b.name; }
       else if (sortCol === "lead") { va = a.cultivate_lead ?? ""; vb = b.cultivate_lead ?? ""; }
       else if (sortCol === "tier") { va = a.tier ?? ""; vb = b.tier ?? ""; }
+      else if (sortCol === "end") {
+        // Blank end dates sort last either way.
+        if (!a.end_date || !b.end_date) return (a.end_date ? 0 : 1) - (b.end_date ? 0 : 1);
+        va = a.end_date; vb = b.end_date;
+      }
       else if (sortCol === "status") {
         va = isInactiveBrand(a) ? "Inactive" : "Active";
         vb = isInactiveBrand(b) ? "Inactive" : "Active";
@@ -360,6 +387,9 @@ export default function BrandRosterPage() {
                 <th className={`${thCls} w-36`} onClick={() => toggleSort("status")}>
                   Status <SortIcon col="status" sortCol={sortCol} sortDir={sortDir} />
                 </th>
+                <th className={`${thCls} w-40`} onClick={() => toggleSort("end")} title="The brand turns Inactive the day after this date">
+                  End Date <SortIcon col="end" sortCol={sortCol} sortDir={sortDir} />
+                </th>
                 <th className="px-4 py-2.5 text-left font-medium text-xs uppercase tracking-wide text-muted-foreground">Note</th>
                 {isAdmin && <th className="px-3 py-2.5 text-left font-medium text-xs uppercase tracking-wide text-muted-foreground w-44">Access</th>}
                 <th className="px-3 py-2.5 w-28"></th>
@@ -425,6 +455,23 @@ export default function BrandRosterPage() {
                         </select>
                       </td>
                       <td className="px-3 py-1.5">
+                        <div className="flex items-center gap-1">
+                          <input type="date" className={inputCls}
+                            value={draft.end_date}
+                            onChange={(e) => setField(brand.id, "end_date", e.target.value)}
+                            onBlur={() => saveRow(brand.id)}
+                            title={draft.end_date ? `Turns Inactive after ${fmtDate(draft.end_date)}` : "Set a date and the brand turns Inactive the day after"}
+                            style={!isInactive && draft.end_date && draft.end_date >= todayISO() ? { color: "#b45309", fontWeight: 600 } : undefined} />
+                          {draft.end_date && (
+                            <button type="button" title="Clear end date" aria-label="Clear end date"
+                              className="text-xs text-muted-foreground hover:text-red-600"
+                              onClick={() => { setField(brand.id, "end_date", ""); saveRow(brand.id, { end_date: "" }); }}>
+                              ✕
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-3 py-1.5">
                         <input type="text" className={inputCls}
                           value={draft.status_note}
                           onChange={(e) => setField(brand.id, "status_note", e.target.value)}
@@ -484,7 +531,7 @@ export default function BrandRosterPage() {
                     </tr>
                     {rowErr && (
                       <tr key={`${brand.id}-err`} style={isInactive ? { background: "#fff1f2" } : undefined}>
-                        <td colSpan={isAdmin ? 7 : 6} className="px-4 pb-2 text-xs text-red-600">{rowErr}</td>
+                        <td colSpan={isAdmin ? 8 : 7} className="px-4 pb-2 text-xs text-red-600">{rowErr}</td>
                       </tr>
                     )}
                   </>
@@ -492,7 +539,7 @@ export default function BrandRosterPage() {
               })}
               {visible.length === 0 && (
                 <tr>
-                  <td colSpan={isAdmin ? 7 : 6} className="px-4 py-8 text-center text-sm text-muted-foreground">
+                  <td colSpan={isAdmin ? 8 : 7} className="px-4 py-8 text-center text-sm text-muted-foreground">
                     No brands match.
                   </td>
                 </tr>
