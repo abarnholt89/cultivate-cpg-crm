@@ -62,7 +62,7 @@ export function repAdminTourSteps(isAdmin: boolean): TourStep[] {
     {
       target: "nav-products",
       title: "Products",
-      body: "Product details, the APL (who's authorized for what) and DC Assortment.",
+      body: "Product details, the APL (who's authorized for what) and DC Assortment. Brands use the Request an Update button at the top of a brand's Products tab to tell us their Price Spec Sheet changed, and it emails us right away.",
     },
     {
       target: "nav-reviews",
@@ -243,6 +243,12 @@ export function clientTourSteps(brandId: string | null): TourStep[] {
       target: "rc-right",
       title: "Message your Cultivate team",
       body: "Each card has its own message thread about that retailer. Type here to ask a question or share an update. Attach files with 📎, drag a file onto the box, or paste a screenshot (⌘V). Your team replies right on the card.",
+    },
+    {
+      path: at("/products"),
+      target: "products-request-update",
+      title: "⭐ Keep your products up to date",
+      body: "Important: whenever your Price Spec Sheet changes (new costs, SRPs, items or pack sizes), click Request an Update. A message is already written for you, so just hit Send and your Cultivate team is emailed right away. We'll make the changes in The HUB so everything stays accurate and in sync.",
     },
     {
       path: at("/products"),

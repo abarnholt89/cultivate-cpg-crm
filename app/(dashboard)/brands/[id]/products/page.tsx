@@ -1042,7 +1042,7 @@ export default function BrandProductsPage() {
         <>
           {/* Search and the other Products controls sit in the sub-tab row above. */}
 
-          <div className="flex items-center gap-3 rounded-lg px-3 py-2 text-sm" style={{ background: "rgba(18, 59, 82, 0.05)", borderLeft: "4px solid #123b52", color: "var(--foreground)" }}>
+          <div data-tour="products-request-update" className="flex items-center gap-3 rounded-lg px-3 py-2 text-sm" style={{ background: "rgba(18, 59, 82, 0.05)", borderLeft: "4px solid #123b52", color: "var(--foreground)" }}>
             <p className="flex-1">
               <span className="font-semibold">A Quick Note:</span> If you notice any information that needs updating or changes on your Price Spec Sheet that aren&apos;t yet reflected in The HUB, just click <span className="font-semibold">Request an Update</span> and we&apos;ll be notified right away. We&apos;re happy to make those updates on your behalf and ensure everything stays accurate and in sync!
             </p>
