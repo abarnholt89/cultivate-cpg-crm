@@ -3,6 +3,8 @@
 import Link from "next/link";
 import dynamic from "next/dynamic";
 import { repAdminTourSteps, brandTourSteps, retailerTourSteps, clientTourSteps, TOUR_SECTIONS, type TourKey } from "@/components/tour/tourSteps";
+import { countPendingAccessRequests } from "@/components/brands/AccessRequests";
+import { isAccessApprover } from "@/lib/accessApprovers";
 
 // The tour code only downloads when someone starts the tour.
 const HubTour = dynamic(() => import("@/components/tour/HubTour"), { ssr: false });
@@ -24,6 +26,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const [role, setRole] = useState<Role>(null);
   const [clientBrandId, setClientBrandId] = useState<string | null>(null);
   const [inboxCount, setInboxCount] = useState(0);
+  // Pending Request Access submissions, shown on Sales Ops for the approvers only.
+  const [accessCount, setAccessCount] = useState(0);
   // Quick tour (reps/admins): welcome card on first visit + "Quick tour" link any time.
   const [tourOpen, setTourOpen] = useState<TourKey | null>(null);
   const [tourPicker, setTourPicker] = useState(false);
@@ -117,6 +121,19 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   useEffect(() => {
     if (!ready) return;
     loadInboxCount();
+  }, [ready, pathname, role]);
+
+  useEffect(() => {
+    if (!ready || role !== "admin") { setAccessCount(0); return; }
+    const load = async () => {
+      const { data } = await supabase.auth.getUser();
+      if (!isAccessApprover(data.user?.email)) { setAccessCount(0); return; }
+      setAccessCount(await countPendingAccessRequests().catch(() => 0));
+    };
+    load();
+    // Sales Ops fires this after an approve/decline so the badge updates right away.
+    window.addEventListener("access-requests-changed", load);
+    return () => window.removeEventListener("access-requests-changed", load);
   }, [ready, pathname, role]);
 
   // The Inbox page fires this after marking a message done/undone so the badge updates right away.
@@ -499,6 +516,11 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             <Link href="/admin/sales-ops" className={linkClass("/admin/sales-ops")} data-tour="nav-salesops">
               <span className="relative inline-block pb-1">
                 {role === "rep" ? "OB Progress" : "Sales Ops"}
+                {role === "admin" && accessCount > 0 && (
+                  <span title={`${accessCount} access request${accessCount !== 1 ? "s" : ""} waiting`} className="ml-1.5 inline-flex min-w-[22px] items-center justify-center rounded-full bg-primary/15 px-2 py-0.5 text-xs font-semibold text-foreground">
+                    {accessCount}
+                  </span>
+                )}
                 {isActive("/admin/sales-ops") && (
                   <span className="absolute -bottom-[17px] hidden md:block left-0 h-[3px] w-full rounded-full bg-primary" />
                 )}

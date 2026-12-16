@@ -56,6 +56,7 @@ export default function AccessRequests({ onCountChange }: { onCountChange?: (n: 
     setRows((data ?? []) as AccessRequest[]);
     setLoading(false);
     onCountChange?.(await countPendingAccessRequests());
+    window.dispatchEvent(new Event("access-requests-changed"));
   }, [showAll, onCountChange]);
 
   useEffect(() => { void load(); }, [load]);
