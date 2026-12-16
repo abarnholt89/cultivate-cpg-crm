@@ -14,6 +14,8 @@ import StatusBadge from "@/components/StatusBadge";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { logActivity } from "@/lib/logActivity";
 import { fetchInactiveBrandIds, notInBrandIdsFilter } from "@/lib/activeBrands";
+import AccessRequests, { countPendingAccessRequests } from "@/components/inbox/AccessRequests";
+import { isAccessApprover } from "@/lib/accessApprovers";
 
 type Role = "admin" | "rep" | "client" | null;
 
@@ -218,7 +220,7 @@ function prettyDateLong(value: string | null) {
 
 const DARK_TEAL = "#123b52";
 const MINT = "#78f5cd";
-type InboxTab = "messages" | "tasks" | "review" | "submissions" | "aging" | "board";
+type InboxTab = "messages" | "tasks" | "review" | "submissions" | "aging" | "board" | "access";
 const INBOX_TABS: { key: InboxTab; label: string }[] = [
   { key: "messages", label: "Client Messages" },
   { key: "tasks", label: "Tasks" },
@@ -226,6 +228,7 @@ const INBOX_TABS: { key: InboxTab; label: string }[] = [
   { key: "submissions", label: "Submissions" },
   { key: "aging", label: "Aging Accounts" },
   { key: "board", label: "Brand Board" },
+  { key: "access", label: "Access Requests" }, // approvers only (lib/accessApprovers)
 ];
 // Dark teal header bar on each Rep Inbox section.
 const SECTION_HEAD: React.CSSProperties = { background: DARK_TEAL, borderBottom: `3px solid ${MINT}` };
@@ -251,6 +254,9 @@ export default function RepInboxPage() {
   const [inboxTab, setInboxTab] = useState<InboxTab>("messages");
   // Brand Board loads only once its tab is first opened, then stays mounted (no reload on tab switches).
   const [boardOpened, setBoardOpened] = useState(false);
+  // Access Requests (admins): pending count for the tab badge.
+  const [accessPending, setAccessPending] = useState(0);
+  const [isApprover, setIsApprover] = useState(false);
   // Review Activity: collapsed shows the 3 latest (nearest) reviews; expanded shows them all.
   const [reviewCollapsed, setReviewCollapsed] = useState(true);
   const [messagesExpanded, setMessagesExpanded] = useState(false);
@@ -346,6 +352,14 @@ export default function RepInboxPage() {
 
       const nextRole = (profile?.role as Role) ?? null;
       setRole(nextRole);
+      const { data: authUser } = await supabase.auth.getUser();
+      const approver = isAccessApprover(authUser.user?.email);
+      setIsApprover(approver);
+      if (approver) {
+        countPendingAccessRequests().then(setAccessPending, () => {});
+        // Links in access-request emails open this tab directly.
+        if (new URLSearchParams(window.location.search).get("tab") === "access") setInboxTab("access");
+      }
       setUserFullName((profile as { full_name?: string | null } | null)?.full_name ?? "");
       // Whose inbox to load: an admin viewing as a rep gets that rep's scoping; everyone else their own.
       const scopeId = nextRole === "admin" && viewAs ? viewAs : userId;
@@ -1550,9 +1564,9 @@ if (clientMessagesResult.error) {
         <div className="min-w-0">
           {/* File tabs */}
           <div role="tablist" aria-label="Inbox" data-tour="inbox-tabs" className="flex flex-nowrap items-end gap-1 overflow-x-auto">
-            {INBOX_TABS.map((t) => {
+            {INBOX_TABS.filter((t) => t.key !== "access" || isApprover).map((t) => {
               const on = inboxTab === t.key;
-              const n = t.key === "board" ? null : t.key === "messages" ? counts.messages : t.key === "tasks" ? counts.nudges : t.key === "review" ? counts.upcoming
+              const n = t.key === "board" ? null : t.key === "access" ? accessPending : t.key === "messages" ? counts.messages : t.key === "tasks" ? counts.nudges : t.key === "review" ? counts.upcoming
               : t.key === "submissions" ? filteredSubmissions.length : counts.aging;
               return (
                 <button key={t.key} type="button" role="tab" aria-selected={on} onClick={() => { setInboxTab(t.key); if (t.key === "board") setBoardOpened(true); }}
@@ -2220,6 +2234,7 @@ if (clientMessagesResult.error) {
               <BoardView key={viewAs ?? currentUserId ?? "me"} embedded lockedRepId={viewAs ?? currentUserId} />
             </section>
           )}
+          {inboxTab === "access" && isApprover && <AccessRequests onCountChange={setAccessPending} />}
           {inboxTab === "aging" && (
                 <section className="space-y-4 rounded-xl border border-border bg-card p-4 overflow-hidden">
                   <div style={SECTION_HEAD} className="-mx-4 -mt-4 px-4 py-2.5 [&_h2]:!text-white [&_button.text-muted-foreground]:!text-[#78f5cd] flex items-center justify-between gap-3">
