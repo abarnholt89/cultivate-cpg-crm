@@ -9,6 +9,11 @@ const APP_URL =
 // Where "Request an Update" emails go. Override with PRODUCT_UPDATE_EMAIL (comma-separated).
 const DEFAULT_TO = "zyrah@cultivatecpg.com";
 
+// Extra recipients for a limited time: each is copied until its end date passes.
+const TEMPORARY_TO: { email: string; until: string }[] = [
+  { email: "erin@cultivatecpg.com", until: "2027-01-21T08:00:00Z" }, // through Jan 20, 2027 (end of day Pacific)
+];
+
 function escapeHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
@@ -57,6 +62,10 @@ export async function POST(req: Request) {
     const productsUrl = `${APP_URL}/brands/${brandId}/products`;
     const recipients = (process.env.PRODUCT_UPDATE_EMAIL || DEFAULT_TO)
       .split(",").map((s) => s.trim()).filter(Boolean);
+    const now = Date.now();
+    for (const t of TEMPORARY_TO) {
+      if (now < new Date(t.until).getTime() && !recipients.includes(t.email)) recipients.push(t.email);
+    }
 
     const html = `<!DOCTYPE html><html><body style="margin:0;background:#f1f5f9;font-family:Arial,sans-serif;">
 <table width="100%" cellpadding="0" cellspacing="0" style="padding:24px 0;"><tr><td align="center">
