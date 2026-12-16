@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react"
 import { useParams } from "next/navigation";
 import { supabase } from "@/lib/supabaseClient";
 import AddProductsSheet from "@/components/products/AddProductsSheet";
+import RequestUpdateButton from "@/components/products/RequestUpdateButton";
 import RetailerHeaders from "@/components/products/RetailerHeader";
 import MultiSelect from "@/components/ui/multi-select";
 import * as XLSX from "xlsx";
@@ -1041,8 +1042,11 @@ export default function BrandProductsPage() {
         <>
           {/* Search and the other Products controls sit in the sub-tab row above. */}
 
-          <div className="rounded-lg px-3 py-2 text-sm" style={{ background: "rgba(18, 59, 82, 0.05)", borderLeft: "4px solid #123b52", color: "var(--foreground)" }}>
-            <span className="font-semibold">A Quick Note:</span> If you notice any information that needs updating or changes on your Price Spec Sheet that aren&apos;t yet reflected in The HUB, please email us as soon as possible. We&apos;re happy to make those updates on your behalf and ensure everything stays accurate and in sync!
+          <div className="flex items-center gap-3 rounded-lg px-3 py-2 text-sm" style={{ background: "rgba(18, 59, 82, 0.05)", borderLeft: "4px solid #123b52", color: "var(--foreground)" }}>
+            <p className="flex-1">
+              <span className="font-semibold">A Quick Note:</span> If you notice any information that needs updating or changes on your Price Spec Sheet that aren&apos;t yet reflected in The HUB, please email us as soon as possible. We&apos;re happy to make those updates on your behalf and ensure everything stays accurate and in sync!
+            </p>
+            <RequestUpdateButton brandId={brandId} />
           </div>
 
           {editMode && (
