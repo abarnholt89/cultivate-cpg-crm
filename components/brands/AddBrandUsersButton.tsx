@@ -79,6 +79,7 @@ export default function AddBrandUsersButton({ brandId, brandName, mode = "add" }
       {isRequest ? (
         <button
           type="button"
+          data-tour="brand-request-access"
           onClick={() => setOpen(true)}
           className="flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-semibold transition hover:opacity-90"
           style={{ background: "rgba(255,255,255,0.12)", color: "#78f5cd", border: "1px solid rgba(120,245,205,0.5)" }}

@@ -103,6 +103,11 @@ export function brandTourSteps(): TourStep[] {
       body: "The brand name, its Google Drive folder and its reach (active SKUs, how many retailers, KeHE and UNFI DCs). Below that: its categories, the Cultivate lead and tier.",
     },
     {
+      target: "brand-request-access",
+      title: "Need access for someone?",
+      body: "Click Request Access, add each person's name and email, and send. Zyrah and Siobhan approve it from their Inbox, and the logins are created automatically. You'll get an email when it's done.",
+    },
+    {
       target: "brand-summary",
       title: "Brand Summary",
       body: "Quick counts you can click: Upcoming Reviews, Awaiting Submission, In Process, Submitted Accounts and Recent Updates. Each one opens the matching list. Monthly Reports opens the sales folder when there is one.",
@@ -207,6 +212,12 @@ export function clientTourSteps(brandId: string | null): TourStep[] {
       target: "brand-card",
       title: "Your brand",
       body: "Your brand name, your shared Google Drive folder and your reach: active SKUs, how many retailers carry you, and KeHE / UNFI DCs. If you have more than one brand, switch between them here.",
+    },
+    {
+      path: at(),
+      target: "brand-request-access",
+      title: "Need access for someone?",
+      body: "Want a teammate to see The HUB too? Click Request Access, add their name and email, and hit Send Request. Your Cultivate team will approve it, and you'll get an email as soon as they have access.",
     },
     {
       path: at(),
