@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { addBrandUsers, type NewBrandUser } from "@/lib/brandUsersServer";
+import { addBrandUsers, TEMP_PASSWORD, type NewBrandUser } from "@/lib/brandUsersServer";
 import { APP_URL, escapeHtml, peopleTableHtml, sendHubEmail } from "@/lib/hubEmailServer";
 import { ACCESS_APPROVERS, isAccessApprover } from "@/lib/accessApprovers";
 
@@ -11,6 +11,20 @@ import { ACCESS_APPROVERS, isAccessApprover } from "@/lib/accessApprovers";
 //           Emails the person who asked with the outcome.
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+// Welcome email for each new login: credentials plus how to change the password.
+function welcomeHtml(name: string, brandName: string): string {
+  const p = 'style="margin:0 0 14px;"';
+  return `<p ${p}>Hi, <strong>${escapeHtml(name)}!</strong></p>
+<p ${p}>Welcome to The HUB! You now have access to <strong>${escapeHtml(brandName)}</strong>. Below are your login credentials:</p>
+<p ${p}><strong>Link:</strong> <a href="${APP_URL}/login" style="color:#2563eb;">The HUB</a><br>
+<strong>Username:</strong> Your Email Address<br>
+<strong>Password:</strong> ${escapeHtml(TEMP_PASSWORD)}</p>
+<p style="margin:20px 0 14px;"><strong>TWO WAYS TO CHANGE YOUR PASSWORD:</strong></p>
+<p ${p}>1. If you forgot your password, click "Forgot password?" on the login page. A password reset link will be sent to you by email.</p>
+<p ${p}>2. If you'd like to change your password while logged in, click <strong>Change Password</strong> in the upper right corner of The HUB.</p>
+<img src="${APP_URL}/email/change-password.png" width="536" alt="Change Password is in the upper right corner of The HUB" style="display:block;width:100%;max-width:536px;height:auto;border:1px solid #e2e8f0;border-radius:8px;margin:4px 0 8px;">`;
+}
 
 type Caller = { id: string; email: string; name: string; role: string };
 
@@ -159,6 +173,37 @@ export async function PATCH(req: Request) {
       if (!brand) return NextResponse.json({ error: "Brand not found." }, { status: 404 });
       results = await addBrandUsers(admin, brand as { id: string; name: string }, r.users ?? []);
       await admin.from("brand_access_requests").update({ results }).eq("id", r.id);
+
+      // Email each person: new logins get their credentials; existing logins just hear they now see this brand.
+      await Promise.all((results ?? []).filter((x) => x.status !== "error").map((x) => {
+        const person = (r.users ?? []).find((u) => u.email.toLowerCase() === x.email);
+        const name = person?.contact_name?.trim() || "there";
+        return x.status === "created"
+          ? sendHubEmail({
+              to: [x.email],
+              subject: "Welcome to The HUB: your login details",
+              heading: "Welcome to The HUB",
+              innerHtml: welcomeHtml(name, brandName),
+              plainText: `Welcome to The HUB! Link: ${APP_URL}/login  Username: your email address  Password: ${TEMP_PASSWORD}`,
+              ctaUrl: `${APP_URL}/login`,
+              ctaLabel: "Log in to The HUB",
+              brandName,
+              actorName: "The HUB",
+              brandId: r.brand_id,
+            })
+          : sendHubEmail({
+              to: [x.email],
+              subject: `You now have access to ${brandName} in The HUB`,
+              heading: "New brand access",
+              innerHtml: `<p style="margin:0 0 14px;">Hi, <strong>${escapeHtml(name)}!</strong></p><p style="margin:0;">You now have access to <strong>${escapeHtml(brandName)}</strong> in The HUB. Log in with your usual email and password.</p>`,
+              plainText: `You now have access to ${brandName} in The HUB.`,
+              ctaUrl: `${APP_URL}/login`,
+              ctaLabel: "Log in to The HUB",
+              brandName,
+              actorName: "The HUB",
+              brandId: r.brand_id,
+            });
+      }));
     }
 
     if (r.requester_email) {
@@ -171,7 +216,7 @@ export async function PATCH(req: Request) {
           to: [r.requester_email],
           subject: `Access approved for ${brandName}`,
           heading: "Access request approved ✅",
-          innerHtml: `<p style="margin:0 0 12px;">Hi ${first},</p><p style="margin:0;">Good news! Your access request for <strong>${escapeHtml(brandName)}</strong> was approved. ${okUsers.length === 1 ? "This person now has" : "These people now have"} access to The HUB:</p>${peopleTableHtml(okUsers)}<p style="margin:12px 0 0;">They can sign in with their email address. Your Cultivate team will share their temporary password.</p>${failed.length ? `<p style="margin:12px 0 0;color:#b91c1c;">We couldn't set up: ${failed.map((f) => escapeHtml(f.email)).join(", ")}. We'll follow up with you.</p>` : ""}`,
+          innerHtml: `<p style="margin:0 0 12px;">Hi ${first},</p><p style="margin:0;">Good news! Your access request for <strong>${escapeHtml(brandName)}</strong> was approved. ${okUsers.length === 1 ? "This person now has" : "These people now have"} access to The HUB:</p>${peopleTableHtml(okUsers)}<p style="margin:12px 0 0;">We've emailed each of them their login details.</p>${failed.length ? `<p style="margin:12px 0 0;color:#b91c1c;">We couldn't set up: ${failed.map((f) => escapeHtml(f.email)).join(", ")}. We'll follow up with you.</p>` : ""}`,
           plainText: `Your access request for ${brandName} was approved.`,
           ctaUrl: APP_URL,
           ctaLabel: "Open The HUB",
