@@ -7,7 +7,7 @@ import { supabase } from "@/lib/supabaseClient";
 // Add Brand page: each person becomes a brand contact and gets a client login linked to this
 // brand, with the default temporary password (set by the server, TempPass123! unless changed).
 // mode="request": the "Request Access" button anyone on the brand sees. Same table, but it
-// sends a request that an admin approves from the Inbox (Access Requests tab).
+// sends a request that Zyrah or Siobhan approves from Sales Ops (Access Requests).
 
 type UserRow = { contact_name: string; role: string; email: string; phone: string; is_day_to_day: boolean; website: string; notes: string };
 type UserResult = { email: string; status: "created" | "linked_existing" | "error"; message?: string };

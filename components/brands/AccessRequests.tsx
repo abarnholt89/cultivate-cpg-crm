@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { supabase } from "@/lib/supabaseClient";
 
-// Inbox tab for the approvers (lib/accessApprovers): Request Access submissions from brand cards. Approve creates the logins
+// Sales Ops section for the approvers (lib/accessApprovers): Request Access submissions from brand cards. Approve creates the logins
 // (same as Add User/s); Decline can include a note. Either way the requester is emailed.
 
 const DARK_TEAL = "#123b52";

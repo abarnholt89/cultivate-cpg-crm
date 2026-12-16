@@ -115,7 +115,7 @@ export function BrandCard({
                     <span role="tooltip" className="pointer-events-none absolute left-1/2 bottom-full z-40 mb-1.5 -translate-x-1/2 whitespace-nowrap rounded-md px-2 py-1 text-xs font-semibold opacity-0 shadow-lg transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" style={{ background: "#fff", color: "#123b52", border: "1px solid #78f5cd" }}>Brand Folder</span>
                   </a>
                 )}
-                {/* Everyone: ask for logins for new people; an admin approves from the Inbox */}
+                {/* Everyone: ask for logins for new people; Zyrah or Siobhan approves from Sales Ops */}
                 {brand && <AddBrandUsersButton brandId={brandId} brandName={brand.name} mode="request" />}
                 {role === "client" && <BrandSwitcher brandId={brandId} />}
                 <ViewAsToggle realRole={realRole} />

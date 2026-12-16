@@ -6,7 +6,7 @@ import { ACCESS_APPROVERS, isAccessApprover } from "@/lib/accessApprovers";
 
 // Request Access.
 //   POST  — anyone on the brand (its clients, or the team) asks for logins for new people.
-//           Emails the approvers (lib/accessApprovers); the request waits in their Inbox.
+//           Emails the approvers (lib/accessApprovers); the request waits in their Sales Ops page.
 //   PATCH — an approver approves (creates the logins, same as Add User/s) or declines.
 //           Emails the person who asked with the outcome.
 
@@ -97,7 +97,7 @@ export async function POST(req: Request) {
       .single();
     if (error || !row) return NextResponse.json({ error: error?.message ?? "Couldn't save the request." }, { status: 500 });
 
-    // Tell the admins (they approve in the Inbox), and confirm to the person who asked.
+    // Tell the approvers (they approve in Sales Ops), and confirm to the person who asked.
     const list = peopleTableHtml(users);
     const who = `${escapeHtml(caller.name)}${caller.email ? ` (${escapeHtml(caller.email)})` : ""}`;
     await Promise.all([
@@ -107,8 +107,8 @@ export async function POST(req: Request) {
         heading: "New access request",
         innerHtml: `<p style="margin:0 0 4px;"><strong>Brand:</strong> ${escapeHtml(brandName)}</p><p style="margin:0 0 12px;"><strong>Requested by:</strong> ${who}</p><p style="margin:0;">They'd like ${users.length === 1 ? "this person" : `these ${users.length} people`} to get access to The HUB:</p>${list}`,
         plainText: `${caller.name} requested access to ${brandName} for: ${users.map((u) => `${u.contact_name} <${u.email}>`).join(", ")}`,
-        ctaUrl: `${APP_URL}/inbox?tab=access`,
-        ctaLabel: "Review in the Inbox",
+        ctaUrl: `${APP_URL}/admin/sales-ops#access-requests`,
+        ctaLabel: "Review in Sales Ops",
         brandName,
         actorName: caller.name,
         brandId,

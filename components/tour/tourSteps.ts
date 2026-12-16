@@ -105,7 +105,7 @@ export function brandTourSteps(): TourStep[] {
     {
       target: "brand-request-access",
       title: "Need access for someone?",
-      body: "Click Request Access, add each person's name and email, and send. Zyrah and Siobhan approve it from their Inbox, and the logins are created automatically. You'll get an email when it's done.",
+      body: "Click Request Access, add each person's name and email, and send. Zyrah and Siobhan approve it from Sales Ops, and the logins are created automatically. You'll get an email when it's done.",
     },
     {
       target: "brand-summary",
