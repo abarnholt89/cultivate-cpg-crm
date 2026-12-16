@@ -1041,6 +1041,10 @@ export default function BrandProductsPage() {
         <>
           {/* Search and the other Products controls sit in the sub-tab row above. */}
 
+          <div className="rounded-lg px-3 py-2 text-sm" style={{ background: "rgba(18, 59, 82, 0.05)", borderLeft: "4px solid #123b52", color: "var(--foreground)" }}>
+            <span className="font-semibold">A Quick Note:</span> If you notice any information that needs updating or changes on your Price Spec Sheet that aren&apos;t yet reflected in The HUB, please email us as soon as possible. We&apos;re happy to make those updates on your behalf and ensure everything stays accurate and in sync!
+          </div>
+
           {editMode && (
             <div className="rounded-lg px-3 py-2 text-xs" style={{ background: "var(--accent)", border: "1px solid var(--border)", color: "var(--accent-foreground)" }}>
               Edit Mode is on — click a cell and type. Changed cells turn yellow; nothing is saved until you click Exit Edit Mode → Save Changes. Esc undoes the cell you&apos;re typing in.
