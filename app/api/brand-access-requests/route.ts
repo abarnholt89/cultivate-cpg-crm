@@ -27,6 +27,29 @@ function welcomeHtml(name: string): string {
 <img src="${APP_URL}/email/change-password.png" width="536" alt="Change Password is in the upper right corner of The HUB" style="display:block;width:100%;max-width:536px;height:auto;border:1px solid #e2e8f0;border-radius:8px;margin:4px 0 16px;">`;
 }
 
+type Caller = { id: string; email: string; name: string; role: string };
+
+async function getCaller(req: Request): Promise<{ admin: SupabaseClient; caller: Caller } | NextResponse> {
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!supabaseUrl || !anonKey || !serviceKey) {
+    return NextResponse.json({ error: "Server is missing Supabase env vars." }, { status: 500 });
+  }
+  const jwt = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
+  if (!jwt) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const userClient = createClient(supabaseUrl, anonKey, { global: { headers: { Authorization: `Bearer ${jwt}` } } });
+  const { data: { user } } = await userClient.auth.getUser();
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const admin = createClient(supabaseUrl, serviceKey);
+  const { data: prof } = await admin.from("profiles").select("full_name, role").eq("id", user.id).maybeSingle();
+  const p = prof as { full_name?: string | null; role?: string | null } | null;
+  return {
+    admin,
+    caller: { id: user.id, email: user.email ?? "", name: p?.full_name?.trim() || user.email || "Someone", role: p?.role ?? "client" },
+  };
+}
+
 export async function POST(req: Request) {
   try {
     const got = await getCaller(req);
