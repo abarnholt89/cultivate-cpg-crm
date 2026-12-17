@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabaseClient";
 import { getBlockedBrandIds, withoutBlocked } from "@/lib/brandTeamAccess";
+import * as XLSX from "xlsx";
 
 type Role = "admin" | "rep" | "client" | null;
 
@@ -344,6 +345,71 @@ export default function GlobalCategoryReviewPage() {
     return filtered;
   }, [uniqueLines, search, sortBy]);
 
+  const [exporting, setExporting] = useState(false);
+
+  // One row per Active brand per review in the current range + search.
+  // Skips reviews a brand dismissed and uses the brand's own date overrides.
+  async function exportActiveBrands() {
+    if (!lookups || finalRows.length === 0) return;
+    setExporting(true);
+    setError("");
+    try {
+      const [brands, dismissals, overrides] = await Promise.all([
+        fetchAllRows<{ id: string; name: string; brand_status: string | null }>((f, t) => supabase.from("brands")
+          .select("id,name,brand_status").eq("archived", false).order("id").range(f, t)),
+        fetchAllRows<{ brand_id: string; category_review_id: string }>((f, t) => supabase.from("brand_category_review_dismissals")
+          .select("brand_id,category_review_id").order("brand_id").range(f, t)),
+        fetchAllRows<{ brand_id: string; retailer_name: string; universal_category: string; retailer_category_review_name: string | null; review_date: string | null; reset_date: string | null }>((f, t) =>
+          supabase.from("brand_category_review_date_overrides")
+            .select("brand_id,retailer_name,universal_category,retailer_category_review_name,review_date,reset_date").order("brand_id").range(f, t)),
+      ]);
+      const activeBrands = new Map(
+        brands.filter((b) => (b.brand_status ?? "Active").trim().toLowerCase() === "active").map((b) => [b.id, b.name])
+      );
+      const dismissed = new Set(dismissals.map((d) => `${d.brand_id}|${d.category_review_id}`));
+      const overrideKey = (brandId: string, retailer: string, category: string, review: string | null) =>
+        [brandId, norm(retailer), norm(category), norm(review)].join("|");
+      const overrideMap = new Map(overrides.map((o) => [overrideKey(o.brand_id, o.retailer_name, o.universal_category, o.retailer_category_review_name), o]));
+
+      const out: Record<string, string>[] = [];
+      for (const line of finalRows) {
+        const brandIds = lookups.brandsByCategory.get(norm(line.universal_category));
+        if (!brandIds) continue;
+        for (const brandId of brandIds) {
+          const brandName = activeBrands.get(brandId);
+          if (!brandName) continue;
+          if (line.ids.some((id) => dismissed.has(`${brandId}|${id}`))) continue;
+          const o = overrideMap.get(overrideKey(brandId, line.retailer_name, line.universal_category, line.retailer_category_review_name));
+          out.push({
+            Brand: brandName,
+            Retailer: line.retailer_name,
+            "Retailer Review Name": line.retailer_category_review_name ?? "",
+            Department: line.universal_department ?? "",
+            "Universal Category": line.universal_category,
+            "Review Date": (o ? o.review_date : line.review_date)?.slice(0, 10) ?? "",
+            "Reset Date": (o ? o.reset_date : line.reset_date)?.slice(0, 10) ?? "",
+          });
+        }
+      }
+      if (out.length === 0) { setError("No Active brands match the reviews shown."); return; }
+      out.sort((a, b) =>
+        a.Brand.localeCompare(b.Brand) ||
+        (a["Review Date"] || "9999").localeCompare(b["Review Date"] || "9999") ||
+        a.Retailer.localeCompare(b.Retailer)
+      );
+      const ws = XLSX.utils.json_to_sheet(out);
+      ws["!cols"] = [{ wch: 28 }, { wch: 22 }, { wch: 32 }, { wch: 16 }, { wch: 30 }, { wch: 12 }, { wch: 12 }];
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, "Category Reviews");
+      const scope = dateFilter === "window" ? `${windowStart}_to_${windowEnd}` : dateFilter;
+      XLSX.writeFile(wb, `category-reviews-active-brands-${scope}.xlsx`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Export failed.");
+    } finally {
+      setExporting(false);
+    }
+  }
+
   const pendingCount = Object.values(pendingEdits).reduce((n, p) => n + Object.keys(p).length, 0);
 
   function stageEdit(line: ReviewLine, field: EditField, raw: string) {
@@ -439,6 +505,18 @@ export default function GlobalCategoryReviewPage() {
                 : { border: "1px solid var(--border)", background: "var(--card)", color: "var(--muted-foreground)" }}
             >
               {editMode ? `Exit Edit Mode${pendingCount ? ` (${pendingCount})` : ""}` : "Edit"}
+            </button>
+          )}
+          {(role === "admin" || role === "rep") && (
+            <button
+              type="button"
+              onClick={exportActiveBrands}
+              disabled={loading || exporting || editMode || finalRows.length === 0}
+              title="Download the reviews shown, one row per Active brand"
+              className="px-3 py-1.5 rounded-lg text-sm font-medium border transition-colors whitespace-nowrap disabled:opacity-50"
+              style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--muted-foreground)" }}
+            >
+              {exporting ? "Exporting…" : "Export Active Brands"}
             </button>
           )}
         </div>
