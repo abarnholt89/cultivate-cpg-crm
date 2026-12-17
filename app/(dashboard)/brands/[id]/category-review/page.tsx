@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { supabase } from "@/lib/supabaseClient";
 import { useViewAsClient, effectiveRole } from "@/lib/viewAsClient";
+import * as XLSX from "xlsx";
 
 type Role = "admin" | "rep" | "client" | null;
 
@@ -80,7 +81,7 @@ export default function BrandCategoryReviewPage() {
   const [viewAsClient] = useViewAsClient();
   const role: Role = effectiveRole(realRole, viewAsClient);
   const [userId, setUserId] = useState<string | null>(null);
-  const [, setBrand] = useState<Brand | null>(null);
+  const [brand, setBrand] = useState<Brand | null>(null);
   const [rows, setRows] = useState<CategoryReviewRow[]>([]);
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(new Set());
   const [dateOverrides, setDateOverrides] = useState<Record<string, DateOverrideRow>>({});
@@ -330,6 +331,26 @@ export default function BrandCategoryReviewPage() {
   }, [dismissedRows, search]);
   const activeCount = filteredRows.length;
 
+  // Active tab only (dismissed reviews left out), with the search + date filter applied.
+  function exportActive() {
+    if (filteredRows.length === 0) return;
+    const out = filteredRows.map((row) => ({
+      Brand: brand?.name ?? "",
+      Retailer: row.retailer_name,
+      "Retailer Review Name": row.retailer_category_review_name ?? "",
+      Department: row.universal_department ?? "",
+      "Universal Category": row.universal_category,
+      "Review Date": row.review_date?.slice(0, 10) ?? "",
+      "Reset Date": row.reset_date?.slice(0, 10) ?? "",
+    }));
+    const ws = XLSX.utils.json_to_sheet(out);
+    ws["!cols"] = [{ wch: 28 }, { wch: 22 }, { wch: 32 }, { wch: 16 }, { wch: 30 }, { wch: 12 }, { wch: 12 }];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Category Reviews");
+    const safeName = (brand?.name ?? "brand").replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    XLSX.writeFile(wb, `${safeName}-category-reviews-${todayISO()}.xlsx`);
+  }
+
   const stats = useMemo(() => {
     const today = todayISO();
     const next30 = addDaysISO(today, 30);
@@ -414,6 +435,16 @@ export default function BrandCategoryReviewPage() {
               <option value="past">Past Due</option>
               <option value="missing">Missing Review Date</option>
             </select>
+            <button
+              type="button"
+              onClick={exportActive}
+              disabled={filteredRows.length === 0}
+              title="Download the Active reviews shown"
+              className="h-8 rounded-lg px-3 text-xs font-semibold disabled:opacity-50"
+              style={{ background: "#123b52", color: "#fff" }}
+            >
+              Export
+            </button>
           </div>
         </div>
 
