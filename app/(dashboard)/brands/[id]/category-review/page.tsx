@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { supabase } from "@/lib/supabaseClient";
 import { useViewAsClient, effectiveRole } from "@/lib/viewAsClient";
+import { exportCategoryReviewExcel } from "@/lib/categoryReviewExport";
 
 type Role = "admin" | "rep" | "client" | null;
 
@@ -80,7 +81,7 @@ export default function BrandCategoryReviewPage() {
   const [viewAsClient] = useViewAsClient();
   const role: Role = effectiveRole(realRole, viewAsClient);
   const [userId, setUserId] = useState<string | null>(null);
-  const [, setBrand] = useState<Brand | null>(null);
+  const [brand, setBrand] = useState<Brand | null>(null);
   const [rows, setRows] = useState<CategoryReviewRow[]>([]);
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(new Set());
   const [dateOverrides, setDateOverrides] = useState<Record<string, DateOverrideRow>>({});
@@ -330,6 +331,36 @@ export default function BrandCategoryReviewPage() {
   }, [dismissedRows, search]);
   const activeCount = filteredRows.length;
 
+  // Active tab only (dismissed reviews left out), with the search + date filter applied.
+  const [exporting, setExporting] = useState(false);
+  async function exportActive() {
+    if (filteredRows.length === 0) return;
+    setExporting(true);
+    try {
+      const FILTER_LABELS: Record<string, string> = {
+        all: "All Dates", next30: "Next 30 Days", next90: "Next 90 Days", past: "Past Due", missing: "Missing Review Date",
+      };
+      const safeName = (brand?.name ?? "brand").replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "");
+      await exportCategoryReviewExcel({
+        brandName: brand?.name ?? "",
+        filterLabel: `Active · ${FILTER_LABELS[dateFilter] ?? "All Dates"}${search.trim() ? ` · "${search.trim()}"` : ""}`,
+        rows: filteredRows.map((row) => ({
+          retailer: row.retailer_name,
+          reviewName: row.retailer_category_review_name ?? "",
+          department: row.universal_department ?? "",
+          category: row.universal_category,
+          reviewDate: row.review_date,
+          resetDate: row.reset_date,
+        })),
+        fileName: `${safeName}-category-reviews-${todayISO()}.xlsx`,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Export failed.");
+    } finally {
+      setExporting(false);
+    }
+  }
+
   const stats = useMemo(() => {
     const today = todayISO();
     const next30 = addDaysISO(today, 30);
@@ -414,6 +445,17 @@ export default function BrandCategoryReviewPage() {
               <option value="past">Past Due</option>
               <option value="missing">Missing Review Date</option>
             </select>
+            <button
+              type="button"
+              data-tour="catrev-export"
+              onClick={exportActive}
+              disabled={filteredRows.length === 0 || exporting}
+              title="Download the Active reviews shown"
+              className="h-8 rounded-lg px-3 text-xs font-semibold disabled:opacity-50"
+              style={{ background: "#123b52", color: "#fff" }}
+            >
+              {exporting ? "Exporting…" : "Export"}
+            </button>
           </div>
         </div>
 

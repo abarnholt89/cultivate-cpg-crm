@@ -308,7 +308,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const tourSteps = useMemo(
     () => !tourOpen ? []
       : tourOpen === "basics" ? repAdminTourSteps(role === "admin")
-      : tourOpen === "brand" ? brandTourSteps()
+      : tourOpen === "brand" ? brandTourSteps(tourBrandId)
       : tourOpen === "client" ? clientTourSteps(tourBrandId)
       : retailerTourSteps(),
     [tourOpen, role, tourBrandId]
