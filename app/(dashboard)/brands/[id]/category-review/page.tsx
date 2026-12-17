@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { supabase } from "@/lib/supabaseClient";
 import { useViewAsClient, effectiveRole } from "@/lib/viewAsClient";
-import * as XLSX from "xlsx";
+import { exportCategoryReviewExcel } from "@/lib/categoryReviewExport";
 
 type Role = "admin" | "rep" | "client" | null;
 
@@ -332,23 +332,33 @@ export default function BrandCategoryReviewPage() {
   const activeCount = filteredRows.length;
 
   // Active tab only (dismissed reviews left out), with the search + date filter applied.
-  function exportActive() {
+  const [exporting, setExporting] = useState(false);
+  async function exportActive() {
     if (filteredRows.length === 0) return;
-    const out = filteredRows.map((row) => ({
-      Brand: brand?.name ?? "",
-      Retailer: row.retailer_name,
-      "Retailer Review Name": row.retailer_category_review_name ?? "",
-      Department: row.universal_department ?? "",
-      "Universal Category": row.universal_category,
-      "Review Date": row.review_date?.slice(0, 10) ?? "",
-      "Reset Date": row.reset_date?.slice(0, 10) ?? "",
-    }));
-    const ws = XLSX.utils.json_to_sheet(out);
-    ws["!cols"] = [{ wch: 28 }, { wch: 22 }, { wch: 32 }, { wch: 16 }, { wch: 30 }, { wch: 12 }, { wch: 12 }];
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, "Category Reviews");
-    const safeName = (brand?.name ?? "brand").replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "");
-    XLSX.writeFile(wb, `${safeName}-category-reviews-${todayISO()}.xlsx`);
+    setExporting(true);
+    try {
+      const FILTER_LABELS: Record<string, string> = {
+        all: "All Dates", next30: "Next 30 Days", next90: "Next 90 Days", past: "Past Due", missing: "Missing Review Date",
+      };
+      const safeName = (brand?.name ?? "brand").replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "");
+      await exportCategoryReviewExcel({
+        brandName: brand?.name ?? "",
+        filterLabel: `Active · ${FILTER_LABELS[dateFilter] ?? "All Dates"}${search.trim() ? ` · "${search.trim()}"` : ""}`,
+        rows: filteredRows.map((row) => ({
+          retailer: row.retailer_name,
+          reviewName: row.retailer_category_review_name ?? "",
+          department: row.universal_department ?? "",
+          category: row.universal_category,
+          reviewDate: row.review_date,
+          resetDate: row.reset_date,
+        })),
+        fileName: `${safeName}-category-reviews-${todayISO()}.xlsx`,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Export failed.");
+    } finally {
+      setExporting(false);
+    }
   }
 
   const stats = useMemo(() => {
@@ -438,12 +448,12 @@ export default function BrandCategoryReviewPage() {
             <button
               type="button"
               onClick={exportActive}
-              disabled={filteredRows.length === 0}
+              disabled={filteredRows.length === 0 || exporting}
               title="Download the Active reviews shown"
               className="h-8 rounded-lg px-3 text-xs font-semibold disabled:opacity-50"
               style={{ background: "#123b52", color: "#fff" }}
             >
-              Export
+              {exporting ? "Exporting…" : "Export"}
             </button>
           </div>
         </div>
