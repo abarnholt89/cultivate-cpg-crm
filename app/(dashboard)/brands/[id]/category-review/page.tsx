@@ -447,6 +447,7 @@ export default function BrandCategoryReviewPage() {
             </select>
             <button
               type="button"
+              data-tour="catrev-export"
               onClick={exportActive}
               disabled={filteredRows.length === 0 || exporting}
               title="Download the Active reviews shown"

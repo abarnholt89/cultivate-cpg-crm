@@ -91,38 +91,52 @@ export function repAdminTourSteps(isAdmin: boolean): TourStep[] {
   ];
 }
 
-export function brandTourSteps(): TourStep[] {
+export function brandTourSteps(brandId: string | null = null): TourStep[] {
+  const at = (sub = "") => (brandId ? `/brands/${brandId}${sub}` : undefined);
   return [
     {
+      path: at(),
       title: "Brand overview",
       body: "This is a brand's home page. Everything about the brand starts here.",
     },
     {
+      path: at(),
       target: "brand-card",
       title: "The brand card",
       body: "The brand name, its Google Drive folder and its reach (active SKUs, how many retailers, KeHE and UNFI DCs). Below that: its categories, the Cultivate lead and tier.",
     },
     {
+      path: at(),
       target: "brand-request-access",
       title: "Need access for someone?",
       body: "Click Request Access, add each person's name and email, and send. Zyrah and Siobhan approve it from Sales Ops, and the logins are created automatically. You'll get an email when it's done.",
     },
     {
+      path: at(),
       target: "brand-summary",
       title: "Brand Summary",
       body: "Quick counts you can click: Upcoming Reviews, Awaiting Submission, In Process, Submitted Accounts and Recent Updates. Each one opens the matching list. Monthly Reports opens the sales folder when there is one.",
     },
     {
+      path: at(),
       target: "brand-tabs",
       title: "Brand tabs",
       body: "Activity (this page), Retailers (every retailer card for this brand), Products, Category Review (this brand's review calendar) and Promotions.",
     },
     {
+      path: at(),
       target: "brand-activity",
       title: "Activity boxes",
       body: "What's Happening Now, Upcoming Reviews, Submitted Accounts, Authorized Accounts and Upcoming Promotions. The number is how many; click a box to open the full list in a side panel.",
     },
     {
+      path: at("/category-review"),
+      target: "catrev-export",
+      title: "⭐ Export Category Reviews",
+      body: "On the Category Review tab, Export downloads this brand's Active reviews (dismissed ones are left out) as a branded Excel file with the Cultivate logo. It follows the search and date filter you have set, so pick Next 90 Days for a quick planning sheet to share with the brand.",
+    },
+    {
+      path: at(),
       target: "brand-tabs",
       title: "Next: retailer cards",
       body: "Most day-to-day work happens on the Retailers tab. Take the Retailer cards tour from Quick tour to see how a card works.",
@@ -272,6 +286,12 @@ export function clientTourSteps(brandId: string | null): TourStep[] {
       target: "promos-export",
       title: "Export your promotions",
       body: "Download your promotion calendar to Excel (laid out like the shared Promo Matrix) or CSV — for planning, budgeting and sharing with your team or broker.",
+    },
+    {
+      path: at("/category-review"),
+      target: "catrev-export",
+      title: "⭐ Export your Category Reviews",
+      body: "Your Category Review tab lists every upcoming review at your retailers. Click Export to download them as an Excel file. It follows your search and date filter, so choose Next 90 Days for a ready-to-share planning sheet.",
     },
     {
       target: "nav-reviews",
