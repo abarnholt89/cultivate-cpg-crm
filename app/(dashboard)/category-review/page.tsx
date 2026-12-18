@@ -413,12 +413,11 @@ export default function GlobalCategoryReviewPage() {
   const shownLabel = dateFilter === "window" ? prettyRange(windowStart, windowEnd)
     : dateFilter === "past" ? "Past Due (180 days)" : dateFilter === "missing" ? "Missing Review Date" : "All Dates";
 
-  // Picked values as text. Review names are long, so more than one shows as a count.
-  function pickedText(c: FilterCol, max = 3): string {
+  // Picked values as text: the name when one is picked, otherwise how many.
+  function pickedText(c: FilterCol): string {
     const picked = filterOptions[c].filter((o) => colFilters[c]?.has(o.value)).map((o) => o.label);
     if (picked.length === 0) return "None";
-    if (c === "review" && picked.length > 1) return `${picked.length} selected`;
-    return picked.length <= max ? picked.join(", ") : `${picked.slice(0, max).join(", ")} +${picked.length - max} more`;
+    return picked.length === 1 ? picked[0] : `${picked.length} selected`;
   }
   function filterSummary(): string[] {
     return FILTER_COLS.filter((c) => colFilters[c]).map((c) => `${COL_NAMES[c]}: ${pickedText(c)}`);
@@ -801,17 +800,14 @@ export default function GlobalCategoryReviewPage() {
                 <dt className="w-36 shrink-0 font-semibold" style={{ color: "#123b52" }}>Date View</dt>
                 <dd>{shownLabel}</dd>
               </div>
-              {FILTER_COLS.map((c) => {
-                const on = !!colFilters[c];
-                return (
-                  <div key={c} className="flex gap-2">
-                    <dt className="w-36 shrink-0 font-semibold" style={{ color: "#123b52" }}>{COL_NAMES[c]}</dt>
-                    <dd className={on ? "" : "text-slate-500"}>
-                      {on ? pickedText(c, 1000) : "All"}
-                    </dd>
-                  </div>
-                );
-              })}
+              {activeFilterCount === 0 ? (
+                <div className="text-slate-500">No filters (everything in this Date View)</div>
+              ) : FILTER_COLS.filter((c) => colFilters[c]).map((c) => (
+                <div key={c} className="flex gap-2">
+                  <dt className="w-36 shrink-0 font-semibold" style={{ color: "#123b52" }}>{COL_NAMES[c]}</dt>
+                  <dd>{pickedText(c)}</dd>
+                </div>
+              ))}
             </dl>
             <p className="mt-3 text-sm">
               <b>{finalRows.length}</b> review{finalRows.length !== 1 ? "s" : ""} will be exported.
