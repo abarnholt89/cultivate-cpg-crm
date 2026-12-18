@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabaseClient";
@@ -243,8 +243,6 @@ const COL_NAMES: Record<FilterCol, string> = {
   review_month: "Review Date", reset_month: "Reset Date",
 };
 
-type ExportChoice = "shown" | "next30" | "next90" | "past" | "missing" | "custom";
-
 function prettyRange(fromISO: string, toISO: string) {
   const f = (iso: string) => new Date(`${iso}T00:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
   return `${f(fromISO)} – ${f(toISO)}`;
@@ -263,7 +261,6 @@ export default function GlobalCategoryReviewPage() {
   const [sortBy, setSortBy] = useState("none");
   const [loading, setLoading] = useState(true);
   const [lookups, setLookups] = useState<Lookups | null>(null);
-  const allLinesRef = useRef<ReviewLine[] | null>(null);
   const [colFilters, setColFilters] = useState<Partial<Record<FilterCol, Set<string>>>>({});
   const [exporting, setExporting] = useState(false);
 
@@ -338,8 +335,6 @@ export default function GlobalCategoryReviewPage() {
   // Step 2: load only the reviews for the chosen range, one row per review.
   useEffect(() => {
     if (!lookups) return;
-    // All Dates already loaded for the filters: reuse it.
-    if (dateFilter === "all" && allLinesRef.current) { setRows(allLinesRef.current); setLoading(false); return; }
     let cancelled = false;
     (async () => {
       setLoading(true);
@@ -406,116 +401,46 @@ export default function GlobalCategoryReviewPage() {
   // Dates are already narrowed when loading; here search + column filters + sort apply.
   const finalRows = useMemo(() => applyFilters(uniqueLines, search, colFilters, sortBy), [uniqueLines, search, sortBy, colFilters]);
 
-  // Every review across all dates, loaded once when first needed (filters and export use it).
-  const [allLines, setAllLines] = useState<ReviewLine[] | null>(null);
-  const [allLoading, setAllLoading] = useState(false);
-  useEffect(() => {
-    if (dateFilter === "all" && !loading && !allLinesRef.current) { allLinesRef.current = uniqueLines; setAllLines(uniqueLines); }
-  }, [dateFilter, loading, uniqueLines]);
-  async function ensureAllLines(): Promise<ReviewLine[] | null> {
-    if (allLines) return allLines;
-    if (!lookups) return null;
-    setAllLoading(true);
-    try {
-      const lines = dedupeLines(toReviewRows(await fetchCalendar({}), lookups));
-      allLinesRef.current = lines;
-      setAllLines(lines);
-      return lines;
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load reviews.");
-      return null;
-    } finally {
-      setAllLoading(false);
-    }
-  }
+  // Checklist choices per column come from the current date view, narrowed by the other filters.
+  const filterOptions = useMemo(() => buildFilterOptions(uniqueLines, colFilters), [uniqueLines, colFilters]);
 
-  // Checklist choices per column come from ALL dates, narrowed by the other columns' filters.
-  const filterOptions = useMemo(() => buildFilterOptions(allLines ?? uniqueLines, colFilters), [allLines, uniqueLines, colFilters]);
-
-  // Column filters search all dates: the first filter switches the view to All Dates,
-  // clearing them all goes back to the view you were on.
-  const [viewBeforeFilters, setViewBeforeFilters] = useState<typeof dateFilter | null>(null);
+  // Filters work inside whichever date view is picked (90-Day View by default).
   const activeFilterCount = FILTER_COLS.filter((c) => colFilters[c]).length;
   function setColFilter(col: FilterCol) {
-    return (next: Set<string> | null) => {
-      const copy = { ...colFilters };
-      if (next) copy[col] = next; else delete copy[col];
-      const anyOn = FILTER_COLS.some((c) => copy[c]);
-      if (anyOn && dateFilter !== "all") { setViewBeforeFilters(dateFilter); setDateFilter("all"); }
-      if (!anyOn) restoreView();
-      setColFilters(copy);
-    };
-  }
-  function restoreView() {
-    if (viewBeforeFilters) {
-      if (viewBeforeFilters === "window") setWindowStart(todayISO());
-      setDateFilter(viewBeforeFilters);
-    }
-    setViewBeforeFilters(null);
+    return (next: Set<string> | null) =>
+      setColFilters((prev) => {
+        const copy = { ...prev };
+        if (next) copy[col] = next; else delete copy[col];
+        return copy;
+      });
   }
   function clearAllFilters() {
     setColFilters({});
-    restoreView();
   }
-
-  // Export menu: what's in the table (filters + search), narrowed to the dates picked here.
-  const [exportMenuOpen, setExportMenuOpen] = useState(false);
-  const [exDates, setExDates] = useState<ExportChoice>("shown");
-  const [customFrom, setCustomFrom] = useState(todayISO());
-  const [customTo, setCustomTo] = useState(addDaysISO(todayISO(), 89));
-  const [exportNote, setExportNote] = useState("");
 
   const shownLabel = dateFilter === "window" ? prettyRange(windowStart, windowEnd)
     : dateFilter === "past" ? "Past Due (180 days)" : dateFilter === "missing" ? "Missing Review Date" : "All Dates";
 
-  function exRange(choice: ExportChoice): { range: DateRange | null; label: string; scope: string } | null {
-    const today = todayISO();
-    switch (choice) {
-      case "shown": return { range: null, label: shownLabel, scope: dateFilter === "window" ? `${windowStart}_to_${windowEnd}` : dateFilter === "all" ? "all-dates" : dateFilter };
-      case "next30": return { range: { from: today, to: addDaysISO(today, 29) }, label: `Next 30 Days (${prettyRange(today, addDaysISO(today, 29))})`, scope: "next-30-days" };
-      case "next90": return { range: { from: today, to: addDaysISO(today, 89) }, label: `Next 90 Days (${prettyRange(today, addDaysISO(today, 89))})`, scope: "next-90-days" };
-      case "past": return { range: { from: addDaysISO(today, -180), to: addDaysISO(today, -1) }, label: "Past Due (180 days)", scope: "past-due" };
-      case "missing": return { range: { missing: true }, label: "Missing Review Date", scope: "missing-date" };
-      case "custom":
-        if (!customFrom || !customTo || customFrom > customTo) return null;
-        return { range: { from: customFrom, to: customTo }, label: prettyRange(customFrom, customTo), scope: `${customFrom}_to_${customTo}` };
-    }
-  }
-  const inRange = (line: ReviewLine, r: DateRange) => {
-    if (r.missing) return !line.review_date;
-    const d = line.review_date?.slice(0, 10);
-    if (!d) return false;
-    return (!r.from || d >= r.from) && (!r.to || d <= r.to);
-  };
-
   function filterSummary(): string[] {
     return FILTER_COLS.filter((c) => colFilters[c]).map((c) => {
-      const opts = filterOptions[c];
-      const picked = opts.filter((o) => colFilters[c]!.has(o.value)).map((o) => o.label);
+      const picked = filterOptions[c].filter((o) => colFilters[c]!.has(o.value)).map((o) => o.label);
       return `${COL_NAMES[c]}: ${picked.length <= 3 ? picked.join(", ") || "none" : `${picked.slice(0, 3).join(", ")} +${picked.length - 3} more`}`;
     });
   }
 
-  async function runExport() {
-    const r = exRange(exDates);
-    if (!r) { setExportNote("Pick a From date on or before the To date."); return; }
+  // Exports exactly what the table shows: date view + filters + search.
+  async function exportShown() {
+    if (finalRows.length === 0) return;
     setExporting(true);
-    setExportNote("");
     try {
-      let lines: ReviewLine[] = finalRows;
-      if (r.range) {
-        const all = await ensureAllLines();
-        if (!all) return;
-        lines = applyFilters(all, search, colFilters, sortBy).filter((l) => inRange(l, r.range!));
-      }
-      if (lines.length === 0) { setExportNote("No reviews match those dates and filters."); return; }
-      const parts = [r.label];
+      const parts = [shownLabel];
       if (search.trim()) parts.push(`"${search.trim()}"`);
       parts.push(...filterSummary());
+      const scope = dateFilter === "window" ? `${windowStart}_to_${windowEnd}` : dateFilter === "all" ? "all-dates" : dateFilter;
       await exportCategoryReviewExcel({
         title: "Reviews Universe",
         filterLabel: parts.join(" · "),
-        rows: lines.map((x) => ({
+        rows: finalRows.map((x) => ({
           retailer: x.retailer_name,
           reviewName: x.retailer_category_review_name ?? "",
           department: x.universal_department ?? "",
@@ -523,11 +448,10 @@ export default function GlobalCategoryReviewPage() {
           reviewDate: x.review_date,
           resetDate: x.reset_date,
         })),
-        fileName: `reviews-universe-${r.scope}${activeFilterCount || search.trim() ? "-filtered" : ""}.xlsx`,
+        fileName: `reviews-universe-${scope}${activeFilterCount || search.trim() ? "-filtered" : ""}.xlsx`,
       });
-      setExportMenuOpen(false);
     } catch (err) {
-      setExportNote(err instanceof Error ? err.message : "Export failed.");
+      setError(err instanceof Error ? err.message : "Export failed.");
     } finally {
       setExporting(false);
     }
@@ -589,9 +513,6 @@ export default function GlobalCategoryReviewPage() {
       setSaveEditsError(`${Object.keys(failed).length} review(s) not saved: ${[...new Set(messages)].join("; ")}`);
       return;
     }
-    // Edited reviews: reload the all-dates copy next time it's needed.
-    allLinesRef.current = null;
-    setAllLines(null);
     leaveEditMode();
   }
 
@@ -687,8 +608,7 @@ export default function GlobalCategoryReviewPage() {
             if (v === "window") setWindowStart(todayISO());
             setDateFilter(v);
           }}
-          disabled={editMode || activeFilterCount > 0}
-          title={activeFilterCount > 0 ? "Column filters search all dates. Clear the filters to change the view." : undefined}
+          disabled={editMode}
         >
           <option value="window">90-Day View</option>
           <option value="past">Past Due (180 days)</option>
@@ -718,67 +638,37 @@ export default function GlobalCategoryReviewPage() {
             Clear filters ({activeFilterCount})
           </button>
         )}
-        <div className="relative">
-          <button
-            type="button"
-            onClick={() => { setExportNote(""); setExDates("shown"); setExportMenuOpen((o) => !o); }}
-            disabled={loading || !lookups || finalRows.length === 0}
-            title="Export the reviews in the table; choose which dates"
-            data-tour="reviews-export"
-            className="h-9 whitespace-nowrap rounded-lg px-4 text-sm font-semibold disabled:opacity-50"
-            style={{ background: "#123b52", color: "#fff" }}
-          >
-            Export ▾
-          </button>
-          {exportMenuOpen && (
-            <>
-              <div className="fixed inset-0 z-40" onClick={() => !exporting && setExportMenuOpen(false)} />
-              <div className="absolute right-0 z-50 mt-1 w-80 rounded-lg border bg-white p-3 text-sm shadow-xl" style={{ borderColor: "#cbd5e1", color: "#0f172a" }}>
-                <p className="mb-2 text-xs font-semibold uppercase tracking-wide" style={{ color: "#123b52" }}>Export which dates?</p>
-                <div className="space-y-1">
-                  {([
-                    ["shown", `Everything in the table (${shownLabel}) · ${finalRows.length}`],
-                    ["next30", "Next 30 Days"],
-                    ["next90", "Next 90 Days"],
-                    ["past", "Past Due (180 days)"],
-                    ["missing", "Missing Review Date"],
-                    ["custom", "Custom range"],
-                  ] as const).map(([value, text]) => (
-                    <label key={value} className="flex cursor-pointer items-start gap-2 rounded px-1 py-1 hover:bg-slate-50">
-                      <input type="radio" name="export-dates" className="mt-0.5" checked={exDates === value} onChange={() => setExDates(value)} />
-                      <span>{text}</span>
-                    </label>
-                  ))}
-                </div>
-                {exDates === "custom" && (
-                  <div className="mt-2 flex items-center gap-2 pl-6 text-xs">
-                    <input type="date" value={customFrom} onChange={(e) => setCustomFrom(e.target.value)} className="h-8 min-w-0 flex-1 rounded border px-2" style={{ borderColor: "#cbd5e1" }} aria-label="From review date" />
-                    <span>to</span>
-                    <input type="date" value={customTo} onChange={(e) => setCustomTo(e.target.value)} className="h-8 min-w-0 flex-1 rounded border px-2" style={{ borderColor: "#cbd5e1" }} aria-label="To review date" />
-                  </div>
-                )}
-                <p className="mt-2 text-[11px] text-slate-500">
-                  {activeFilterCount || search.trim()
-                    ? "Your filters and search are kept; only the dates change."
-                    : "No filters on, so every review in those dates is exported."}
-                </p>
-                {exportNote && <p className="mt-2 text-xs text-red-600">{exportNote}</p>}
-                <div className="mt-3 flex justify-end gap-2">
-                  <button type="button" onClick={() => setExportMenuOpen(false)} disabled={exporting} className="px-3 py-1.5 text-xs text-slate-600 hover:underline disabled:opacity-50">Cancel</button>
-                  <button type="button" onClick={runExport} disabled={exporting}
-                    className="rounded-lg px-3 py-1.5 text-xs font-semibold disabled:opacity-50" style={{ background: "#123b52", color: "#fff" }}>
-                    {exporting ? "Exporting…" : "Download Excel"}
-                  </button>
-                </div>
-              </div>
-            </>
-          )}
-        </div>
+        <button
+          type="button"
+          onClick={exportShown}
+          disabled={loading || exporting || finalRows.length === 0}
+          title="Download what the table shows (date view, filters and search) to Excel"
+          data-tour="reviews-export"
+          className="h-9 whitespace-nowrap rounded-lg px-4 text-sm font-semibold disabled:opacity-50"
+          style={{ background: "#123b52", color: "#fff" }}
+        >
+          {exporting ? "Exporting…" : `Export (${finalRows.length})`}
+        </button>
+      </div>
+
+      <div className="grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6" data-tour="reviews-filters">
+        {FILTER_COLS.map((c) => (
+          <label key={c} className="block min-w-0">
+            <span className="mb-1 block text-[11px] font-semibold uppercase tracking-wide" style={{ color: "#123b52" }}>{COL_NAMES[c]}</span>
+            <ColumnFilter
+              variant="field"
+              label={COL_NAMES[c]}
+              options={filterOptions[c]}
+              selected={colFilters[c] ?? null}
+              onChange={setColFilter(c)}
+            />
+          </label>
+        ))}
       </div>
 
       {activeFilterCount > 0 && (
         <div className="flex flex-wrap items-center gap-2 rounded-lg px-3 py-2 text-xs" style={{ background: "#CCFBF1", border: "1px solid #78f5cd", color: "#123b52" }}>
-          <span className="font-semibold">Filtered (all dates):</span>
+          <span className="font-semibold">Filtered:</span>
           {FILTER_COLS.filter((c) => colFilters[c]).map((c, i) => (
             <span key={c} className="inline-flex items-center gap-1 rounded-full bg-white px-2 py-0.5" style={{ border: "1px solid #78f5cd" }}>
               {filterSummary()[i]}
@@ -838,12 +728,12 @@ export default function GlobalCategoryReviewPage() {
           <table className="w-full text-xs [&_td+td]:border-l [&_td+td]:border-[#e2e8f0] [&_th+th]:border-l [&_th+th]:border-white/15">
             <thead className="sticky top-0 z-10">
               <tr style={{ background: "#123b52", color: "#fff" }}>
-                <th className="w-[130px] text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Retailer<ColumnFilter label="Retailer" options={filterOptions.retailer} selected={colFilters.retailer ?? null} onOpen={ensureAllLines} loading={allLoading} onChange={setColFilter("retailer")} /></th>
-                <th className="w-[200px] text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Retailer Review Name<ColumnFilter label="Retailer Review Name" options={filterOptions.review} selected={colFilters.review ?? null} onOpen={ensureAllLines} loading={allLoading} onChange={setColFilter("review")} /></th>
-                <th className="w-[110px] text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Department<ColumnFilter label="Department" options={filterOptions.department} selected={colFilters.department ?? null} onOpen={ensureAllLines} loading={allLoading} onChange={setColFilter("department")} /></th>
-                <th className="text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Universal Category<ColumnFilter label="Universal Category" options={filterOptions.category} selected={colFilters.category ?? null} onOpen={ensureAllLines} loading={allLoading} onChange={setColFilter("category")} /></th>
-                <th className="w-[1%] whitespace-nowrap text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Review Date<ColumnFilter label="Review Date" options={filterOptions.review_month} selected={colFilters.review_month ?? null} onOpen={ensureAllLines} loading={allLoading} onChange={setColFilter("review_month")} /></th>
-                <th className="w-[1%] whitespace-nowrap text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Reset Date<ColumnFilter label="Reset Date" options={filterOptions.reset_month} selected={colFilters.reset_month ?? null} onOpen={ensureAllLines} loading={allLoading} onChange={setColFilter("reset_month")} /></th>
+                <th className="w-[130px] text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Retailer</th>
+                <th className="w-[200px] text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Retailer Review Name</th>
+                <th className="w-[110px] text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Department</th>
+                <th className="text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Universal Category</th>
+                <th className="w-[1%] whitespace-nowrap text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Review Date</th>
+                <th className="w-[1%] whitespace-nowrap text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Reset Date</th>
               </tr>
             </thead>
             <tbody>
