@@ -673,13 +673,9 @@ export default function GlobalCategoryReviewPage() {
       {loading ? (
         <div className="text-sm" style={{ color: "var(--muted-foreground)" }}>Loading…</div>
       ) : (
-        finalRows.length === 0 ? (
-          <p className="text-sm" style={{ color: "var(--muted-foreground)" }}>
-            No reviews match your current filters.
-            {activeFilterCount > 0 && (
-              <button type="button" onClick={() => setColFilters({})} className="ml-2 underline">Clear column filters</button>
-            )}
-          </p>
+        // Keep the table (and its ▾ filters) on screen while column filters are on, even with no rows.
+        finalRows.length === 0 && activeFilterCount === 0 ? (
+          <p className="text-sm" style={{ color: "var(--muted-foreground)" }}>No reviews match your current filters.</p>
         ) : (
         <div className="overflow-auto rounded-lg" style={{ border: "2px solid #123b52", maxHeight: "72vh" }}>
           <table className="w-full text-xs [&_td+td]:border-l [&_td+td]:border-[#e2e8f0] [&_th+th]:border-l [&_th+th]:border-white/15">
@@ -722,6 +718,14 @@ export default function GlobalCategoryReviewPage() {
                   </>)}
                 </tr>
               ))}
+              {finalRows.length === 0 && (
+                <tr className="bg-white">
+                  <td colSpan={6} className="px-3 py-6 text-center text-sm" style={{ color: "var(--muted-foreground)" }}>
+                    Nothing picked yet. Tick the values you want in the ▾ filters, or
+                    <button type="button" onClick={() => setColFilters({})} className="ml-1 underline">clear all filters</button>.
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>

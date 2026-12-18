@@ -67,12 +67,17 @@ export function ColumnFilter({
     onChange(next.size === options.length ? null : next);
   }
 
-  // "Select all" acts on what the search shows.
+  // Select all / Unselect all act on what the search shows.
   const allShownChecked = shown.length > 0 && shown.every((o) => isChecked(o.value));
-  function toggleAllShown() {
+  const noneShownChecked = shown.every((o) => !isChecked(o.value));
+  function setShown(checked: boolean) {
     const next = new Set(selected ?? options.map((o) => o.value));
-    for (const o of shown) { if (allShownChecked) next.delete(o.value); else next.add(o.value); }
+    for (const o of shown) { if (checked) next.add(o.value); else next.delete(o.value); }
     onChange(next.size === options.length ? null : next);
+  }
+  // Keep just this one value.
+  function only(v: string) {
+    onChange(options.length === 1 ? null : new Set([v]));
   }
 
   return (
@@ -102,18 +107,31 @@ export function ColumnFilter({
             className="mb-2 h-7 w-full rounded border px-2 text-xs outline-none focus:ring-2 focus:ring-teal-500"
             style={{ borderColor: "#cbd5e1" }}
           />
-          <label className="flex cursor-pointer items-center gap-2 border-b px-1 pb-1.5 font-semibold" style={{ borderColor: "#e2e8f0" }}>
-            <input type="checkbox" checked={allShownChecked} onChange={toggleAllShown} />
-            {query.trim() ? "Select all shown" : "Select all"}
-          </label>
+          <div className="flex items-center gap-3 border-b px-1 pb-1.5 font-semibold" style={{ borderColor: "#e2e8f0" }}>
+            <button type="button" onClick={() => setShown(true)} disabled={allShownChecked}
+              className="hover:underline disabled:opacity-40" style={{ color: "#123b52" }}>
+              {query.trim() ? "Select all shown" : "Select all"}
+            </button>
+            <button type="button" onClick={() => setShown(false)} disabled={noneShownChecked}
+              className="hover:underline disabled:opacity-40" style={{ color: "#123b52" }}>
+              {query.trim() ? "Unselect all shown" : "Unselect all"}
+            </button>
+          </div>
           <div className="mt-1 max-h-60 overflow-y-auto">
             {shown.length === 0 ? (
               <p className="px-1 py-2 text-slate-500">No matches</p>
             ) : shown.map((o) => (
-              <label key={o.value} className="flex cursor-pointer items-center gap-2 rounded px-1 py-1 hover:bg-slate-50">
-                <input type="checkbox" checked={isChecked(o.value)} onChange={() => toggle(o.value)} />
-                <span className="truncate" title={o.label}>{o.label}</span>
-              </label>
+              <div key={o.value} className="group flex items-center gap-2 rounded px-1 py-1 hover:bg-slate-50">
+                <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
+                  <input type="checkbox" checked={isChecked(o.value)} onChange={() => toggle(o.value)} />
+                  <span className="truncate" title={o.label}>{o.label}</span>
+                </label>
+                <button type="button" onClick={() => only(o.value)} title={`Show only ${o.label}`}
+                  className="shrink-0 rounded px-1.5 text-[10px] font-semibold opacity-0 group-hover:opacity-100 focus:opacity-100"
+                  style={{ background: "#CCFBF1", color: "#123b52" }}>
+                  Only
+                </button>
+              </div>
             ))}
           </div>
           <div className="mt-2 flex justify-between border-t pt-2" style={{ borderColor: "#e2e8f0" }}>
