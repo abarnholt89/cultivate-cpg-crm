@@ -13,7 +13,13 @@ export function ColumnFilter({
   selected,
   onChange,
   variant = "header",
+  onOpen,
+  loading = false,
 }: {
+  /** Show "Loading…" in the list while its values are still coming. */
+  loading?: boolean;
+  /** Called when the checklist opens (e.g. to load every date's values). */
+  onOpen?: () => void;
   /** "header": small ▾ for a dark table header. "field": a full-width box for forms. */
   variant?: "header" | "field";
   label: string;
@@ -92,7 +98,7 @@ export function ColumnFilter({
       <button
         ref={btnRef}
         type="button"
-        onClick={() => { setQuery(""); setOpen((o) => !o); }}
+        onClick={() => { setQuery(""); if (!open) onOpen?.(); setOpen((o) => !o); }}
         aria-label={`Filter ${label}`}
         className="flex h-8 w-full items-center justify-between gap-2 rounded-lg border px-2.5 text-left text-xs"
         style={active ? { borderColor: "#123b52", background: "#CCFBF1", color: "#123b52" } : { borderColor: "#cbd5e1", background: "#fff", color: "#334155" }}
@@ -109,7 +115,7 @@ export function ColumnFilter({
       <button
         ref={btnRef}
         type="button"
-        onClick={() => { setQuery(""); setOpen((o) => !o); }}
+        onClick={() => { setQuery(""); if (!open) onOpen?.(); setOpen((o) => !o); }}
         title={active ? `Filtered: ${pickedCount} of ${options.length}` : `Filter ${label}`}
         aria-label={`Filter ${label}`}
         className="ml-1 inline-flex h-5 min-w-5 items-center justify-center rounded px-1 text-[10px] font-bold align-middle"
@@ -143,7 +149,9 @@ export function ColumnFilter({
             </button>
           </div>
           <div className="mt-1 max-h-60 overflow-y-auto">
-            {shown.length === 0 ? (
+            {loading ? (
+              <p className="px-1 py-2 text-slate-500">Loading all dates…</p>
+            ) : shown.length === 0 ? (
               <p className="px-1 py-2 text-slate-500">No matches</p>
             ) : shown.map((o) => (
               <div key={o.value} className="group flex items-center gap-2 rounded px-1 py-1 hover:bg-slate-50">
