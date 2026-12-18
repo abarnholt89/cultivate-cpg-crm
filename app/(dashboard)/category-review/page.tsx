@@ -214,12 +214,16 @@ function applyFilters(lines: ReviewLine[], search: string, colFilters: Partial<R
   return filtered;
 }
 
-function buildFilterOptions(lines: ReviewLine[]): Record<FilterCol, FilterOption[]> {
+// Each column's checklist only offers values that go with the other columns' filters
+// (pick a Review Name → Category, Department, etc. narrow to match).
+function buildFilterOptions(lines: ReviewLine[], filters: Partial<Record<FilterCol, Set<string>>> = {}): Record<FilterCol, FilterOption[]> {
   const out = {} as Record<FilterCol, FilterOption[]>;
   for (const col of FILTER_COLS) {
     const isMonth = col === "review_month" || col === "reset_month";
+    const others = FILTER_COLS.filter((c) => c !== col && filters[c]);
     const seen = new Map<string, string>();
     for (const line of lines) {
+      if (!others.every((c) => filters[c]!.has(filterValue(line, c)))) continue;
       const v = filterValue(line, col);
       if (!seen.has(v)) seen.set(v, isMonth ? monthLabel(v) : v === BLANK ? "(Blank)" : v);
     }
@@ -400,7 +404,7 @@ export default function GlobalCategoryReviewPage() {
   const finalRows = useMemo(() => applyFilters(uniqueLines, search, colFilters, sortBy), [uniqueLines, search, sortBy, colFilters]);
 
   // Checklist choices per column, from the reviews loaded for this date view.
-  const filterOptions = useMemo(() => buildFilterOptions(uniqueLines), [uniqueLines]);
+  const filterOptions = useMemo(() => buildFilterOptions(uniqueLines, colFilters), [uniqueLines, colFilters]);
 
   const activeFilterCount = FILTER_COLS.filter((c) => colFilters[c]).length;
   const setColFilter = (col: FilterCol) => (next: Set<string> | null) =>
@@ -462,7 +466,7 @@ export default function GlobalCategoryReviewPage() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [exportOpen, exDates, customFrom, customTo, lookups, uniqueLines]);
 
-  const exOptions = useMemo(() => buildFilterOptions(exLines), [exLines]);
+  const exOptions = useMemo(() => buildFilterOptions(exLines, exFilters), [exLines, exFilters]);
   const exRows = useMemo(() => applyFilters(exLines, "", exFilters, sortBy), [exLines, exFilters, sortBy]);
   const exFilterCount = FILTER_COLS.filter((c) => exFilters[c]).length;
   const setExFilter = (col: FilterCol) => (next: Set<string> | null) =>

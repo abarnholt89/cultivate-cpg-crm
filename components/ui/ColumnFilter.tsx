@@ -63,9 +63,12 @@ export function ColumnFilter({
   }, [options, query]);
 
   const isChecked = (v: string) => (selected ? selected.has(v) : true);
+  // Lists can narrow (other columns' filters), so count only values on this list.
+  const pickedCount = selected ? options.filter((o) => selected.has(o.value)).length : options.length;
+  const current = () => new Set(options.filter((o) => isChecked(o.value)).map((o) => o.value));
 
   function toggle(v: string) {
-    const next = new Set(selected ?? options.map((o) => o.value));
+    const next = current();
     if (next.has(v)) next.delete(v); else next.add(v);
     onChange(next.size === options.length ? null : next);
   }
@@ -74,7 +77,7 @@ export function ColumnFilter({
   const allShownChecked = shown.length > 0 && shown.every((o) => isChecked(o.value));
   const noneShownChecked = shown.every((o) => !isChecked(o.value));
   function setShown(checked: boolean) {
-    const next = new Set(selected ?? options.map((o) => o.value));
+    const next = current();
     for (const o of shown) { if (checked) next.add(o.value); else next.delete(o.value); }
     onChange(next.size === options.length ? null : next);
   }
@@ -96,9 +99,9 @@ export function ColumnFilter({
       >
         <span className="truncate">
           {!active ? `All (${options.length})`
-            : selected!.size === 0 ? "None picked"
-            : selected!.size === 1 ? (options.find((o) => selected!.has(o.value))?.label ?? "1 picked")
-            : `${selected!.size} of ${options.length} picked`}
+            : pickedCount === 0 ? "None picked"
+            : pickedCount === 1 ? (options.find((o) => selected!.has(o.value))?.label ?? "1 picked")
+            : `${pickedCount} of ${options.length} picked`}
         </span>
         <span aria-hidden="true">▾</span>
       </button>
@@ -107,12 +110,12 @@ export function ColumnFilter({
         ref={btnRef}
         type="button"
         onClick={() => { setQuery(""); setOpen((o) => !o); }}
-        title={active ? `Filtered: ${selected!.size} of ${options.length}` : `Filter ${label}`}
+        title={active ? `Filtered: ${pickedCount} of ${options.length}` : `Filter ${label}`}
         aria-label={`Filter ${label}`}
         className="ml-1 inline-flex h-5 min-w-5 items-center justify-center rounded px-1 text-[10px] font-bold align-middle"
         style={active ? { background: "#78f5cd", color: "#123b52" } : { background: "rgba(255,255,255,0.12)", color: "#fff" }}
       >
-        {active ? `${selected!.size} ▾` : "▾"}
+        {active ? `${pickedCount} ▾` : "▾"}
       </button>
       )}
       {open && pos && (
