@@ -342,7 +342,7 @@ export default function BrandCategoryReviewPage() {
       };
       const safeName = (brand?.name ?? "brand").replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "");
       await exportCategoryReviewExcel({
-        brandName: brand?.name ?? "",
+        title: `${brand?.name ?? "Brand"} · Category Reviews`,
         filterLabel: `Active · ${FILTER_LABELS[dateFilter] ?? "All Dates"}${search.trim() ? ` · "${search.trim()}"` : ""}`,
         rows: filteredRows.map((row) => ({
           retailer: row.retailer_name,
