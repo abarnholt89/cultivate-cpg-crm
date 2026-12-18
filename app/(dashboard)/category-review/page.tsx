@@ -197,17 +197,10 @@ function dedupeLines(rows: CategoryReviewRow[]): ReviewLine[] {
   return [...byKey.values()];
 }
 
-// Search + column filters + sort.
-function applyFilters(lines: ReviewLine[], search: string, colFilters: Partial<Record<FilterCol, Set<string>>>, sortBy: string): ReviewLine[] {
-  const q = search.trim().toLowerCase();
+// Column filters + sort.
+function applyFilters(lines: ReviewLine[], colFilters: Partial<Record<FilterCol, Set<string>>>, sortBy: string): ReviewLine[] {
   const activeCols = FILTER_COLS.filter((c) => colFilters[c]);
-  const filtered = lines.filter((row) =>
-    activeCols.every((c) => colFilters[c]!.has(filterValue(row, c))) && (!q ||
-    row.retailer_name.toLowerCase().includes(q) ||
-    (row.retailer_category_review_name ?? "").toLowerCase().includes(q) ||
-    row.universal_category.toLowerCase().includes(q) ||
-    (row.universal_department ?? "").toLowerCase().includes(q))
-  );
+  const filtered = lines.filter((row) => activeCols.every((c) => colFilters[c]!.has(filterValue(row, c))));
   if (sortBy === "category") return [...filtered].sort((a, b) => a.universal_category.localeCompare(b.universal_category));
   if (sortBy === "retailer") return [...filtered].sort((a, b) => a.retailer_name.localeCompare(b.retailer_name));
   if (sortBy === "review_date") return [...filtered].sort((a, b) => (a.review_date || "9999-12-31").localeCompare(b.review_date || "9999-12-31"));
@@ -253,7 +246,6 @@ export default function GlobalCategoryReviewPage() {
   const [rows, setRows] = useState<CategoryReviewRow[]>([]);
   const [error, setError] = useState("");
   const [role, setRole] = useState<Role>(null);
-  const [search, setSearch] = useState("");
   // "window" = a 90-day range moved with Previous / Next; the others load their own set.
   const [dateFilter, setDateFilter] = useState<"window" | "past" | "missing" | "all">("window");
   const [windowStart, setWindowStart] = useState(todayISO());
@@ -398,8 +390,8 @@ export default function GlobalCategoryReviewPage() {
 
   const uniqueLines = useMemo(() => dedupeLines(rows), [rows]);
 
-  // Dates are already narrowed when loading; here search + column filters + sort apply.
-  const finalRows = useMemo(() => applyFilters(uniqueLines, search, colFilters, sortBy), [uniqueLines, search, sortBy, colFilters]);
+  // Dates are already narrowed when loading; here filters + sort apply.
+  const finalRows = useMemo(() => applyFilters(uniqueLines, colFilters, sortBy), [uniqueLines, sortBy, colFilters]);
 
   // Checklist choices per column come from the current date view, narrowed by the other filters.
   const filterOptions = useMemo(() => buildFilterOptions(uniqueLines, colFilters), [uniqueLines, colFilters]);
@@ -428,14 +420,13 @@ export default function GlobalCategoryReviewPage() {
     });
   }
 
-  // Exports exactly what the table shows: date view + filters + search.
+  // Export: a confirm pop-up shows the date view, filters and count, then downloads what the table shows.
+  const [confirmExport, setConfirmExport] = useState(false);
   async function exportShown() {
     if (finalRows.length === 0) return;
     setExporting(true);
     try {
-      const parts = [shownLabel];
-      if (search.trim()) parts.push(`"${search.trim()}"`);
-      parts.push(...filterSummary());
+      const parts = [shownLabel, ...filterSummary()];
       const scope = dateFilter === "window" ? `${windowStart}_to_${windowEnd}` : dateFilter === "all" ? "all-dates" : dateFilter;
       await exportCategoryReviewExcel({
         title: "Reviews Universe",
@@ -448,8 +439,9 @@ export default function GlobalCategoryReviewPage() {
           reviewDate: x.review_date,
           resetDate: x.reset_date,
         })),
-        fileName: `reviews-universe-${scope}${activeFilterCount || search.trim() ? "-filtered" : ""}.xlsx`,
+        fileName: `reviews-universe-${scope}${activeFilterCount ? "-filtered" : ""}.xlsx`,
       });
+      setConfirmExport(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Export failed.");
     } finally {
@@ -590,71 +582,29 @@ export default function GlobalCategoryReviewPage() {
         </div>
       )}
 
-      <div className="flex flex-col md:flex-row gap-2">
-        <input
-          className="h-9 w-full rounded-lg px-3 text-sm"
-          style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-          placeholder="Search retailer, review, category..."
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
-
-        <select
-          className="h-9 rounded-lg px-2 text-sm"
-          style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-          value={dateFilter}
-          onChange={(e) => {
-            const v = e.target.value as typeof dateFilter;
-            if (v === "window") setWindowStart(todayISO());
-            setDateFilter(v);
-          }}
-          disabled={editMode}
-        >
-          <option value="window">90-Day View</option>
-          <option value="past">Past Due (180 days)</option>
-          <option value="missing">Missing Review Date</option>
-          <option value="all">All Dates</option>
-        </select>
-
-        <select
-          className="h-9 rounded-lg px-2 text-sm"
-          style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-          value={sortBy}
-          onChange={(e) => setSortBy(e.target.value)}
-        >
-          <option value="none">Sort</option>
-          <option value="retailer">Retailer</option>
-          <option value="category">Category</option>
-          <option value="review_date">Review Date</option>
-        </select>
-
-        {activeFilterCount > 0 && (
-          <button
-            type="button"
-            onClick={clearAllFilters}
-            className="h-9 whitespace-nowrap rounded-lg px-3 text-sm"
-            style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--muted-foreground)" }}
+      <div className="flex flex-wrap items-end gap-2" data-tour="reviews-filters">
+        <label className="block min-w-[150px] flex-1">
+          <span className="mb-1 block text-[11px] font-semibold uppercase tracking-wide" style={{ color: "#123b52" }}>Date View</span>
+          <select
+            className={"h-8 w-full rounded-lg border px-2 text-xs"}
+            style={{ borderColor: "#123b52", background: "#fff", color: "#123b52" }}
+            value={dateFilter}
+            onChange={(e) => {
+              const v = e.target.value as typeof dateFilter;
+              if (v === "window") setWindowStart(todayISO());
+              setDateFilter(v);
+            }}
+            disabled={editMode}
           >
-            Clear filters ({activeFilterCount})
-          </button>
-        )}
-        <button
-          type="button"
-          onClick={exportShown}
-          disabled={loading || exporting || finalRows.length === 0}
-          title="Download what the table shows (date view, filters and search) to Excel"
-          data-tour="reviews-export"
-          className="h-9 whitespace-nowrap rounded-lg px-4 text-sm font-semibold disabled:opacity-50"
-          style={{ background: "#123b52", color: "#fff" }}
-        >
-          {exporting ? "Exporting…" : `Export (${finalRows.length})`}
-        </button>
-      </div>
-
-      <div className="grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6" data-tour="reviews-filters">
+            <option value="window">90-Day View</option>
+            <option value="past">Past Due (180 days)</option>
+            <option value="missing">Missing Review Date</option>
+            <option value="all">All Dates</option>
+          </select>
+        </label>
         {FILTER_COLS.map((c) => (
-          <label key={c} className="block min-w-0">
-            <span className="mb-1 block text-[11px] font-semibold uppercase tracking-wide" style={{ color: "#123b52" }}>{COL_NAMES[c]}</span>
+          <label key={c} className="block min-w-[150px] flex-1">
+            <span className="mb-1 block truncate text-[11px] font-semibold uppercase tracking-wide" style={{ color: "#123b52" }}>{COL_NAMES[c]}</span>
             <ColumnFilter
               variant="field"
               label={COL_NAMES[c]}
@@ -664,6 +614,31 @@ export default function GlobalCategoryReviewPage() {
             />
           </label>
         ))}
+        <label className="block min-w-[120px]">
+          <span className="mb-1 block text-[11px] font-semibold uppercase tracking-wide" style={{ color: "#123b52" }}>Sort</span>
+          <select
+            className={"h-8 w-full rounded-lg border px-2 text-xs"}
+            style={{ borderColor: "#cbd5e1", background: "#fff", color: "#334155" }}
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value)}
+          >
+            <option value="none">None</option>
+            <option value="retailer">Retailer</option>
+            <option value="category">Category</option>
+            <option value="review_date">Review Date</option>
+          </select>
+        </label>
+        <button
+          type="button"
+          onClick={() => setConfirmExport(true)}
+          disabled={loading || exporting || finalRows.length === 0}
+          title="Download what the table shows to Excel"
+          data-tour="reviews-export"
+          className="h-8 whitespace-nowrap rounded-lg px-4 text-xs font-semibold disabled:opacity-50"
+          style={{ background: "#123b52", color: "#fff" }}
+        >
+          Export
+        </button>
       </div>
 
       {activeFilterCount > 0 && (
@@ -812,6 +787,41 @@ export default function GlobalCategoryReviewPage() {
           </div>
         </div>
       ) : null}
+      {confirmExport && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => !exporting && setConfirmExport(false)}>
+          <div className="w-full max-w-md rounded-xl border bg-white p-5 text-sm shadow-xl" style={{ color: "#0f172a" }} onClick={(e) => e.stopPropagation()}>
+            <h2 className="text-lg font-semibold" style={{ color: "#123b52" }}>Export to Excel</h2>
+            <p className="mt-1 text-xs text-slate-500">Here&apos;s what will be in the file:</p>
+            <dl className="mt-3 space-y-1.5 rounded-lg p-3 text-xs" style={{ background: "#f1f5f9" }}>
+              <div className="flex gap-2">
+                <dt className="w-36 shrink-0 font-semibold" style={{ color: "#123b52" }}>Date View</dt>
+                <dd>{shownLabel}</dd>
+              </div>
+              {FILTER_COLS.map((c) => {
+                const picked = colFilters[c] ? filterOptions[c].filter((o) => colFilters[c]!.has(o.value)).map((o) => o.label) : null;
+                return (
+                  <div key={c} className="flex gap-2">
+                    <dt className="w-36 shrink-0 font-semibold" style={{ color: "#123b52" }}>{COL_NAMES[c]}</dt>
+                    <dd className={picked ? "" : "text-slate-500"}>
+                      {picked ? (picked.length ? picked.join(", ") : "None") : "All"}
+                    </dd>
+                  </div>
+                );
+              })}
+            </dl>
+            <p className="mt-3 text-sm">
+              <b>{finalRows.length}</b> review{finalRows.length !== 1 ? "s" : ""} will be exported.
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button type="button" onClick={() => setConfirmExport(false)} disabled={exporting} className="px-3 py-1.5 text-sm text-slate-600 hover:underline disabled:opacity-50">Cancel</button>
+              <button type="button" onClick={exportShown} disabled={exporting}
+                className="rounded-lg px-4 py-1.5 text-sm font-semibold disabled:opacity-50" style={{ background: "#123b52", color: "#fff" }}>
+                {exporting ? "Exporting…" : "Download Excel"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -67,7 +67,7 @@ export function repAdminTourSteps(isAdmin: boolean): TourStep[] {
     {
       target: "nav-reviews",
       title: "Reviews Universe",
-      body: "Every retailer's category review calendar in one place, so you can plan submissions ahead. Use the filter boxes above the table (Retailer, Review Name, Department, Category, Review and Reset Date) with any date view; it opens on the 90-Day View. Export downloads exactly what the table shows.",
+      body: "Every retailer's category review calendar in one place, so you can plan submissions ahead. Pick a Date View (it opens on the 90-Day View) and use the filter boxes beside it. Export shows what you've filtered and how many reviews, then downloads exactly what the table shows.",
     },
     ...(isAdmin
       ? [
