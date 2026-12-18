@@ -48,9 +48,8 @@ const norm = (s: string | null | undefined) => (s ?? "").trim().toLowerCase();
 
 const SELECT_CONTACT = "id,brand_id,brand_name,contact_name,role,notes,email,phone,is_day_to_day,website,created_at";
 
-// Add / Edit form values.
+// One row of the Add / Edit table.
 type ContactForm = {
-  id: string | null; // null = new contact
   brand_id: string;
   contact_name: string;
   role: string;
@@ -61,7 +60,7 @@ type ContactForm = {
   notes: string;
 };
 const blankForm = (brandId = ""): ContactForm => ({
-  id: null, brand_id: brandId, contact_name: "", role: "", email: "", phone: "", is_day_to_day: false, website: "", notes: "",
+  brand_id: brandId, contact_name: "", role: "", email: "", phone: "", is_day_to_day: false, website: "", notes: "",
 });
 
 export default function BrandContactsAdminPage() {
@@ -74,7 +73,8 @@ export default function BrandContactsAdminPage() {
 
   const [contacts, setContacts] = useState<BrandContact[]>([]);
   const [brandsMap, setBrandsMap] = useState<Map<string, BrandMeta>>(new Map());
-  const [form, setForm] = useState<ContactForm | null>(null);
+  // Add / Edit table: editId null = adding (any number of rows), otherwise editing that one contact.
+  const [form, setForm] = useState<{ editId: string | null; rows: ContactForm[] } | null>(null);
   const [formError, setFormError] = useState("");
   const [savingForm, setSavingForm] = useState(false);
 
@@ -275,59 +275,88 @@ export default function BrandContactsAdminPage() {
 
   function openAdd(brandId = "") {
     setFormError("");
-    setForm(blankForm(brandId));
+    setForm({ editId: null, rows: [blankForm(brandId)] });
   }
 
   function openEdit(c: BrandContact) {
     setFormError("");
     setForm({
-      id: c.id,
-      brand_id: c.brand_id && brandsMap.has(c.brand_id) ? c.brand_id : "",
-      contact_name: c.contact_name ?? "",
-      role: c.role ?? "",
-      email: c.email ?? "",
-      phone: c.phone ?? "",
-      is_day_to_day: !!c.is_day_to_day,
-      website: c.website ?? "",
-      notes: c.notes ?? "",
+      editId: c.id,
+      rows: [{
+        brand_id: c.brand_id && brandsMap.has(c.brand_id) ? c.brand_id : "",
+        contact_name: c.contact_name ?? "",
+        role: c.role ?? "",
+        email: c.email ?? "",
+        phone: c.phone ?? "",
+        is_day_to_day: !!c.is_day_to_day,
+        website: c.website ?? "",
+        notes: c.notes ?? "",
+      }],
     });
+  }
+
+  function setFormField<K extends keyof ContactForm>(i: number, key: K, value: ContactForm[K]) {
+    setForm((f) => (f ? { ...f, rows: f.rows.map((r, idx) => (idx === i ? { ...r, [key]: value } : r)) } : f));
+  }
+
+  function addFormRow() {
+    // New rows start on the brand used in the row above.
+    setForm((f) => (f ? { ...f, rows: [...f.rows, blankForm(f.rows[f.rows.length - 1]?.brand_id ?? "")] } : f));
+  }
+
+  function removeFormRow(i: number) {
+    setForm((f) => (f ? { ...f, rows: f.rows.length > 1 ? f.rows.filter((_, idx) => idx !== i) : [blankForm()] } : f));
   }
 
   async function saveForm() {
     if (!form) return;
-    const brand = brandsMap.get(form.brand_id);
-    const name = form.contact_name.trim();
-    const email = form.email.trim();
-    if (!brand) { setFormError("Pick a brand."); return; }
-    if (!name && !email) { setFormError("Add a name or an email."); return; }
-    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { setFormError("That email doesn't look right."); return; }
+    const isBlank = (r: ContactForm) =>
+      !r.contact_name.trim() && !r.email.trim() && !r.role.trim() && !r.phone.trim() && !r.website.trim() && !r.notes.trim();
+    const rows = form.editId ? form.rows : form.rows.filter((r) => !isBlank(r));
+    if (rows.length === 0) { setFormError("Add at least one contact."); return; }
+
     const v = (x: string) => (x.trim() === "" ? null : x.trim());
-    const payload = {
-      brand_id: brand.id,
-      brand_name: brand.name,
-      contact_name: v(form.contact_name),
-      role: v(form.role),
-      email: v(form.email),
-      phone: v(form.phone),
-      is_day_to_day: form.is_day_to_day,
-      website: v(form.website),
-      notes: v(form.notes),
-    };
+    const payloads = [];
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      const label = rows.length > 1 ? `Row ${form.rows.indexOf(r) + 1}: ` : "";
+      const brand = brandsMap.get(r.brand_id);
+      const email = r.email.trim();
+      if (!brand) { setFormError(`${label}pick a brand.`); return; }
+      if (!r.contact_name.trim() && !email) { setFormError(`${label}add a name or an email.`); return; }
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { setFormError(`${label}that email doesn't look right.`); return; }
+      payloads.push({
+        brand_id: brand.id,
+        brand_name: brand.name,
+        contact_name: v(r.contact_name),
+        role: v(r.role),
+        email: v(r.email),
+        phone: v(r.phone),
+        is_day_to_day: r.is_day_to_day,
+        website: v(r.website),
+        notes: v(r.notes),
+      });
+    }
+
     setSavingForm(true);
     setFormError("");
-    const res = form.id
-      ? await supabase.from("brand_contacts").update(payload).eq("id", form.id).select(SELECT_CONTACT).single()
-      : await supabase.from("brand_contacts").insert(payload).select(SELECT_CONTACT).single();
+    const res = form.editId
+      ? await supabase.from("brand_contacts").update(payloads[0]).eq("id", form.editId).select(SELECT_CONTACT)
+      : await supabase.from("brand_contacts").insert(payloads).select(SELECT_CONTACT);
     setSavingForm(false);
-    if (res.error || !res.data) { setFormError(res.error?.message ?? "Couldn't save. Please try again."); return; }
-    const row = res.data as BrandContact;
-    setContacts((prev) => form.id ? prev.map((c) => (c.id === row.id ? row : c)) : [row, ...prev]);
-    // Make sure the saved contact is visible.
-    if (filterBrand && !norm(brand.name).includes(norm(filterBrand))) setFilterBrand("");
-    if (filterLead && brand.cultivate_lead !== filterLead) setFilterLead("");
-    if ((brand.brand_status === "Inactive" || brand.archived) && !showInactive) setShowInactive(true);
+    if (res.error || !res.data?.length) { setFormError(res.error?.message ?? "Couldn't save. Please try again."); return; }
+    const saved = res.data as BrandContact[];
+    setContacts((prev) => form.editId
+      ? prev.map((c) => (c.id === saved[0].id ? saved[0] : c))
+      : [...saved, ...prev]);
+
+    // Make sure what was just saved is visible.
+    const savedBrands = saved.map((c) => brandsMap.get(c.brand_id ?? "")).filter(Boolean) as BrandMeta[];
+    if (filterBrand && savedBrands.some((b) => !norm(b.name).includes(norm(filterBrand)))) setFilterBrand("");
+    if (filterLead && savedBrands.some((b) => b.cultivate_lead !== filterLead)) setFilterLead("");
+    if (!showInactive && savedBrands.some((b) => b.brand_status === "Inactive" || b.archived)) setShowInactive(true);
     setForm(null);
-    showToast(form.id ? "Contact updated" : `Contact added to ${brand.name}`);
+    showToast(form.editId ? "Contact updated" : `${saved.length} contact${saved.length !== 1 ? "s" : ""} added`);
   }
 
   async function deleteRow(id: string) {
@@ -627,78 +656,93 @@ export default function BrandContactsAdminPage() {
       )}
       {form && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => !savingForm && setForm(null)}>
-          <div className="w-full max-w-lg rounded-xl border bg-background p-5 shadow-xl" onClick={(e) => e.stopPropagation()}>
-            <h2 className="text-lg font-semibold" style={{ color: "var(--foreground)" }}>
-              {form.id ? "Edit Contact" : "Add Contact"}
-            </h2>
-            <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
-              <label className="sm:col-span-2 block">
-                <span className="text-xs font-medium" style={{ color: "var(--muted-foreground)" }}>Brand *</span>
-                <Combobox
-                  inline
-                  options={brandOptions}
-                  value={form.brand_id}
-                  onSelect={(id) => setForm((f) => (f ? { ...f, brand_id: id } : f))}
-                  placeholder="Search brands…"
-                  emptyText="No matching brand"
-                />
-              </label>
-              {([
-                ["contact_name", "Name", "text"],
-                ["role", "Role", "text"],
-                ["email", "Email", "email"],
-                ["phone", "Phone", "tel"],
-                ["website", "Website", "url"],
-              ] as const).map(([key, label, type]) => (
-                <label key={key} className={key === "website" ? "sm:col-span-2 block" : "block"}>
-                  <span className="text-xs font-medium" style={{ color: "var(--muted-foreground)" }}>{label}</span>
-                  <input
-                    type={type}
-                    value={form[key]}
-                    onChange={(e) => setForm((f) => (f ? { ...f, [key]: e.target.value } : f))}
-                    className="mt-1 w-full rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2"
-                    style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                  />
-                </label>
-              ))}
-              <label className="sm:col-span-2 block">
-                <span className="text-xs font-medium" style={{ color: "var(--muted-foreground)" }}>Notes</span>
-                <textarea
-                  rows={3}
-                  value={form.notes}
-                  onChange={(e) => setForm((f) => (f ? { ...f, notes: e.target.value } : f))}
-                  className="mt-1 w-full rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2"
-                  style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--foreground)" }}
-                />
-              </label>
-              <label className="sm:col-span-2 flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={form.is_day_to_day}
-                  onChange={(e) => setForm((f) => (f ? { ...f, is_day_to_day: e.target.checked } : f))}
-                />
-                <span style={{ color: "var(--foreground)" }}>Day-to-day contact (D2D)</span>
-              </label>
+          <div className="w-full max-w-6xl space-y-3 rounded-xl border bg-background p-5 text-foreground shadow-xl" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-semibold">{form.editId ? "Edit Contact" : "Add Contact/s"}</h2>
+              <button type="button" onClick={() => !savingForm && setForm(null)} aria-label="Close" className="text-muted-foreground hover:text-foreground">✕</button>
             </div>
-            {formError && <p className="mt-3 text-xs text-red-600">{formError}</p>}
-            <div className="mt-5 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setForm(null)}
-                disabled={savingForm}
-                className="px-3 py-1.5 rounded-lg text-sm border disabled:opacity-50"
-                style={{ borderColor: "var(--border)", color: "var(--muted-foreground)" }}
-              >
+            <p className="text-xs text-muted-foreground">
+              {form.editId
+                ? "Change any cell, then Save Changes."
+                : "One contact per row. Click + for another row (it starts on the same brand). Blank rows are skipped."}
+            </p>
+
+            <div className="overflow-x-auto rounded-lg border">
+              <table className="text-xs w-full" style={{ borderCollapse: "collapse", minWidth: "max-content" }}>
+                <thead>
+                  <tr style={{ background: "#CCFBF1" }}>
+                    {([
+                      ["Brand", 200, true], ["Name", 140, false], ["Role", 120, false], ["Email", 180, false],
+                      ["Phone", 120, false], ["Website", 150, false], ["Notes", 200, false],
+                    ] as const).map(([label, w, req]) => (
+                      <th key={label} className="px-2 h-8 text-left font-semibold whitespace-nowrap"
+                        style={{ border: "1px solid var(--border)", color: "#123b52", minWidth: w }}>
+                        {label}{req && <span className="text-red-600"> *</span>}
+                      </th>
+                    ))}
+                    <th className="px-2 h-8 font-semibold" style={{ border: "1px solid var(--border)", color: "#123b52" }} title="Day-to-day contact">D2D</th>
+                    {!form.editId && <th className="w-8" style={{ border: "1px solid var(--border)" }} />}
+                  </tr>
+                </thead>
+                <tbody>
+                  {form.rows.map((r, i) => (
+                    <tr key={i}>
+                      <td className="p-0" style={{ border: "1px solid var(--border)" }}>
+                        <Combobox
+                          options={brandOptions}
+                          value={r.brand_id}
+                          onSelect={(id) => setFormField(i, "brand_id", id)}
+                          placeholder="Search brands…"
+                          emptyText="No matching brand"
+                          inputClassName="h-8 rounded-none border-0 bg-transparent px-2 text-xs shadow-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-teal-500"
+                        />
+                      </td>
+                      {([
+                        ["contact_name", "text"], ["role", "text"], ["email", "email"],
+                        ["phone", "tel"], ["website", "url"], ["notes", "text"],
+                      ] as const).map(([key, type]) => (
+                        <td key={key} className="p-0" style={{ border: "1px solid var(--border)" }}>
+                          <input
+                            type={type}
+                            className={"w-full h-8 px-2 text-xs bg-transparent outline-none focus:ring-2 focus:ring-inset focus:ring-teal-500"}
+                            value={r[key]}
+                            onChange={(e) => setFormField(i, key, e.target.value)}
+                          />
+                        </td>
+                      ))}
+                      <td className="text-center" style={{ border: "1px solid var(--border)" }}>
+                        <input type="checkbox" checked={r.is_day_to_day} onChange={(e) => setFormField(i, "is_day_to_day", e.target.checked)} />
+                      </td>
+                      {!form.editId && (
+                        <td className="text-center" style={{ border: "1px solid var(--border)" }}>
+                          <button type="button" title="Remove row" className="text-muted-foreground hover:text-red-600" onClick={() => removeFormRow(i)}>×</button>
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                  {!form.editId && (
+                    <tr>
+                      <td colSpan={9} className="p-0" style={{ border: "1px solid var(--border)" }}>
+                        <button type="button" title="Add row" onClick={addFormRow}
+                          className="w-full h-8 text-left px-2 text-sm text-muted-foreground hover:text-foreground hover:bg-secondary">
+                          +
+                        </button>
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {formError && <p className="text-sm text-red-600">{formError}</p>}
+            <div className="flex justify-end gap-2 pt-1">
+              <button type="button" onClick={() => setForm(null)} disabled={savingForm}
+                className="px-3 py-1.5 rounded-lg text-sm text-muted-foreground hover:text-foreground disabled:opacity-50">
                 Cancel
               </button>
-              <button
-                type="button"
-                onClick={saveForm}
-                disabled={savingForm}
-                className="px-3 py-1.5 rounded-lg text-sm font-medium disabled:opacity-50"
-                style={{ background: "#123b52", color: "#fff" }}
-              >
-                {savingForm ? "Saving…" : form.id ? "Save Changes" : "Add Contact"}
+              <button type="button" onClick={saveForm} disabled={savingForm}
+                className="px-4 py-1.5 rounded-lg text-sm font-semibold disabled:opacity-50" style={{ background: "#123b52", color: "#fff" }}>
+                {savingForm ? "Saving…" : form.editId ? "Save Changes" : "Add Contacts"}
               </button>
             </div>
           </div>
