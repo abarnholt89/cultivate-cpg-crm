@@ -12,7 +12,10 @@ export function ColumnFilter({
   options,
   selected,
   onChange,
+  variant = "header",
 }: {
+  /** "header": small ▾ for a dark table header. "field": a full-width box for forms. */
+  variant?: "header" | "field";
   label: string;
   options: FilterOption[];
   selected: Set<string> | null;
@@ -82,6 +85,24 @@ export function ColumnFilter({
 
   return (
     <>
+      {variant === "field" ? (
+      <button
+        ref={btnRef}
+        type="button"
+        onClick={() => { setQuery(""); setOpen((o) => !o); }}
+        aria-label={`Filter ${label}`}
+        className="flex h-8 w-full items-center justify-between gap-2 rounded-lg border px-2.5 text-left text-xs"
+        style={active ? { borderColor: "#123b52", background: "#CCFBF1", color: "#123b52" } : { borderColor: "#cbd5e1", background: "#fff", color: "#334155" }}
+      >
+        <span className="truncate">
+          {!active ? `All (${options.length})`
+            : selected!.size === 0 ? "None picked"
+            : selected!.size === 1 ? (options.find((o) => selected!.has(o.value))?.label ?? "1 picked")
+            : `${selected!.size} of ${options.length} picked`}
+        </span>
+        <span aria-hidden="true">▾</span>
+      </button>
+      ) : (
       <button
         ref={btnRef}
         type="button"
@@ -93,6 +114,7 @@ export function ColumnFilter({
       >
         {active ? `${selected!.size} ▾` : "▾"}
       </button>
+      )}
       {open && pos && (
         <div
           ref={popRef}

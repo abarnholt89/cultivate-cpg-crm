@@ -134,9 +134,6 @@ function filterValue(line: CategoryReviewRow, col: FilterCol): string {
     case "reset_month": return monthKey(line.reset_date);
   }
 }
-const DATE_FILTER_LABELS: Record<string, string> = {
-  past: "Past Due (180 days)", missing: "Missing Review Date", all: "All Dates",
-};
 
 // Which review dates to fetch: from/to are inclusive review dates; missing = no review date.
 type DateRange = { from?: string; to?: string; missing?: boolean };
@@ -217,7 +214,32 @@ function applyFilters(lines: ReviewLine[], search: string, colFilters: Partial<R
   return filtered;
 }
 
-type ExportChoice = "screen" | "next30" | "next90" | "past" | "missing" | "all" | "custom";
+function buildFilterOptions(lines: ReviewLine[]): Record<FilterCol, FilterOption[]> {
+  const out = {} as Record<FilterCol, FilterOption[]>;
+  for (const col of FILTER_COLS) {
+    const isMonth = col === "review_month" || col === "reset_month";
+    const seen = new Map<string, string>();
+    for (const line of lines) {
+      const v = filterValue(line, col);
+      if (!seen.has(v)) seen.set(v, isMonth ? monthLabel(v) : v === BLANK ? "(Blank)" : v);
+    }
+    out[col] = [...seen.entries()]
+      .sort(([a, la], [b, lb]) => {
+        if (a === BLANK) return 1;
+        if (b === BLANK) return -1;
+        return isMonth ? a.localeCompare(b) : la.localeCompare(lb);
+      })
+      .map(([value, label]) => ({ value, label }));
+  }
+  return out;
+}
+
+const COL_NAMES: Record<FilterCol, string> = {
+  retailer: "Retailer", review: "Retailer Review Name", department: "Department", category: "Universal Category",
+  review_month: "Review Date", reset_month: "Reset Date",
+};
+
+type ExportChoice = "window" | "next30" | "next90" | "past" | "missing" | "all" | "custom";
 
 function prettyRange(fromISO: string, toISO: string) {
   const f = (iso: string) => new Date(`${iso}T00:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
@@ -378,27 +400,7 @@ export default function GlobalCategoryReviewPage() {
   const finalRows = useMemo(() => applyFilters(uniqueLines, search, colFilters, sortBy), [uniqueLines, search, sortBy, colFilters]);
 
   // Checklist choices per column, from the reviews loaded for this date view.
-  const filterOptions = useMemo(() => {
-    const out = {} as Record<FilterCol, FilterOption[]>;
-    for (const col of FILTER_COLS) {
-      const seen = new Map<string, string>();
-      for (const line of uniqueLines) {
-        const v = filterValue(line, col);
-        if (seen.has(v)) continue;
-        const isMonth = col === "review_month" || col === "reset_month";
-        seen.set(v, isMonth ? monthLabel(v) : v === BLANK ? "(Blank)" : v);
-      }
-      const isMonth = col === "review_month" || col === "reset_month";
-      out[col] = [...seen.entries()]
-        .sort(([a, la], [b, lb]) => {
-          if (a === BLANK) return 1;
-          if (b === BLANK) return -1;
-          return isMonth ? a.localeCompare(b) : la.localeCompare(lb);
-        })
-        .map(([value, label]) => ({ value, label }));
-    }
-    return out;
-  }, [uniqueLines]);
+  const filterOptions = useMemo(() => buildFilterOptions(uniqueLines), [uniqueLines]);
 
   const activeFilterCount = FILTER_COLS.filter((c) => colFilters[c]).length;
   const setColFilter = (col: FilterCol) => (next: Set<string> | null) =>
@@ -408,58 +410,92 @@ export default function GlobalCategoryReviewPage() {
       return copy;
     });
 
-  // Export menu: pick which review dates to export; search + column filters still apply.
-  const [exportMenuOpen, setExportMenuOpen] = useState(false);
-  const [exportChoice, setExportChoice] = useState<ExportChoice>("screen");
+  // Export pop-up: its own date view + column filters, started from what's on screen.
+  // Changing them here doesn't touch the table.
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exDates, setExDates] = useState<ExportChoice>("window");
   const [customFrom, setCustomFrom] = useState(todayISO());
   const [customTo, setCustomTo] = useState(addDaysISO(todayISO(), 89));
+  const [exFilters, setExFilters] = useState<Partial<Record<FilterCol, Set<string>>>>({});
+  const [exLines, setExLines] = useState<ReviewLine[]>([]);
+  const [exLoading, setExLoading] = useState(false);
   const [exportNote, setExportNote] = useState("");
 
-  const screenLabel = dateFilter === "window" ? prettyRange(windowStart, windowEnd) : DATE_FILTER_LABELS[dateFilter];
+  const windowLabel = prettyRange(windowStart, windowEnd);
+
+  function exRange(choice: ExportChoice): { range: DateRange; label: string; scope: string } | null {
+    const today = todayISO();
+    switch (choice) {
+      case "window": return { range: { from: windowStart, to: windowEnd }, label: windowLabel, scope: `${windowStart}_to_${windowEnd}` };
+      case "next30": return { range: { from: today, to: addDaysISO(today, 29) }, label: `Next 30 Days (${prettyRange(today, addDaysISO(today, 29))})`, scope: "next-30-days" };
+      case "next90": return { range: { from: today, to: addDaysISO(today, 89) }, label: `Next 90 Days (${prettyRange(today, addDaysISO(today, 89))})`, scope: "next-90-days" };
+      case "past": return { range: { from: addDaysISO(today, -180), to: addDaysISO(today, -1) }, label: "Past Due (180 days)", scope: "past-due" };
+      case "missing": return { range: { missing: true }, label: "Missing Review Date", scope: "missing-date" };
+      case "all": return { range: {}, label: "All Dates", scope: "all-dates" };
+      case "custom":
+        if (!customFrom || !customTo || customFrom > customTo) return null;
+        return { range: { from: customFrom, to: customTo }, label: prettyRange(customFrom, customTo), scope: `${customFrom}_to_${customTo}` };
+    }
+  }
+
+  function openExport() {
+    setExportNote("");
+    setExDates(dateFilter === "window" ? "window" : dateFilter);
+    setExFilters({ ...colFilters });
+    setExportOpen(true);
+  }
+
+  // Load the reviews for the pop-up's dates (reuses the table's rows when they match).
+  useEffect(() => {
+    if (!exportOpen || !lookups) return;
+    const sameAsScreen = exDates === (dateFilter === "window" ? "window" : dateFilter);
+    if (sameAsScreen) { setExLines(uniqueLines); return; }
+    const r = exRange(exDates);
+    if (!r) { setExLines([]); return; }
+    let cancelled = false;
+    setExLoading(true);
+    fetchCalendar(r.range)
+      .then((cal) => { if (!cancelled) setExLines(dedupeLines(toReviewRows(cal, lookups))); })
+      .catch((err) => { if (!cancelled) setExportNote(err instanceof Error ? err.message : "Couldn't load reviews."); })
+      .finally(() => { if (!cancelled) setExLoading(false); });
+    return () => { cancelled = true; };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [exportOpen, exDates, customFrom, customTo, lookups, uniqueLines]);
+
+  const exOptions = useMemo(() => buildFilterOptions(exLines), [exLines]);
+  const exRows = useMemo(() => applyFilters(exLines, "", exFilters, sortBy), [exLines, exFilters, sortBy]);
+  const exFilterCount = FILTER_COLS.filter((c) => exFilters[c]).length;
+  const setExFilter = (col: FilterCol) => (next: Set<string> | null) =>
+    setExFilters((prev) => {
+      const copy = { ...prev };
+      if (next) copy[col] = next; else delete copy[col];
+      return copy;
+    });
 
   async function runExport() {
-    if (!lookups) return;
-    const today = todayISO();
-    let range: DateRange | null = null; // null = use what's loaded
-    let label = screenLabel;
-    let scope = dateFilter === "window" ? `${windowStart}_to_${windowEnd}` : dateFilter;
-    if (exportChoice === "next30") { range = { from: today, to: addDaysISO(today, 29) }; label = `Next 30 Days (${prettyRange(today, addDaysISO(today, 29))})`; scope = "next-30-days"; }
-    else if (exportChoice === "next90") { range = { from: today, to: addDaysISO(today, 89) }; label = `Next 90 Days (${prettyRange(today, addDaysISO(today, 89))})`; scope = "next-90-days"; }
-    else if (exportChoice === "past") { range = { from: addDaysISO(today, -180), to: addDaysISO(today, -1) }; label = "Past Due (180 days)"; scope = "past-due"; }
-    else if (exportChoice === "missing") { range = { missing: true }; label = "Missing Review Date"; scope = "missing-date"; }
-    else if (exportChoice === "all") { range = {}; label = "All Dates"; scope = "all-dates"; }
-    else if (exportChoice === "custom") {
-      if (!customFrom || !customTo || customFrom > customTo) { setExportNote("Pick a From date on or before the To date."); return; }
-      range = { from: customFrom, to: customTo }; label = prettyRange(customFrom, customTo); scope = `${customFrom}_to_${customTo}`;
-    }
-
+    const r = exRange(exDates);
+    if (!r) { setExportNote("Pick a From date on or before the To date."); return; }
+    if (exRows.length === 0) { setExportNote("No reviews match those dates and filters."); return; }
     setExporting(true);
     setExportNote("");
     try {
-      const lines = range ? applyFilters(dedupeLines(toReviewRows(await fetchCalendar(range), lookups)), search, colFilters, sortBy) : finalRows;
-      if (lines.length === 0) { setExportNote("No reviews match those dates and filters."); return; }
-      const colNames: Record<FilterCol, string> = {
-        retailer: "Retailer", review: "Review Name", department: "Department", category: "Category",
-        review_month: "Review Date", reset_month: "Reset Date",
-      };
-      const parts = [label];
-      if (search.trim()) parts.push(`"${search.trim()}"`);
-      const filtered = FILTER_COLS.filter((c) => colFilters[c]).map((c) => colNames[c]);
+      const parts = [r.label];
+      const filtered = FILTER_COLS.filter((c) => exFilters[c]).map((c) => COL_NAMES[c]);
       if (filtered.length) parts.push(`Filtered: ${filtered.join(", ")}`);
       await exportCategoryReviewExcel({
         title: "Reviews Universe",
         filterLabel: parts.join(" · "),
-        rows: lines.map((r) => ({
-          retailer: r.retailer_name,
-          reviewName: r.retailer_category_review_name ?? "",
-          department: r.universal_department ?? "",
-          category: r.universal_category,
-          reviewDate: r.review_date,
-          resetDate: r.reset_date,
+        rows: exRows.map((x) => ({
+          retailer: x.retailer_name,
+          reviewName: x.retailer_category_review_name ?? "",
+          department: x.universal_department ?? "",
+          category: x.universal_category,
+          reviewDate: x.review_date,
+          resetDate: x.reset_date,
         })),
-        fileName: `reviews-universe-${scope}${filtered.length || search.trim() ? "-filtered" : ""}.xlsx`,
+        fileName: `reviews-universe-${r.scope}${filtered.length ? "-filtered" : ""}.xlsx`,
       });
-      setExportMenuOpen(false);
+      setExportOpen(false);
     } catch (err) {
       setExportNote(err instanceof Error ? err.message : "Export failed.");
     } finally {
@@ -648,63 +684,17 @@ export default function GlobalCategoryReviewPage() {
             Clear filters ({activeFilterCount})
           </button>
         )}
-        <div className="relative">
-          <button
-            type="button"
-            onClick={() => { setExportNote(""); setExportMenuOpen((o) => !o); }}
-            disabled={loading || !lookups}
-            title="Choose which dates to export; search and column filters apply"
-            data-tour="reviews-export"
-            className="h-9 whitespace-nowrap rounded-lg px-4 text-sm font-semibold disabled:opacity-50"
-            style={{ background: "#123b52", color: "#fff" }}
-          >
-            Export ▾
-          </button>
-          {exportMenuOpen && (
-            <>
-              <div className="fixed inset-0 z-40" onClick={() => !exporting && setExportMenuOpen(false)} />
-              <div className="absolute right-0 z-50 mt-1 w-80 rounded-lg border bg-white p-3 text-sm shadow-xl" style={{ borderColor: "#cbd5e1", color: "#0f172a" }}>
-                <p className="mb-2 text-xs font-semibold uppercase tracking-wide" style={{ color: "#123b52" }}>Export which dates?</p>
-                <div className="space-y-1">
-                  {([
-                    ["screen", `What's on screen (${screenLabel})`],
-                    ["next30", "Next 30 Days"],
-                    ["next90", "Next 90 Days"],
-                    ["past", "Past Due (180 days)"],
-                    ["missing", "Missing Review Date"],
-                    ["all", "All Dates"],
-                    ["custom", "Custom range"],
-                  ] as const).map(([value, text]) => (
-                    <label key={value} className="flex cursor-pointer items-start gap-2 rounded px-1 py-1 hover:bg-slate-50">
-                      <input type="radio" name="export-dates" className="mt-0.5" checked={exportChoice === value} onChange={() => setExportChoice(value)} />
-                      <span>{text}</span>
-                    </label>
-                  ))}
-                </div>
-                {exportChoice === "custom" && (
-                  <div className="mt-2 flex items-center gap-2 pl-6 text-xs">
-                    <input type="date" value={customFrom} onChange={(e) => setCustomFrom(e.target.value)} className="h-8 rounded border px-2" style={{ borderColor: "#cbd5e1" }} aria-label="From review date" />
-                    <span>to</span>
-                    <input type="date" value={customTo} onChange={(e) => setCustomTo(e.target.value)} className="h-8 rounded border px-2" style={{ borderColor: "#cbd5e1" }} aria-label="To review date" />
-                  </div>
-                )}
-                <p className="mt-2 text-[11px] text-slate-500">
-                  {activeFilterCount || search.trim()
-                    ? `Your search and ${activeFilterCount} column filter${activeFilterCount !== 1 ? "s" : ""} also apply.`
-                    : "No search or column filters on, so every review in those dates is exported."}
-                </p>
-                {exportNote && <p className="mt-2 text-xs text-red-600">{exportNote}</p>}
-                <div className="mt-3 flex justify-end gap-2">
-                  <button type="button" onClick={() => setExportMenuOpen(false)} disabled={exporting} className="px-3 py-1.5 text-xs text-slate-600 hover:underline disabled:opacity-50">Cancel</button>
-                  <button type="button" onClick={runExport} disabled={exporting}
-                    className="rounded-lg px-3 py-1.5 text-xs font-semibold disabled:opacity-50" style={{ background: "#123b52", color: "#fff" }}>
-                    {exporting ? "Exporting…" : "Download Excel"}
-                  </button>
-                </div>
-              </div>
-            </>
-          )}
-        </div>
+        <button
+          type="button"
+          onClick={openExport}
+          disabled={loading || !lookups}
+          title="Choose the dates and filters to export"
+          data-tour="reviews-export"
+          className="h-9 whitespace-nowrap rounded-lg px-4 text-sm font-semibold disabled:opacity-50"
+          style={{ background: "#123b52", color: "#fff" }}
+        >
+          Export
+        </button>
       </div>
 
       {dateFilter === "window" && (
@@ -839,6 +829,76 @@ export default function GlobalCategoryReviewPage() {
           </div>
         </div>
       ) : null}
+      {exportOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => !exporting && setExportOpen(false)}>
+          <div className="w-full max-w-lg rounded-xl border bg-white p-5 text-sm shadow-xl" style={{ color: "#0f172a" }} onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-semibold" style={{ color: "#123b52" }}>Export Reviews</h2>
+              <button type="button" onClick={() => !exporting && setExportOpen(false)} aria-label="Close" className="text-slate-500 hover:text-slate-900">✕</button>
+            </div>
+            <p className="mt-1 text-xs text-slate-500">Choose what goes in the file. This starts from what&apos;s on screen and doesn&apos;t change the table.</p>
+
+            <div className="mt-4 grid grid-cols-[140px_minmax(0,1fr)] items-center gap-x-3 gap-y-2.5">
+              <span className="text-xs font-semibold" style={{ color: "#123b52" }}>Date View</span>
+              <select
+                value={exDates}
+                onChange={(e) => setExDates(e.target.value as ExportChoice)}
+                className="h-8 w-full rounded-lg border px-2 text-xs"
+                style={{ borderColor: "#cbd5e1" }}
+              >
+                <option value="window">90-Day View ({windowLabel})</option>
+                <option value="next30">Next 30 Days</option>
+                <option value="next90">Next 90 Days</option>
+                <option value="past">Past Due (180 days)</option>
+                <option value="missing">Missing Review Date</option>
+                <option value="all">All Dates</option>
+                <option value="custom">Custom range…</option>
+              </select>
+              {exDates === "custom" && (
+                <>
+                  <span />
+                  <div className="flex items-center gap-2 text-xs">
+                    <input type="date" value={customFrom} onChange={(e) => setCustomFrom(e.target.value)} className="h-8 min-w-0 flex-1 rounded-lg border px-2" style={{ borderColor: "#cbd5e1" }} aria-label="From review date" />
+                    <span>to</span>
+                    <input type="date" value={customTo} onChange={(e) => setCustomTo(e.target.value)} className="h-8 min-w-0 flex-1 rounded-lg border px-2" style={{ borderColor: "#cbd5e1" }} aria-label="To review date" />
+                  </div>
+                </>
+              )}
+
+              {FILTER_COLS.map((col) => (
+                <div key={col} className="contents">
+                  <span className="text-xs font-semibold" style={{ color: "#123b52" }}>{COL_NAMES[col]}</span>
+                  <ColumnFilter
+                    variant="field"
+                    label={COL_NAMES[col]}
+                    options={exOptions[col]}
+                    selected={exFilters[col] ?? null}
+                    onChange={setExFilter(col)}
+                  />
+                </div>
+              ))}
+            </div>
+
+            <div className="mt-4 flex items-center justify-between rounded-lg px-3 py-2 text-xs" style={{ background: "#f1f5f9" }}>
+              <span>
+                {exLoading ? "Counting…" : <><b>{exRows.length}</b> review{exRows.length !== 1 ? "s" : ""} will be exported</>}
+              </span>
+              {exFilterCount > 0 && (
+                <button type="button" onClick={() => setExFilters({})} className="underline text-slate-600">Clear filters</button>
+              )}
+            </div>
+            {exportNote && <p className="mt-2 text-xs text-red-600">{exportNote}</p>}
+
+            <div className="mt-4 flex justify-end gap-2">
+              <button type="button" onClick={() => setExportOpen(false)} disabled={exporting} className="px-3 py-1.5 text-sm text-slate-600 hover:underline disabled:opacity-50">Cancel</button>
+              <button type="button" onClick={runExport} disabled={exporting || exLoading || exRows.length === 0}
+                className="rounded-lg px-4 py-1.5 text-sm font-semibold disabled:opacity-50" style={{ background: "#123b52", color: "#fff" }}>
+                {exporting ? "Exporting…" : "Download Excel"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
