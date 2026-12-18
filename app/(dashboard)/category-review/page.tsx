@@ -413,11 +413,15 @@ export default function GlobalCategoryReviewPage() {
   const shownLabel = dateFilter === "window" ? prettyRange(windowStart, windowEnd)
     : dateFilter === "past" ? "Past Due (180 days)" : dateFilter === "missing" ? "Missing Review Date" : "All Dates";
 
+  // Picked values as text. Review names are long, so more than one shows as a count.
+  function pickedText(c: FilterCol, max = 3): string {
+    const picked = filterOptions[c].filter((o) => colFilters[c]?.has(o.value)).map((o) => o.label);
+    if (picked.length === 0) return "None";
+    if (c === "review" && picked.length > 1) return `${picked.length} selected`;
+    return picked.length <= max ? picked.join(", ") : `${picked.slice(0, max).join(", ")} +${picked.length - max} more`;
+  }
   function filterSummary(): string[] {
-    return FILTER_COLS.filter((c) => colFilters[c]).map((c) => {
-      const picked = filterOptions[c].filter((o) => colFilters[c]!.has(o.value)).map((o) => o.label);
-      return `${COL_NAMES[c]}: ${picked.length <= 3 ? picked.join(", ") || "none" : `${picked.slice(0, 3).join(", ")} +${picked.length - 3} more`}`;
-    });
+    return FILTER_COLS.filter((c) => colFilters[c]).map((c) => `${COL_NAMES[c]}: ${pickedText(c)}`);
   }
 
   // Export: a confirm pop-up shows the date view, filters and count, then downloads what the table shows.
@@ -798,12 +802,12 @@ export default function GlobalCategoryReviewPage() {
                 <dd>{shownLabel}</dd>
               </div>
               {FILTER_COLS.map((c) => {
-                const picked = colFilters[c] ? filterOptions[c].filter((o) => colFilters[c]!.has(o.value)).map((o) => o.label) : null;
+                const on = !!colFilters[c];
                 return (
                   <div key={c} className="flex gap-2">
                     <dt className="w-36 shrink-0 font-semibold" style={{ color: "#123b52" }}>{COL_NAMES[c]}</dt>
-                    <dd className={picked ? "" : "text-slate-500"}>
-                      {picked ? (picked.length ? picked.join(", ") : "None") : "All"}
+                    <dd className={on ? "" : "text-slate-500"}>
+                      {on ? pickedText(c, 1000) : "All"}
                     </dd>
                   </div>
                 );
