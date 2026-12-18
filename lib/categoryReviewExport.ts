@@ -1,4 +1,4 @@
-// Brand Category Review export: a styled .xlsx that looks like the on-screen
+// Category Review export (brand page + Reviews Universe): a styled .xlsx that looks like the on-screen
 // table (dark-teal header, bold teal retailer, light grid) with the Cultivate logo.
 
 export type CategoryReviewExportRow = {
@@ -35,7 +35,8 @@ function toDate(iso: string | null): Date | null {
 }
 
 export async function exportCategoryReviewExcel(opts: {
-  brandName: string;
+  title: string; // e.g. "Acme Foods · Category Reviews"
+
   filterLabel: string;
   rows: CategoryReviewExportRow[];
   fileName: string;
@@ -68,7 +69,7 @@ export async function exportCategoryReviewExcel(opts: {
   ws.mergeCells("C1:F1");
   ws.mergeCells("C2:F2");
   const title = ws.getCell("C1");
-  title.value = `${opts.brandName} · Category Reviews`;
+  title.value = opts.title;
   title.font = { bold: true, size: 15, color: { argb: DARK_TEAL } };
   title.alignment = { horizontal: "right", vertical: "middle" };
   const sub = ws.getCell("C2");

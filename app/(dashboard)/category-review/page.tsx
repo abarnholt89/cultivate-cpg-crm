@@ -5,6 +5,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabaseClient";
 import { getBlockedBrandIds, withoutBlocked } from "@/lib/brandTeamAccess";
+import { ColumnFilter, type FilterOption } from "@/components/ui/ColumnFilter";
+import { exportCategoryReviewExcel } from "@/lib/categoryReviewExport";
 
 type Role = "admin" | "rep" | "client" | null;
 
@@ -112,6 +114,30 @@ type Lookups = {
 
 const SELECT_CAL = "id,retailer_name,retailer_category_review_name,universal_department,universal_category,review_date,reset_date";
 
+// Column filters: each column's value for a line. Dates filter by month.
+type FilterCol = "retailer" | "review" | "department" | "category" | "review_month" | "reset_month";
+const FILTER_COLS: FilterCol[] = ["retailer", "review", "department", "category", "review_month", "reset_month"];
+const BLANK = "__blank__";
+function monthKey(iso: string | null) { return iso ? iso.slice(0, 7) : BLANK; }
+function monthLabel(key: string) {
+  if (key === BLANK) return "(No date)";
+  const [y, m] = key.split("-").map(Number);
+  return new Date(y, m - 1, 1).toLocaleDateString(undefined, { month: "short", year: "numeric" });
+}
+function filterValue(line: CategoryReviewRow, col: FilterCol): string {
+  switch (col) {
+    case "retailer": return line.retailer_name.trim() || BLANK;
+    case "review": return (line.retailer_category_review_name ?? "").trim() || BLANK;
+    case "department": return (line.universal_department ?? "").trim() || BLANK;
+    case "category": return line.universal_category.trim() || BLANK;
+    case "review_month": return monthKey(line.review_date);
+    case "reset_month": return monthKey(line.reset_date);
+  }
+}
+const DATE_FILTER_LABELS: Record<string, string> = {
+  past: "Past Due (180 days)", missing: "Missing Review Date", all: "All Dates",
+};
+
 function prettyRange(fromISO: string, toISO: string) {
   const f = (iso: string) => new Date(`${iso}T00:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
   return `${f(fromISO)} – ${f(toISO)}`;
@@ -130,6 +156,8 @@ export default function GlobalCategoryReviewPage() {
   const [sortBy, setSortBy] = useState("none");
   const [loading, setLoading] = useState(true);
   const [lookups, setLookups] = useState<Lookups | null>(null);
+  const [colFilters, setColFilters] = useState<Partial<Record<FilterCol, Set<string>>>>({});
+  const [exporting, setExporting] = useState(false);
 
   const [showModal, setShowModal] = useState(false);
   const [selectedBrands, setSelectedBrands] = useState<BrandChoice[]>([]);
@@ -315,12 +343,13 @@ export default function GlobalCategoryReviewPage() {
   const finalRows = useMemo(() => {
     const q = search.trim().toLowerCase();
 
+    const activeCols = FILTER_COLS.filter((c) => colFilters[c]);
     let filtered = uniqueLines.filter((row) =>
-      !q ||
+      activeCols.every((c) => colFilters[c]!.has(filterValue(row, c))) && (!q ||
       row.retailer_name.toLowerCase().includes(q) ||
       (row.retailer_category_review_name ?? "").toLowerCase().includes(q) ||
       row.universal_category.toLowerCase().includes(q) ||
-      (row.universal_department ?? "").toLowerCase().includes(q)
+      (row.universal_department ?? "").toLowerCase().includes(q))
     );
 
     if (sortBy === "category") {
@@ -342,7 +371,73 @@ export default function GlobalCategoryReviewPage() {
     }
 
     return filtered;
-  }, [uniqueLines, search, sortBy]);
+  }, [uniqueLines, search, sortBy, colFilters]);
+
+  // Checklist choices per column, from the reviews loaded for this date view.
+  const filterOptions = useMemo(() => {
+    const out = {} as Record<FilterCol, FilterOption[]>;
+    for (const col of FILTER_COLS) {
+      const seen = new Map<string, string>();
+      for (const line of uniqueLines) {
+        const v = filterValue(line, col);
+        if (seen.has(v)) continue;
+        const isMonth = col === "review_month" || col === "reset_month";
+        seen.set(v, isMonth ? monthLabel(v) : v === BLANK ? "(Blank)" : v);
+      }
+      const isMonth = col === "review_month" || col === "reset_month";
+      out[col] = [...seen.entries()]
+        .sort(([a, la], [b, lb]) => {
+          if (a === BLANK) return 1;
+          if (b === BLANK) return -1;
+          return isMonth ? a.localeCompare(b) : la.localeCompare(lb);
+        })
+        .map(([value, label]) => ({ value, label }));
+    }
+    return out;
+  }, [uniqueLines]);
+
+  const activeFilterCount = FILTER_COLS.filter((c) => colFilters[c]).length;
+  const setColFilter = (col: FilterCol) => (next: Set<string> | null) =>
+    setColFilters((prev) => {
+      const copy = { ...prev };
+      if (next) copy[col] = next; else delete copy[col];
+      return copy;
+    });
+
+  // Exports exactly what the table shows: the date view, search and column filters.
+  async function exportShown() {
+    if (finalRows.length === 0) return;
+    setExporting(true);
+    try {
+      const view = dateFilter === "window" ? prettyRange(windowStart, windowEnd) : DATE_FILTER_LABELS[dateFilter];
+      const colNames: Record<FilterCol, string> = {
+        retailer: "Retailer", review: "Review Name", department: "Department", category: "Category",
+        review_month: "Review Date", reset_month: "Reset Date",
+      };
+      const parts = [view];
+      if (search.trim()) parts.push(`"${search.trim()}"`);
+      const filtered = FILTER_COLS.filter((c) => colFilters[c]).map((c) => colNames[c]);
+      if (filtered.length) parts.push(`Filtered: ${filtered.join(", ")}`);
+      const scope = dateFilter === "window" ? `${windowStart}_to_${windowEnd}` : dateFilter;
+      await exportCategoryReviewExcel({
+        title: "Reviews Universe",
+        filterLabel: parts.join(" · "),
+        rows: finalRows.map((r) => ({
+          retailer: r.retailer_name,
+          reviewName: r.retailer_category_review_name ?? "",
+          department: r.universal_department ?? "",
+          category: r.universal_category,
+          reviewDate: r.review_date,
+          resetDate: r.reset_date,
+        })),
+        fileName: `reviews-universe-${scope}${filtered.length || search.trim() ? "-filtered" : ""}.xlsx`,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Export failed.");
+    } finally {
+      setExporting(false);
+    }
+  }
 
   const pendingCount = Object.values(pendingEdits).reduce((n, p) => n + Object.keys(p).length, 0);
 
@@ -514,6 +609,28 @@ export default function GlobalCategoryReviewPage() {
           <option value="category">Category</option>
           <option value="review_date">Review Date</option>
         </select>
+
+        {activeFilterCount > 0 && (
+          <button
+            type="button"
+            onClick={() => setColFilters({})}
+            className="h-9 whitespace-nowrap rounded-lg px-3 text-sm"
+            style={{ border: "1px solid var(--border)", background: "var(--card)", color: "var(--muted-foreground)" }}
+          >
+            Clear filters ({activeFilterCount})
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={exportShown}
+          disabled={loading || exporting || finalRows.length === 0}
+          title="Download the reviews shown (date view, search and column filters) to Excel"
+          data-tour="reviews-export"
+          className="h-9 whitespace-nowrap rounded-lg px-4 text-sm font-semibold disabled:opacity-50"
+          style={{ background: "#123b52", color: "#fff" }}
+        >
+          {exporting ? "Exporting…" : `Export${activeFilterCount || search.trim() ? ` (${finalRows.length})` : ""}`}
+        </button>
       </div>
 
       {dateFilter === "window" && (
@@ -557,18 +674,23 @@ export default function GlobalCategoryReviewPage() {
         <div className="text-sm" style={{ color: "var(--muted-foreground)" }}>Loading…</div>
       ) : (
         finalRows.length === 0 ? (
-          <p className="text-sm" style={{ color: "var(--muted-foreground)" }}>No reviews match your current filters.</p>
+          <p className="text-sm" style={{ color: "var(--muted-foreground)" }}>
+            No reviews match your current filters.
+            {activeFilterCount > 0 && (
+              <button type="button" onClick={() => setColFilters({})} className="ml-2 underline">Clear column filters</button>
+            )}
+          </p>
         ) : (
         <div className="overflow-auto rounded-lg" style={{ border: "2px solid #123b52", maxHeight: "72vh" }}>
           <table className="w-full text-xs [&_td+td]:border-l [&_td+td]:border-[#e2e8f0] [&_th+th]:border-l [&_th+th]:border-white/15">
             <thead className="sticky top-0 z-10">
               <tr style={{ background: "#123b52", color: "#fff" }}>
-                <th className="w-[130px] text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Retailer</th>
-                <th className="w-[200px] text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Retailer Review Name</th>
-                <th className="w-[110px] text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Department</th>
-                <th className="text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Universal Category</th>
-                <th className="w-[1%] whitespace-nowrap text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Review Date</th>
-                <th className="w-[1%] whitespace-nowrap text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Reset Date</th>
+                <th className="w-[130px] text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Retailer<ColumnFilter label="Retailer" options={filterOptions.retailer} selected={colFilters.retailer ?? null} onChange={setColFilter("retailer")} /></th>
+                <th className="w-[200px] text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Retailer Review Name<ColumnFilter label="Retailer Review Name" options={filterOptions.review} selected={colFilters.review ?? null} onChange={setColFilter("review")} /></th>
+                <th className="w-[110px] text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Department<ColumnFilter label="Department" options={filterOptions.department} selected={colFilters.department ?? null} onChange={setColFilter("department")} /></th>
+                <th className="text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Universal Category<ColumnFilter label="Universal Category" options={filterOptions.category} selected={colFilters.category ?? null} onChange={setColFilter("category")} /></th>
+                <th className="w-[1%] whitespace-nowrap text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Review Date<ColumnFilter label="Review Date" options={filterOptions.review_month} selected={colFilters.review_month ?? null} onChange={setColFilter("review_month")} /></th>
+                <th className="w-[1%] whitespace-nowrap text-left px-2 py-2 text-[11px] font-semibold uppercase leading-tight">Reset Date<ColumnFilter label="Reset Date" options={filterOptions.reset_month} selected={colFilters.reset_month ?? null} onChange={setColFilter("reset_month")} /></th>
               </tr>
             </thead>
             <tbody>
