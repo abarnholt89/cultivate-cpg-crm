@@ -138,6 +138,87 @@ const DATE_FILTER_LABELS: Record<string, string> = {
   past: "Past Due (180 days)", missing: "Missing Review Date", all: "All Dates",
 };
 
+// Which review dates to fetch: from/to are inclusive review dates; missing = no review date.
+type DateRange = { from?: string; to?: string; missing?: boolean };
+
+async function fetchCalendar(range: DateRange): Promise<CalendarRow[]> {
+  return fetchAllRows<CalendarRow>((f, t) => {
+    let q = supabase.from("category_review_calendar").select(SELECT_CAL);
+    if (range.missing) q = q.is("review_date", null);
+    else {
+      if (range.from) q = q.gte("review_date", range.from);
+      if (range.to) q = q.lte("review_date", range.to);
+    }
+    return q.order("review_date", { ascending: true, nullsFirst: false }).order("id").range(f, t);
+  });
+}
+
+// Calendar rows → table rows: only categories some brand carries; reps only their retailers.
+function toReviewRows(cal: CalendarRow[], lookups: Lookups): CategoryReviewRow[] {
+  const out: CategoryReviewRow[] = [];
+  for (const c of cal) {
+    if (!lookups.brandsByCategory.has(norm(c.universal_category))) continue;
+    const retailerId =
+      lookups.retailerByName.get(norm(c.retailer_name)) ??
+      lookups.retailerByMapping.get([norm(c.retailer_name), norm(c.retailer_category_review_name), norm(c.universal_category)].join("|")) ??
+      null;
+    if (lookups.ownedRetailerIds && (!retailerId || !lookups.ownedRetailerIds.has(retailerId))) continue;
+    out.push({
+      brand_id: "",
+      retailer_id: retailerId,
+      retailer_name: c.retailer_name,
+      retailer_category_review_name: c.retailer_category_review_name,
+      universal_department: c.universal_department,
+      universal_category: c.universal_category,
+      review_date: c.review_date,
+      reset_date: c.reset_date,
+      category_review_id: c.id,
+    });
+  }
+  return out;
+}
+
+// The same review can repeat (per brand, or true duplicates): show each distinct review once.
+function dedupeLines(rows: CategoryReviewRow[]): ReviewLine[] {
+  const byKey = new Map<string, ReviewLine>();
+  for (const row of rows) {
+    const key = [
+      row.retailer_id ?? norm(row.retailer_name),
+      norm(row.retailer_category_review_name),
+      norm(row.universal_department),
+      norm(row.universal_category),
+      row.review_date ?? "",
+      row.reset_date ?? "",
+    ].join("|");
+    const line = byKey.get(key);
+    if (line) {
+      if (row.category_review_id && !line.ids.includes(row.category_review_id)) line.ids.push(row.category_review_id);
+    } else {
+      byKey.set(key, { ...row, key, ids: row.category_review_id ? [row.category_review_id] : [] });
+    }
+  }
+  return [...byKey.values()];
+}
+
+// Search + column filters + sort.
+function applyFilters(lines: ReviewLine[], search: string, colFilters: Partial<Record<FilterCol, Set<string>>>, sortBy: string): ReviewLine[] {
+  const q = search.trim().toLowerCase();
+  const activeCols = FILTER_COLS.filter((c) => colFilters[c]);
+  const filtered = lines.filter((row) =>
+    activeCols.every((c) => colFilters[c]!.has(filterValue(row, c))) && (!q ||
+    row.retailer_name.toLowerCase().includes(q) ||
+    (row.retailer_category_review_name ?? "").toLowerCase().includes(q) ||
+    row.universal_category.toLowerCase().includes(q) ||
+    (row.universal_department ?? "").toLowerCase().includes(q))
+  );
+  if (sortBy === "category") return [...filtered].sort((a, b) => a.universal_category.localeCompare(b.universal_category));
+  if (sortBy === "retailer") return [...filtered].sort((a, b) => a.retailer_name.localeCompare(b.retailer_name));
+  if (sortBy === "review_date") return [...filtered].sort((a, b) => (a.review_date || "9999-12-31").localeCompare(b.review_date || "9999-12-31"));
+  return filtered;
+}
+
+type ExportChoice = "screen" | "next30" | "next90" | "past" | "missing" | "all" | "custom";
+
 function prettyRange(fromISO: string, toISO: string) {
   const f = (iso: string) => new Date(`${iso}T00:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
   return `${f(fromISO)} – ${f(toISO)}`;
@@ -236,37 +317,13 @@ export default function GlobalCategoryReviewPage() {
       setError("");
       try {
         const today = todayISO();
-        const cal = await fetchAllRows<CalendarRow>((f, t) => {
-          let q = supabase.from("category_review_calendar").select(SELECT_CAL);
-          if (dateFilter === "window") q = q.gte("review_date", windowStart).lte("review_date", windowEnd);
-          else if (dateFilter === "past") q = q.gte("review_date", addDaysISO(today, -180)).lt("review_date", today);
-          else if (dateFilter === "missing") q = q.is("review_date", null);
-          return q.order("review_date", { ascending: true, nullsFirst: false }).order("id").range(f, t);
-        });
+        const range: DateRange =
+          dateFilter === "window" ? { from: windowStart, to: windowEnd } :
+          dateFilter === "past" ? { from: addDaysISO(today, -180), to: addDaysISO(today, -1) } :
+          dateFilter === "missing" ? { missing: true } : {};
+        const cal = await fetchCalendar(range);
         if (cancelled) return;
-
-        const out: CategoryReviewRow[] = [];
-        for (const c of cal) {
-          // Only reviews in a category at least one brand carries (what the view's inner join did).
-          if (!lookups.brandsByCategory.has(norm(c.universal_category))) continue;
-          const retailerId =
-            lookups.retailerByName.get(norm(c.retailer_name)) ??
-            lookups.retailerByMapping.get([norm(c.retailer_name), norm(c.retailer_category_review_name), norm(c.universal_category)].join("|")) ??
-            null;
-          if (lookups.ownedRetailerIds && (!retailerId || !lookups.ownedRetailerIds.has(retailerId))) continue;
-          out.push({
-            brand_id: "",
-            retailer_id: retailerId,
-            retailer_name: c.retailer_name,
-            retailer_category_review_name: c.retailer_category_review_name,
-            universal_department: c.universal_department,
-            universal_category: c.universal_category,
-            review_date: c.review_date,
-            reset_date: c.reset_date,
-            category_review_id: c.id,
-          });
-        }
-        setRows(out);
+        setRows(toReviewRows(cal, lookups));
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : "Failed to load category reviews.");
       } finally {
@@ -315,63 +372,10 @@ export default function GlobalCategoryReviewPage() {
     }
   }
 
-  // The view has one row per brand, so the same review (retailer + review +
-  // department + category + dates) repeats for every brand in it. Show each
-  // distinct review once; clicking the retailer still lists all its brands.
-  const uniqueLines = useMemo(() => {
-    const byKey = new Map<string, ReviewLine>();
-    for (const row of rows) {
-      const key = [
-        row.retailer_id ?? norm(row.retailer_name),
-        norm(row.retailer_category_review_name),
-        norm(row.universal_department),
-        norm(row.universal_category),
-        row.review_date ?? "",
-        row.reset_date ?? "",
-      ].join("|");
-      const line = byKey.get(key);
-      if (line) {
-        if (row.category_review_id && !line.ids.includes(row.category_review_id)) line.ids.push(row.category_review_id);
-      } else {
-        byKey.set(key, { ...row, key, ids: row.category_review_id ? [row.category_review_id] : [] });
-      }
-    }
-    return [...byKey.values()];
-  }, [rows]);
+  const uniqueLines = useMemo(() => dedupeLines(rows), [rows]);
 
-  // Dates are already narrowed when loading (window / past / missing / all); here only search applies.
-  const finalRows = useMemo(() => {
-    const q = search.trim().toLowerCase();
-
-    const activeCols = FILTER_COLS.filter((c) => colFilters[c]);
-    let filtered = uniqueLines.filter((row) =>
-      activeCols.every((c) => colFilters[c]!.has(filterValue(row, c))) && (!q ||
-      row.retailer_name.toLowerCase().includes(q) ||
-      (row.retailer_category_review_name ?? "").toLowerCase().includes(q) ||
-      row.universal_category.toLowerCase().includes(q) ||
-      (row.universal_department ?? "").toLowerCase().includes(q))
-    );
-
-    if (sortBy === "category") {
-      filtered = [...filtered].sort((a, b) =>
-        a.universal_category.localeCompare(b.universal_category)
-      );
-    }
-
-    if (sortBy === "retailer") {
-      filtered = [...filtered].sort((a, b) =>
-        a.retailer_name.localeCompare(b.retailer_name)
-      );
-    }
-
-    if (sortBy === "review_date") {
-      filtered = [...filtered].sort((a, b) =>
-        (a.review_date || "9999-12-31").localeCompare(b.review_date || "9999-12-31")
-      );
-    }
-
-    return filtered;
-  }, [uniqueLines, search, sortBy, colFilters]);
+  // Dates are already narrowed when loading; here search + column filters + sort apply.
+  const finalRows = useMemo(() => applyFilters(uniqueLines, search, colFilters, sortBy), [uniqueLines, search, sortBy, colFilters]);
 
   // Checklist choices per column, from the reviews loaded for this date view.
   const filterOptions = useMemo(() => {
@@ -404,25 +408,48 @@ export default function GlobalCategoryReviewPage() {
       return copy;
     });
 
-  // Exports exactly what the table shows: the date view, search and column filters.
-  async function exportShown() {
-    if (finalRows.length === 0) return;
+  // Export menu: pick which review dates to export; search + column filters still apply.
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [exportChoice, setExportChoice] = useState<ExportChoice>("screen");
+  const [customFrom, setCustomFrom] = useState(todayISO());
+  const [customTo, setCustomTo] = useState(addDaysISO(todayISO(), 89));
+  const [exportNote, setExportNote] = useState("");
+
+  const screenLabel = dateFilter === "window" ? prettyRange(windowStart, windowEnd) : DATE_FILTER_LABELS[dateFilter];
+
+  async function runExport() {
+    if (!lookups) return;
+    const today = todayISO();
+    let range: DateRange | null = null; // null = use what's loaded
+    let label = screenLabel;
+    let scope = dateFilter === "window" ? `${windowStart}_to_${windowEnd}` : dateFilter;
+    if (exportChoice === "next30") { range = { from: today, to: addDaysISO(today, 29) }; label = `Next 30 Days (${prettyRange(today, addDaysISO(today, 29))})`; scope = "next-30-days"; }
+    else if (exportChoice === "next90") { range = { from: today, to: addDaysISO(today, 89) }; label = `Next 90 Days (${prettyRange(today, addDaysISO(today, 89))})`; scope = "next-90-days"; }
+    else if (exportChoice === "past") { range = { from: addDaysISO(today, -180), to: addDaysISO(today, -1) }; label = "Past Due (180 days)"; scope = "past-due"; }
+    else if (exportChoice === "missing") { range = { missing: true }; label = "Missing Review Date"; scope = "missing-date"; }
+    else if (exportChoice === "all") { range = {}; label = "All Dates"; scope = "all-dates"; }
+    else if (exportChoice === "custom") {
+      if (!customFrom || !customTo || customFrom > customTo) { setExportNote("Pick a From date on or before the To date."); return; }
+      range = { from: customFrom, to: customTo }; label = prettyRange(customFrom, customTo); scope = `${customFrom}_to_${customTo}`;
+    }
+
     setExporting(true);
+    setExportNote("");
     try {
-      const view = dateFilter === "window" ? prettyRange(windowStart, windowEnd) : DATE_FILTER_LABELS[dateFilter];
+      const lines = range ? applyFilters(dedupeLines(toReviewRows(await fetchCalendar(range), lookups)), search, colFilters, sortBy) : finalRows;
+      if (lines.length === 0) { setExportNote("No reviews match those dates and filters."); return; }
       const colNames: Record<FilterCol, string> = {
         retailer: "Retailer", review: "Review Name", department: "Department", category: "Category",
         review_month: "Review Date", reset_month: "Reset Date",
       };
-      const parts = [view];
+      const parts = [label];
       if (search.trim()) parts.push(`"${search.trim()}"`);
       const filtered = FILTER_COLS.filter((c) => colFilters[c]).map((c) => colNames[c]);
       if (filtered.length) parts.push(`Filtered: ${filtered.join(", ")}`);
-      const scope = dateFilter === "window" ? `${windowStart}_to_${windowEnd}` : dateFilter;
       await exportCategoryReviewExcel({
         title: "Reviews Universe",
         filterLabel: parts.join(" · "),
-        rows: finalRows.map((r) => ({
+        rows: lines.map((r) => ({
           retailer: r.retailer_name,
           reviewName: r.retailer_category_review_name ?? "",
           department: r.universal_department ?? "",
@@ -432,8 +459,9 @@ export default function GlobalCategoryReviewPage() {
         })),
         fileName: `reviews-universe-${scope}${filtered.length || search.trim() ? "-filtered" : ""}.xlsx`,
       });
+      setExportMenuOpen(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Export failed.");
+      setExportNote(err instanceof Error ? err.message : "Export failed.");
     } finally {
       setExporting(false);
     }
@@ -620,17 +648,63 @@ export default function GlobalCategoryReviewPage() {
             Clear filters ({activeFilterCount})
           </button>
         )}
-        <button
-          type="button"
-          onClick={exportShown}
-          disabled={loading || exporting || finalRows.length === 0}
-          title="Download the reviews shown (date view, search and column filters) to Excel"
-          data-tour="reviews-export"
-          className="h-9 whitespace-nowrap rounded-lg px-4 text-sm font-semibold disabled:opacity-50"
-          style={{ background: "#123b52", color: "#fff" }}
-        >
-          {exporting ? "Exporting…" : `Export${activeFilterCount || search.trim() ? ` (${finalRows.length})` : ""}`}
-        </button>
+        <div className="relative">
+          <button
+            type="button"
+            onClick={() => { setExportNote(""); setExportMenuOpen((o) => !o); }}
+            disabled={loading || !lookups}
+            title="Choose which dates to export; search and column filters apply"
+            data-tour="reviews-export"
+            className="h-9 whitespace-nowrap rounded-lg px-4 text-sm font-semibold disabled:opacity-50"
+            style={{ background: "#123b52", color: "#fff" }}
+          >
+            Export ▾
+          </button>
+          {exportMenuOpen && (
+            <>
+              <div className="fixed inset-0 z-40" onClick={() => !exporting && setExportMenuOpen(false)} />
+              <div className="absolute right-0 z-50 mt-1 w-80 rounded-lg border bg-white p-3 text-sm shadow-xl" style={{ borderColor: "#cbd5e1", color: "#0f172a" }}>
+                <p className="mb-2 text-xs font-semibold uppercase tracking-wide" style={{ color: "#123b52" }}>Export which dates?</p>
+                <div className="space-y-1">
+                  {([
+                    ["screen", `What's on screen (${screenLabel})`],
+                    ["next30", "Next 30 Days"],
+                    ["next90", "Next 90 Days"],
+                    ["past", "Past Due (180 days)"],
+                    ["missing", "Missing Review Date"],
+                    ["all", "All Dates"],
+                    ["custom", "Custom range"],
+                  ] as const).map(([value, text]) => (
+                    <label key={value} className="flex cursor-pointer items-start gap-2 rounded px-1 py-1 hover:bg-slate-50">
+                      <input type="radio" name="export-dates" className="mt-0.5" checked={exportChoice === value} onChange={() => setExportChoice(value)} />
+                      <span>{text}</span>
+                    </label>
+                  ))}
+                </div>
+                {exportChoice === "custom" && (
+                  <div className="mt-2 flex items-center gap-2 pl-6 text-xs">
+                    <input type="date" value={customFrom} onChange={(e) => setCustomFrom(e.target.value)} className="h-8 rounded border px-2" style={{ borderColor: "#cbd5e1" }} aria-label="From review date" />
+                    <span>to</span>
+                    <input type="date" value={customTo} onChange={(e) => setCustomTo(e.target.value)} className="h-8 rounded border px-2" style={{ borderColor: "#cbd5e1" }} aria-label="To review date" />
+                  </div>
+                )}
+                <p className="mt-2 text-[11px] text-slate-500">
+                  {activeFilterCount || search.trim()
+                    ? `Your search and ${activeFilterCount} column filter${activeFilterCount !== 1 ? "s" : ""} also apply.`
+                    : "No search or column filters on, so every review in those dates is exported."}
+                </p>
+                {exportNote && <p className="mt-2 text-xs text-red-600">{exportNote}</p>}
+                <div className="mt-3 flex justify-end gap-2">
+                  <button type="button" onClick={() => setExportMenuOpen(false)} disabled={exporting} className="px-3 py-1.5 text-xs text-slate-600 hover:underline disabled:opacity-50">Cancel</button>
+                  <button type="button" onClick={runExport} disabled={exporting}
+                    className="rounded-lg px-3 py-1.5 text-xs font-semibold disabled:opacity-50" style={{ background: "#123b52", color: "#fff" }}>
+                    {exporting ? "Exporting…" : "Download Excel"}
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
       </div>
 
       {dateFilter === "window" && (
