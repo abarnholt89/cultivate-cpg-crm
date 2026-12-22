@@ -275,3 +275,24 @@ export async function loadMyBrandIds(): Promise<Set<string>> {
     supabase.from("brand_retailer_timing").select("brand_id").in("retailer_id", c).order("brand_id").range(f, t));
   return new Set(rows.map((r) => r.brand_id));
 }
+
+// Which brands have an active product listed in any UNFI / KeHE DC (Brand Roster columns).
+export type BrandDistributors = { unfi: boolean; kehe: boolean };
+export async function loadBrandDistributors(): Promise<Record<string, BrandDistributors>> {
+  const prods = await fetchAll<{ id: string; brand_id: string }>((f, t) =>
+    supabase.from("brand_products").select("id,brand_id").eq("status", "active").order("id").range(f, t));
+  const brandOfProduct = new Map(prods.map((p) => [p.id, p.brand_id]));
+  const rows = prods.length
+    ? await fetchByIds<{ brand_product_id: string; distributor: string | null }>(prods.map((p) => p.id), (c, f, t) =>
+        supabase.from("distributor_dc_listings").select("brand_product_id,distributor").in("brand_product_id", c).eq("listed", true).order("brand_product_id").range(f, t))
+    : [];
+  const out: Record<string, BrandDistributors> = {};
+  for (const r of rows) {
+    const brandId = brandOfProduct.get(r.brand_product_id);
+    if (!brandId) continue;
+    const d = (r.distributor ?? "").toUpperCase();
+    const cur = (out[brandId] ??= { unfi: false, kehe: false });
+    if (d === "UNFI") cur.unfi = true; else if (d === "KEHE") cur.kehe = true;
+  }
+  return out;
+}

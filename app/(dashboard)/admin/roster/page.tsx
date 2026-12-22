@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import * as XLSX from "xlsx";
 import { supabase } from "@/lib/supabaseClient";
+import { loadBrandDistributors, type BrandDistributors } from "@/lib/brandCardData";
 import { BrandAccessPanel, fetchBrandAccessSummary, prefetchBrandAccess, type AccessSummary } from "@/components/brands/BrandAccess";
 
 type Role = "admin" | "rep" | "client" | null;
@@ -27,7 +28,7 @@ type Draft = {
   end_date: string;
 };
 
-type SortCol = "name" | "lead" | "tier" | "status" | "end";
+type SortCol = "name" | "lead" | "tier" | "status" | "end" | "unfi" | "kehe";
 type SortDir = "asc" | "desc";
 type FilterTab = "all" | "active" | "inactive";
 
@@ -67,6 +68,8 @@ export default function BrandRosterPage() {
   const [isAdmin, setIsAdmin] = useState(false);
   const [access, setAccess] = useState<Record<string, AccessSummary>>({});
   const [accessFor, setAccessFor] = useState<BrandRow | null>(null);
+  // In UNFI / In KeHE: Yes when any active product is listed in one of that distributor's DCs.
+  const [dist, setDist] = useState<Record<string, BrandDistributors> | null>(null);
 
   // Filter / search / sort
   const [filterTab, setFilterTab] = useState<FilterTab>("all");
@@ -89,6 +92,7 @@ export default function BrandRosterPage() {
         setIsAdmin(true);
         fetchBrandAccessSummary().then(setAccess);
       }
+      loadBrandDistributors().then(setDist).catch(() => setDist({}));
       await loadBrands();
     }
     init();
@@ -212,6 +216,8 @@ export default function BrandRosterPage() {
   // Trigger-paused brands (archived=true, status may differ) count as inactive.
   const isInactiveBrand = (b: BrandRow) => b.brand_status === "Inactive" || b.archived;
 
+  const yesNo = (b: BrandRow, d: keyof BrandDistributors) => (dist?.[b.id]?.[d] ? "Yes" : "No");
+
   const activeCount = brands.filter((b) => !isInactiveBrand(b)).length;
   const inactiveCount = brands.filter((b) => isInactiveBrand(b)).length;
 
@@ -224,7 +230,7 @@ export default function BrandRosterPage() {
       .filter((b) => scope === "all" || !isInactiveBrand(b))
       .sort((a, b) => a.name.localeCompare(b.name));
     const data = [
-      [...(withId ? ["Brand ID"] : []), "Brand", "Cultivate Lead", "Tier", "Status", "End Date", "Note"],
+      [...(withId ? ["Brand ID"] : []), "Brand", "Cultivate Lead", "Tier", "Status", "End Date", "In UNFI", "In KeHE", "Note"],
       ...rows.map((b) => [
         ...(withId ? [b.id] : []),
         b.name,
@@ -232,11 +238,13 @@ export default function BrandRosterPage() {
         b.tier ?? "",
         isInactiveBrand(b) ? "Inactive" : "Active",
         b.end_date ?? "",
+        yesNo(b, "unfi"),
+        yesNo(b, "kehe"),
         b.status_note ?? "",
       ]),
     ];
     const ws = XLSX.utils.aoa_to_sheet(data);
-    ws["!cols"] = [...(withId ? [{ wch: 38 }] : []), { wch: 32 }, { wch: 20 }, { wch: 8 }, { wch: 10 }, { wch: 12 }, { wch: 50 }];
+    ws["!cols"] = [...(withId ? [{ wch: 38 }] : []), { wch: 32 }, { wch: 20 }, { wch: 8 }, { wch: 10 }, { wch: 12 }, { wch: 9 }, { wch: 9 }, { wch: 50 }];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Brand Roster");
     const today = new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD, local time
@@ -268,6 +276,7 @@ export default function BrandRosterPage() {
         if (!a.end_date || !b.end_date) return (a.end_date ? 0 : 1) - (b.end_date ? 0 : 1);
         va = a.end_date; vb = b.end_date;
       }
+      else if (sortCol === "unfi" || sortCol === "kehe") { va = yesNo(a, sortCol); vb = yesNo(b, sortCol); }
       else if (sortCol === "status") {
         va = isInactiveBrand(a) ? "Inactive" : "Active";
         vb = isInactiveBrand(b) ? "Inactive" : "Active";
@@ -277,7 +286,8 @@ export default function BrandRosterPage() {
     });
 
     return rows;
-  }, [brands, filterTab, search, sortCol, sortDir]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [brands, filterTab, search, sortCol, sortDir, dist]);
 
   if (!authChecked) return <div className="p-6 text-sm text-muted-foreground">Checking access…</div>;
   if (!authorized) return null;
@@ -390,6 +400,12 @@ export default function BrandRosterPage() {
                 <th className={`${thCls} w-40`} onClick={() => toggleSort("end")} title="The brand turns Inactive the day after this date">
                   End Date <SortIcon col="end" sortCol={sortCol} sortDir={sortDir} />
                 </th>
+                <th className={`${thCls} w-24 whitespace-nowrap`} onClick={() => toggleSort("unfi")} title="Yes when any active product is listed in a UNFI DC">
+                  In UNFI <SortIcon col="unfi" sortCol={sortCol} sortDir={sortDir} />
+                </th>
+                <th className={`${thCls} w-24 whitespace-nowrap`} onClick={() => toggleSort("kehe")} title="Yes when any active product is listed in a KeHE DC">
+                  In KeHE <SortIcon col="kehe" sortCol={sortCol} sortDir={sortDir} />
+                </th>
                 <th className="px-4 py-2.5 text-left font-medium text-xs uppercase tracking-wide text-muted-foreground">Note</th>
                 {isAdmin && <th className="px-3 py-2.5 text-left font-medium text-xs uppercase tracking-wide text-muted-foreground w-44">Access</th>}
                 <th className="px-3 py-2.5 w-28"></th>
@@ -471,6 +487,17 @@ export default function BrandRosterPage() {
                           )}
                         </div>
                       </td>
+                      {(["unfi", "kehe"] as const).map((d) => (
+                        <td key={d} className="px-4 py-1.5">
+                          {dist === null ? (
+                            <span className="text-xs text-muted-foreground">…</span>
+                          ) : dist[brand.id]?.[d] ? (
+                            <span className="text-xs font-semibold px-2 py-0.5 rounded" style={{ background: "#e3f8f0", color: "#123b52" }}>Yes</span>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">No</span>
+                          )}
+                        </td>
+                      ))}
                       <td className="px-3 py-1.5">
                         <input type="text" className={inputCls}
                           value={draft.status_note}
@@ -531,7 +558,7 @@ export default function BrandRosterPage() {
                     </tr>
                     {rowErr && (
                       <tr key={`${brand.id}-err`} style={isInactive ? { background: "#fff1f2" } : undefined}>
-                        <td colSpan={isAdmin ? 8 : 7} className="px-4 pb-2 text-xs text-red-600">{rowErr}</td>
+                        <td colSpan={isAdmin ? 10 : 9} className="px-4 pb-2 text-xs text-red-600">{rowErr}</td>
                       </tr>
                     )}
                   </>
@@ -539,7 +566,7 @@ export default function BrandRosterPage() {
               })}
               {visible.length === 0 && (
                 <tr>
-                  <td colSpan={isAdmin ? 8 : 7} className="px-4 py-8 text-center text-sm text-muted-foreground">
+                  <td colSpan={isAdmin ? 10 : 9} className="px-4 py-8 text-center text-sm text-muted-foreground">
                     No brands match.
                   </td>
                 </tr>
