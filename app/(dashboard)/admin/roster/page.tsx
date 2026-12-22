@@ -244,7 +244,7 @@ export default function BrandRosterPage() {
       .filter((b) => scope === "all" || !isInactiveBrand(b))
       .sort((a, b) => a.name.localeCompare(b.name));
     const data = [
-      [...(withId ? ["Brand ID"] : []), "Brand", "Cultivate Lead", "Tier", "Status", "End Date", "In UNFI", "In KeHE", "Note"],
+      [...(withId ? ["Brand ID"] : []), "Brand", "Cultivate Lead", "Tier", "Status", "End Date", "w/ UNFI Insights", "In KeHE", "Note"],
       ...rows.map((b) => [
         ...(withId ? [b.id] : []),
         b.name,
@@ -417,7 +417,7 @@ export default function BrandRosterPage() {
                   End Date <SortIcon col="end" sortCol={sortCol} sortDir={sortDir} />
                 </th>
                 <th className={`${thCls} w-24 whitespace-nowrap`} onClick={() => toggleSort("unfi")} title="Automatic: Yes when any active product is listed in a UNFI DC. You can change it by hand.">
-                  In UNFI <SortIcon col="unfi" sortCol={sortCol} sortDir={sortDir} />
+                  w/ UNFI Insights <SortIcon col="unfi" sortCol={sortCol} sortDir={sortDir} />
                 </th>
                 <th className={`${thCls} w-24 whitespace-nowrap`} onClick={() => toggleSort("kehe")} title="Yes when any active product is listed in a KeHE DC">
                   In KeHE <SortIcon col="kehe" sortCol={sortCol} sortDir={sortDir} />
