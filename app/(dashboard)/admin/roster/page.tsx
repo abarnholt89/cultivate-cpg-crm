@@ -18,6 +18,7 @@ type BrandRow = {
   status_note: string | null;
   end_date: string | null; // YYYY-MM-DD; the brand turns Inactive the day after (daily pg_cron job)
   archived: boolean;
+  in_unfi: boolean | null; // hand-set In UNFI; null = automatic from DC listings
 };
 
 type Draft = {
@@ -50,8 +51,8 @@ const inputCls =
   "w-full border-0 bg-transparent text-sm focus:outline-none focus:ring-1 focus:ring-blue-300 rounded px-1 py-0.5";
 
 function SortIcon({ col, sortCol, sortDir }: { col: SortCol; sortCol: SortCol; sortDir: SortDir }) {
-  if (col !== sortCol) return <span className="ml-1 opacity-25">↕</span>;
-  return <span className="ml-1">{sortDir === "asc" ? "↑" : "↓"}</span>;
+  if (col !== sortCol) return <span className="ml-1 opacity-30" aria-hidden="true">↕</span>;
+  return <span className="ml-1" aria-hidden="true">{sortDir === "asc" ? "▲" : "▼"}</span>;
 }
 
 export default function BrandRosterPage() {
@@ -101,7 +102,7 @@ export default function BrandRosterPage() {
   async function loadBrands() {
     const { data, error: err } = await supabase
       .from("brands")
-      .select("id,name,cultivate_lead,tier,brand_status,status_note,end_date,archived")
+      .select("id,name,cultivate_lead,tier,brand_status,status_note,end_date,archived,in_unfi")
       .order("name");
     if (err) { setRowErrors({ _global: err.message }); return; }
     const rows = (data ?? []) as BrandRow[];
@@ -216,7 +217,20 @@ export default function BrandRosterPage() {
   // Trigger-paused brands (archived=true, status may differ) count as inactive.
   const isInactiveBrand = (b: BrandRow) => b.brand_status === "Inactive" || b.archived;
 
-  const yesNo = (b: BrandRow, d: keyof BrandDistributors) => (dist?.[b.id]?.[d] ? "Yes" : "No");
+  const autoHas = (b: BrandRow, d: keyof BrandDistributors) => !!dist?.[b.id]?.[d];
+  const has = (b: BrandRow, d: keyof BrandDistributors) => (d === "unfi" && b.in_unfi !== null ? b.in_unfi : autoHas(b, d));
+  const yesNo = (b: BrandRow, d: keyof BrandDistributors) => (has(b, d) ? "Yes" : "No");
+
+  // In UNFI by hand: true/false, or null to go back to automatic.
+  async function setInUnfi(brandId: string, value: boolean | null) {
+    const prev = brands.find((b) => b.id === brandId)?.in_unfi ?? null;
+    setBrands((rows) => rows.map((b) => (b.id === brandId ? { ...b, in_unfi: value } : b)));
+    const { error: err } = await supabase.from("brands").update({ in_unfi: value }).eq("id", brandId);
+    if (err) {
+      setBrands((rows) => rows.map((b) => (b.id === brandId ? { ...b, in_unfi: prev } : b)));
+      setRowErrors((m) => ({ ...m, [brandId]: err.message }));
+    }
+  }
 
   const activeCount = brands.filter((b) => !isInactiveBrand(b)).length;
   const inactiveCount = brands.filter((b) => isInactiveBrand(b)).length;
@@ -230,7 +244,7 @@ export default function BrandRosterPage() {
       .filter((b) => scope === "all" || !isInactiveBrand(b))
       .sort((a, b) => a.name.localeCompare(b.name));
     const data = [
-      [...(withId ? ["Brand ID"] : []), "Brand", "Cultivate Lead", "Tier", "Status", "End Date", "In UNFI", "In KeHE", "Note"],
+      [...(withId ? ["Brand ID"] : []), "Brand", "Cultivate Lead", "Tier", "Status", "End Date", "w/ UNFI Insights", "In KeHE", "Note"],
       ...rows.map((b) => [
         ...(withId ? [b.id] : []),
         b.name,
@@ -292,12 +306,13 @@ export default function BrandRosterPage() {
   if (!authChecked) return <div className="p-6 text-sm text-muted-foreground">Checking access…</div>;
   if (!authorized) return null;
 
-  const thCls = "px-4 py-2.5 text-left font-medium text-xs uppercase tracking-wide text-muted-foreground cursor-pointer select-none hover:text-foreground transition-colors";
+  const thCls = "px-3 py-2.5 text-left text-xs font-semibold uppercase tracking-wide whitespace-nowrap cursor-pointer select-none hover:text-[#78f5cd] transition-colors";
+  const thPlain = "px-3 py-2.5 text-left text-xs font-semibold uppercase tracking-wide whitespace-nowrap";
 
   return (
     <div className="p-6 space-y-5 max-w-6xl mx-auto">
       <div>
-        <h1 className="text-2xl font-bold">Brand Roster</h1>
+        <h1 className="text-2xl font-bold" style={{ color: "#123b52" }}>Brand Roster</h1>
         <p className="text-sm text-muted-foreground mt-1">
           Cultivate internal — never shown to clients.{" "}
           <span className="font-medium">{activeCount} active</span>
@@ -312,7 +327,7 @@ export default function BrandRosterPage() {
       {/* Controls */}
       <div className="flex flex-wrap items-center gap-3">
         {/* Filter tabs */}
-        <div className="flex rounded-lg border overflow-hidden text-sm">
+        <div className="flex rounded-lg overflow-hidden text-sm" style={{ border: "1px solid #123b52" }}>
           {(["all", "active", "inactive"] as FilterTab[]).map((tab) => {
             const count = tab === "all" ? brands.length : tab === "active" ? activeCount : inactiveCount;
             return (
@@ -322,7 +337,7 @@ export default function BrandRosterPage() {
                 className="px-3 py-1.5 transition-colors capitalize"
                 style={
                   filterTab === tab
-                    ? { background: "var(--foreground)", color: "var(--background)" }
+                    ? { background: "#123b52", color: "#fff" }
                     : { color: "var(--muted-foreground)" }
                 }
               >
@@ -349,7 +364,8 @@ export default function BrandRosterPage() {
             type="button"
             onClick={() => setExportOpen((o) => !o)}
             disabled={brands.length === 0}
-            className="border rounded-lg px-3 py-1.5 text-sm hover:bg-muted disabled:opacity-50"
+            className="rounded-lg px-3 py-1.5 text-sm font-medium text-white transition hover:opacity-90 disabled:opacity-50"
+            style={{ background: "#123b52" }}
           >
             Export
           </button>
@@ -380,11 +396,11 @@ export default function BrandRosterPage() {
       </div>
 
       {/* Table */}
-      <div className="border rounded-xl overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b" style={{ background: "var(--muted)" }}>
+      <div className="rounded-xl overflow-hidden" style={{ border: "2px solid #123b52" }}>
+        <div className="overflow-auto" style={{ maxHeight: "75vh" }}>
+          <table className="w-full text-sm [&_td+td]:border-l [&_td+td]:border-[#e2e8f0] [&_th+th]:border-l [&_th+th]:border-white/15">
+            <thead className="sticky top-0 z-10">
+              <tr style={{ background: "#123b52", color: "#fff" }}>
                 <th className={thCls} onClick={() => toggleSort("name")}>
                   Brand <SortIcon col="name" sortCol={sortCol} sortDir={sortDir} />
                 </th>
@@ -400,19 +416,19 @@ export default function BrandRosterPage() {
                 <th className={`${thCls} w-40`} onClick={() => toggleSort("end")} title="The brand turns Inactive the day after this date">
                   End Date <SortIcon col="end" sortCol={sortCol} sortDir={sortDir} />
                 </th>
-                <th className={`${thCls} w-24 whitespace-nowrap`} onClick={() => toggleSort("unfi")} title="Yes when any active product is listed in a UNFI DC">
-                  In UNFI <SortIcon col="unfi" sortCol={sortCol} sortDir={sortDir} />
+                <th className={`${thCls} w-24 whitespace-nowrap`} onClick={() => toggleSort("unfi")} title="Automatic: Yes when any active product is listed in a UNFI DC. You can change it by hand.">
+                  w/ UNFI Insights <SortIcon col="unfi" sortCol={sortCol} sortDir={sortDir} />
                 </th>
                 <th className={`${thCls} w-24 whitespace-nowrap`} onClick={() => toggleSort("kehe")} title="Yes when any active product is listed in a KeHE DC">
                   In KeHE <SortIcon col="kehe" sortCol={sortCol} sortDir={sortDir} />
                 </th>
-                <th className="px-4 py-2.5 text-left font-medium text-xs uppercase tracking-wide text-muted-foreground">Note</th>
-                {isAdmin && <th className="px-3 py-2.5 text-left font-medium text-xs uppercase tracking-wide text-muted-foreground w-44">Access</th>}
-                <th className="px-3 py-2.5 w-28"></th>
+                <th className={thPlain}>Note</th>
+                {isAdmin && <th className={`${thPlain} w-44`}>Access</th>}
+                <th className={`${thPlain} w-28`}></th>
               </tr>
             </thead>
             <tbody>
-              {visible.map((brand) => {
+              {visible.map((brand, i) => {
                 const draft = drafts[brand.id];
                 if (!draft) return null;
                 const isInactive = isInactiveBrand(brand);
@@ -424,15 +440,15 @@ export default function BrandRosterPage() {
                   <>
                     <tr
                       key={brand.id}
-                      className="border-b transition-colors"
+                      className={`transition-colors ${isInactive ? "" : `hover:bg-[#e6f7f3] ${i % 2 ? "bg-[#f8fafc]" : "bg-white"}`}`}
                       style={
                         isInactive
-                          ? { background: "#fff1f2", borderLeft: "3px solid #f87171" }
-                          : { borderLeft: "3px solid transparent" }
+                          ? { background: "#fff1f2", borderLeft: "3px solid #f87171", borderBottom: "1px solid #e2e8f0" }
+                          : { borderLeft: "3px solid transparent", borderBottom: "1px solid #e2e8f0" }
                       }
                     >
-                      <td className="px-4 py-2">
-                        <span className={`font-medium ${isInactive ? "text-red-700" : ""}`}>
+                      <td className="px-3 py-2">
+                        <span className={`font-semibold ${isInactive ? "text-red-700" : "text-[#123b52]"}`}>
                           {brand.name}
                         </span>
                         {isInactive && (
@@ -487,7 +503,31 @@ export default function BrandRosterPage() {
                           )}
                         </div>
                       </td>
-                      {(["unfi", "kehe"] as const).map((d) => (
+                      <td className="px-3 py-1.5">
+                        <div className="flex items-center gap-1">
+                          <select
+                            className={`${inputCls} cursor-pointer w-auto`}
+                            value={has(brand, "unfi") ? "yes" : "no"}
+                            onChange={(e) => {
+                              const v = e.target.value === "yes";
+                              setInUnfi(brand.id, v === autoHas(brand, "unfi") && dist !== null ? null : v);
+                            }}
+                            title={brand.in_unfi === null ? "Automatic from UNFI DC listings. Pick to set it by hand." : "Set by hand"}
+                            style={has(brand, "unfi") ? { color: "#123b52", fontWeight: 600 } : { color: "var(--muted-foreground)" }}
+                          >
+                            <option value="yes">Yes</option>
+                            <option value="no">No</option>
+                          </select>
+                          {brand.in_unfi !== null && (
+                            <button type="button" title="Set by hand. Click to go back to automatic (from UNFI DC listings)" aria-label="Back to automatic"
+                              className="text-xs text-muted-foreground hover:text-foreground"
+                              onClick={() => setInUnfi(brand.id, null)}>
+                              ↺
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                      {(["kehe"] as const).map((d) => (
                         <td key={d} className="px-4 py-1.5">
                           {dist === null ? (
                             <span className="text-xs text-muted-foreground">…</span>
