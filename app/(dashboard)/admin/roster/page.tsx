@@ -51,8 +51,8 @@ const inputCls =
   "w-full border-0 bg-transparent text-sm focus:outline-none focus:ring-1 focus:ring-blue-300 rounded px-1 py-0.5";
 
 function SortIcon({ col, sortCol, sortDir }: { col: SortCol; sortCol: SortCol; sortDir: SortDir }) {
-  if (col !== sortCol) return <span className="ml-1 opacity-25">↕</span>;
-  return <span className="ml-1">{sortDir === "asc" ? "↑" : "↓"}</span>;
+  if (col !== sortCol) return <span className="ml-1 opacity-30" aria-hidden="true">↕</span>;
+  return <span className="ml-1" aria-hidden="true">{sortDir === "asc" ? "▲" : "▼"}</span>;
 }
 
 export default function BrandRosterPage() {
@@ -306,12 +306,13 @@ export default function BrandRosterPage() {
   if (!authChecked) return <div className="p-6 text-sm text-muted-foreground">Checking access…</div>;
   if (!authorized) return null;
 
-  const thCls = "px-4 py-2.5 text-left font-medium text-xs uppercase tracking-wide text-muted-foreground cursor-pointer select-none hover:text-foreground transition-colors";
+  const thCls = "px-3 py-2.5 text-left text-xs font-semibold uppercase tracking-wide whitespace-nowrap cursor-pointer select-none hover:text-[#78f5cd] transition-colors";
+  const thPlain = "px-3 py-2.5 text-left text-xs font-semibold uppercase tracking-wide whitespace-nowrap";
 
   return (
     <div className="p-6 space-y-5 max-w-6xl mx-auto">
       <div>
-        <h1 className="text-2xl font-bold">Brand Roster</h1>
+        <h1 className="text-2xl font-bold" style={{ color: "#123b52" }}>Brand Roster</h1>
         <p className="text-sm text-muted-foreground mt-1">
           Cultivate internal — never shown to clients.{" "}
           <span className="font-medium">{activeCount} active</span>
@@ -326,7 +327,7 @@ export default function BrandRosterPage() {
       {/* Controls */}
       <div className="flex flex-wrap items-center gap-3">
         {/* Filter tabs */}
-        <div className="flex rounded-lg border overflow-hidden text-sm">
+        <div className="flex rounded-lg overflow-hidden text-sm" style={{ border: "1px solid #123b52" }}>
           {(["all", "active", "inactive"] as FilterTab[]).map((tab) => {
             const count = tab === "all" ? brands.length : tab === "active" ? activeCount : inactiveCount;
             return (
@@ -336,7 +337,7 @@ export default function BrandRosterPage() {
                 className="px-3 py-1.5 transition-colors capitalize"
                 style={
                   filterTab === tab
-                    ? { background: "var(--foreground)", color: "var(--background)" }
+                    ? { background: "#123b52", color: "#fff" }
                     : { color: "var(--muted-foreground)" }
                 }
               >
@@ -363,7 +364,8 @@ export default function BrandRosterPage() {
             type="button"
             onClick={() => setExportOpen((o) => !o)}
             disabled={brands.length === 0}
-            className="border rounded-lg px-3 py-1.5 text-sm hover:bg-muted disabled:opacity-50"
+            className="rounded-lg px-3 py-1.5 text-sm font-medium text-white transition hover:opacity-90 disabled:opacity-50"
+            style={{ background: "#123b52" }}
           >
             Export
           </button>
@@ -394,11 +396,11 @@ export default function BrandRosterPage() {
       </div>
 
       {/* Table */}
-      <div className="border rounded-xl overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b" style={{ background: "var(--muted)" }}>
+      <div className="rounded-xl overflow-hidden" style={{ border: "2px solid #123b52" }}>
+        <div className="overflow-auto" style={{ maxHeight: "75vh" }}>
+          <table className="w-full text-sm [&_td+td]:border-l [&_td+td]:border-[#e2e8f0] [&_th+th]:border-l [&_th+th]:border-white/15">
+            <thead className="sticky top-0 z-10">
+              <tr style={{ background: "#123b52", color: "#fff" }}>
                 <th className={thCls} onClick={() => toggleSort("name")}>
                   Brand <SortIcon col="name" sortCol={sortCol} sortDir={sortDir} />
                 </th>
@@ -420,13 +422,13 @@ export default function BrandRosterPage() {
                 <th className={`${thCls} w-24 whitespace-nowrap`} onClick={() => toggleSort("kehe")} title="Yes when any active product is listed in a KeHE DC">
                   In KeHE <SortIcon col="kehe" sortCol={sortCol} sortDir={sortDir} />
                 </th>
-                <th className="px-4 py-2.5 text-left font-medium text-xs uppercase tracking-wide text-muted-foreground">Note</th>
-                {isAdmin && <th className="px-3 py-2.5 text-left font-medium text-xs uppercase tracking-wide text-muted-foreground w-44">Access</th>}
-                <th className="px-3 py-2.5 w-28"></th>
+                <th className={thPlain}>Note</th>
+                {isAdmin && <th className={`${thPlain} w-44`}>Access</th>}
+                <th className={`${thPlain} w-28`}></th>
               </tr>
             </thead>
             <tbody>
-              {visible.map((brand) => {
+              {visible.map((brand, i) => {
                 const draft = drafts[brand.id];
                 if (!draft) return null;
                 const isInactive = isInactiveBrand(brand);
@@ -438,15 +440,15 @@ export default function BrandRosterPage() {
                   <>
                     <tr
                       key={brand.id}
-                      className="border-b transition-colors"
+                      className={`transition-colors ${isInactive ? "" : `hover:bg-[#e6f7f3] ${i % 2 ? "bg-[#f8fafc]" : "bg-white"}`}`}
                       style={
                         isInactive
-                          ? { background: "#fff1f2", borderLeft: "3px solid #f87171" }
-                          : { borderLeft: "3px solid transparent" }
+                          ? { background: "#fff1f2", borderLeft: "3px solid #f87171", borderBottom: "1px solid #e2e8f0" }
+                          : { borderLeft: "3px solid transparent", borderBottom: "1px solid #e2e8f0" }
                       }
                     >
-                      <td className="px-4 py-2">
-                        <span className={`font-medium ${isInactive ? "text-red-700" : ""}`}>
+                      <td className="px-3 py-2">
+                        <span className={`font-semibold ${isInactive ? "text-red-700" : "text-[#123b52]"}`}>
                           {brand.name}
                         </span>
                         {isInactive && (
