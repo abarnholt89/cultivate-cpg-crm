@@ -506,7 +506,7 @@ export default function BrandRosterPage() {
                       <td className="px-3 py-1.5">
                         <div className="flex items-center gap-1">
                           <select
-                            className={`${inputCls} cursor-pointer w-auto`}
+                            className={`${inputCls} cursor-pointer w-auto appearance-none pr-4 bg-no-repeat bg-[length:8px] bg-[right_2px_center] bg-[url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6'%3E%3Cpath d='M0 0l5 6 5-6z' fill='%2394a3b8'/%3E%3C/svg%3E")]`}
                             value={has(brand, "unfi") ? "yes" : "no"}
                             onChange={(e) => {
                               const v = e.target.value === "yes";
@@ -528,13 +528,13 @@ export default function BrandRosterPage() {
                         </div>
                       </td>
                       {(["kehe"] as const).map((d) => (
-                        <td key={d} className="px-4 py-1.5">
+                        <td key={d} className="px-3 py-1.5">
                           {dist === null ? (
-                            <span className="text-xs text-muted-foreground">…</span>
+                            <span className="px-1 text-sm text-muted-foreground">…</span>
                           ) : dist[brand.id]?.[d] ? (
-                            <span className="text-xs font-semibold px-2 py-0.5 rounded" style={{ background: "#e3f8f0", color: "#123b52" }}>Yes</span>
+                            <span className="px-1 text-sm font-semibold" style={{ color: "#123b52" }}>Yes</span>
                           ) : (
-                            <span className="text-xs text-muted-foreground">No</span>
+                            <span className="px-1 text-sm text-muted-foreground">No</span>
                           )}
                         </td>
                       ))}
