@@ -18,6 +18,7 @@ type BrandRow = {
   status_note: string | null;
   end_date: string | null; // YYYY-MM-DD; the brand turns Inactive the day after (daily pg_cron job)
   archived: boolean;
+  in_unfi: boolean | null; // hand-set In UNFI; null = automatic from DC listings
 };
 
 type Draft = {
@@ -101,7 +102,7 @@ export default function BrandRosterPage() {
   async function loadBrands() {
     const { data, error: err } = await supabase
       .from("brands")
-      .select("id,name,cultivate_lead,tier,brand_status,status_note,end_date,archived")
+      .select("id,name,cultivate_lead,tier,brand_status,status_note,end_date,archived,in_unfi")
       .order("name");
     if (err) { setRowErrors({ _global: err.message }); return; }
     const rows = (data ?? []) as BrandRow[];
@@ -216,7 +217,20 @@ export default function BrandRosterPage() {
   // Trigger-paused brands (archived=true, status may differ) count as inactive.
   const isInactiveBrand = (b: BrandRow) => b.brand_status === "Inactive" || b.archived;
 
-  const yesNo = (b: BrandRow, d: keyof BrandDistributors) => (dist?.[b.id]?.[d] ? "Yes" : "No");
+  const autoHas = (b: BrandRow, d: keyof BrandDistributors) => !!dist?.[b.id]?.[d];
+  const has = (b: BrandRow, d: keyof BrandDistributors) => (d === "unfi" && b.in_unfi !== null ? b.in_unfi : autoHas(b, d));
+  const yesNo = (b: BrandRow, d: keyof BrandDistributors) => (has(b, d) ? "Yes" : "No");
+
+  // In UNFI by hand: true/false, or null to go back to automatic.
+  async function setInUnfi(brandId: string, value: boolean | null) {
+    const prev = brands.find((b) => b.id === brandId)?.in_unfi ?? null;
+    setBrands((rows) => rows.map((b) => (b.id === brandId ? { ...b, in_unfi: value } : b)));
+    const { error: err } = await supabase.from("brands").update({ in_unfi: value }).eq("id", brandId);
+    if (err) {
+      setBrands((rows) => rows.map((b) => (b.id === brandId ? { ...b, in_unfi: prev } : b)));
+      setRowErrors((m) => ({ ...m, [brandId]: err.message }));
+    }
+  }
 
   const activeCount = brands.filter((b) => !isInactiveBrand(b)).length;
   const inactiveCount = brands.filter((b) => isInactiveBrand(b)).length;
@@ -400,7 +414,7 @@ export default function BrandRosterPage() {
                 <th className={`${thCls} w-40`} onClick={() => toggleSort("end")} title="The brand turns Inactive the day after this date">
                   End Date <SortIcon col="end" sortCol={sortCol} sortDir={sortDir} />
                 </th>
-                <th className={`${thCls} w-24 whitespace-nowrap`} onClick={() => toggleSort("unfi")} title="Yes when any active product is listed in a UNFI DC">
+                <th className={`${thCls} w-24 whitespace-nowrap`} onClick={() => toggleSort("unfi")} title="Automatic: Yes when any active product is listed in a UNFI DC. You can change it by hand.">
                   In UNFI <SortIcon col="unfi" sortCol={sortCol} sortDir={sortDir} />
                 </th>
                 <th className={`${thCls} w-24 whitespace-nowrap`} onClick={() => toggleSort("kehe")} title="Yes when any active product is listed in a KeHE DC">
@@ -487,7 +501,31 @@ export default function BrandRosterPage() {
                           )}
                         </div>
                       </td>
-                      {(["unfi", "kehe"] as const).map((d) => (
+                      <td className="px-3 py-1.5">
+                        <div className="flex items-center gap-1">
+                          <select
+                            className={`${inputCls} cursor-pointer w-auto`}
+                            value={has(brand, "unfi") ? "yes" : "no"}
+                            onChange={(e) => {
+                              const v = e.target.value === "yes";
+                              setInUnfi(brand.id, v === autoHas(brand, "unfi") && dist !== null ? null : v);
+                            }}
+                            title={brand.in_unfi === null ? "Automatic from UNFI DC listings. Pick to set it by hand." : "Set by hand"}
+                            style={has(brand, "unfi") ? { color: "#123b52", fontWeight: 600 } : { color: "var(--muted-foreground)" }}
+                          >
+                            <option value="yes">Yes</option>
+                            <option value="no">No</option>
+                          </select>
+                          {brand.in_unfi !== null && (
+                            <button type="button" title="Set by hand. Click to go back to automatic (from UNFI DC listings)" aria-label="Back to automatic"
+                              className="text-xs text-muted-foreground hover:text-foreground"
+                              onClick={() => setInUnfi(brand.id, null)}>
+                              ↺
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                      {(["kehe"] as const).map((d) => (
                         <td key={d} className="px-4 py-1.5">
                           {dist === null ? (
                             <span className="text-xs text-muted-foreground">…</span>
