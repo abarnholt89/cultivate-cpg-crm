@@ -699,7 +699,7 @@ export default function BulkAddSheet({
 
   return (
     <Dialog open={open} onOpenChange={(o) => { if (!saving) onOpenChange(o); }}>
-      <DialogContent className="sm:max-w-[min(96vw,1800px)] max-h-[90vh] flex flex-col gap-3">
+      <DialogContent className="sm:max-w-[min(96vw,1800px)] h-[88vh] max-h-[88vh] flex flex-col gap-3">
         <DialogHeader>
           <DialogTitle>Bulk Add Promotions</DialogTitle>
           <DialogDescription>
