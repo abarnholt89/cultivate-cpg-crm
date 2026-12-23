@@ -16,7 +16,7 @@ import { Combobox } from "@/components/ui/combobox";
 // Admin | Client toggle, categories, Brand Summary), then the file tabs, then the open
 // tab's content (children). Loads its own brand info and summary counts.
 
-export type BrandTab = "activity" | "retailers" | "products" | "category-review" | "promotions";
+export type BrandTab = "activity" | "retailers" | "products" | "category-review" | "promotions" | "contacts";
 
 // The dark brand card on its own (name, Drive folder, toggle, categories, reach line,
 // Brand Summary). Used by the brand header and by the All Brands page in Client view.
@@ -231,6 +231,8 @@ export default function BrandHeader({
     { key: "products", label: "Products", href: `/brands/${brandId}/products` },
     { key: "category-review", label: "Category Review", href: `/brands/${brandId}/category-review` },
     { key: "promotions", label: "Promotions", href: `/brands/${brandId}/promotions` },
+    // Team only: brand contacts are hidden from clients (RLS too).
+    ...(role === "admin" || role === "rep" ? [{ key: "contacts" as BrandTab, label: "Contacts", href: `/brands/${brandId}/contacts` }] : []),
   ];
 
   return (
