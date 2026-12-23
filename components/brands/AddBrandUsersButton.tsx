@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { createPortal } from "react-dom";
 import { supabase } from "@/lib/supabaseClient";
 
 // Admin-only "add user" icon beside the brand name. Opens the same Add User/s sheet as the
@@ -104,9 +105,13 @@ export default function AddBrandUsersButton({ brandId, brandName, mode = "add" }
         </button>
       )}
 
-      {open && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={close}>
-          <div className="w-full max-w-4xl space-y-3 rounded-xl border bg-background p-5 text-foreground shadow-xl" onClick={(e) => e.stopPropagation()}>
+      {/* Drawn on document.body: inside the brand card (which brightens on hover on All Brands)
+          the overlay was pinned to the card instead of the screen and jumped around. */}
+      {open && createPortal(
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          // Close only on a press that starts on the backdrop, so dragging out of a field doesn't close it.
+          onMouseDown={(e) => { if (e.target === e.currentTarget) close(); }}>
+          <div className="w-full max-w-4xl max-h-[90vh] overflow-y-auto space-y-3 rounded-xl border bg-background p-5 text-foreground shadow-xl">
             <div className="flex items-center justify-between">
               <h2 className="text-lg font-semibold">{isRequest ? "Request Access" : "Add User/s"}{brandName ? ` ${isRequest ? "for" : "to"} ${brandName}` : ""}</h2>
               <button type="button" onClick={close} aria-label="Close" className="text-muted-foreground hover:text-foreground">✕</button>
@@ -211,7 +216,8 @@ export default function AddBrandUsersButton({ brandId, brandName, mode = "add" }
               )}
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </>
   );
