@@ -5,8 +5,8 @@ import { supabase } from "@/lib/supabaseClient";
 import { Combobox, type ComboboxOption } from "@/components/ui/combobox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
-// "Add Promotion" pop-up: one sheet-style row where Retailers, SKUs and Months are
-// tick lists. Saving adds one promotion for every ticked retailer × SKU × month.
+// "Add Promotion" pop-up: one sheet-style row where Retailers and SKUs are
+// tick lists. Saving adds one promotion for every ticked retailer × SKU in the chosen month.
 
 type RetailerRow = { id: string; name: string; banner: string | null; distributor: string | null };
 type Sku = { key: string; upc: string; description: string };
@@ -279,7 +279,7 @@ export default function AddPromotionSheet({
   const [brandId, setBrandId] = useState("");
   const [retailerIds, setRetailerIds] = useState<Set<string>>(new Set());
   const [skuKeys, setSkuKeys] = useState<Set<string>>(new Set());
-  // Promo months ("1"–"12"); tick any number, or All.
+  // Promo month ("1"–"12"), chosen from a dropdown (kept as a set of one).
   const [months, setMonths] = useState<Set<string>>(new Set());
   const monthList = useMemo(() => [...months].map((m) => parseInt(m, 10)).sort((a, b) => a - b), [months]);
   // Custom start/end dates only make sense for a single month; with several, each is the whole month.
@@ -556,8 +556,8 @@ export default function AddPromotionSheet({
         <DialogHeader>
           <DialogTitle>{initial ? "Copy Promotion" : "Add Promotion"}</DialogTitle>
           <DialogDescription>
-            Tick as many retailers, SKUs and months as you need (All ticks every month). One promotion is added for every retailer × SKU × month.
-            Leave dates blank to use the first to last day of the month; with several months, each runs its whole month.
+            Tick as many retailers and SKUs as you need, then choose the month. One promotion is added for every retailer × SKU.
+            Leave dates blank to use the first to last day of the month.
           </DialogDescription>
         </DialogHeader>
 
@@ -606,9 +606,8 @@ export default function AddPromotionSheet({
                   <Combobox inline options={yearOptions} value={fields.promo_year} placeholder="Year" emptyText="No matches."
                     onSelect={(v) => setField("promo_year", v)} inputClassName={combo} inputStyle={arrow} />)}
                 {cell("month",
-                  <MultiSelectCell options={MONTHS} selected={months} noun="months" searchable={false}
-                    placeholder="Months…"
-                    onChange={(v) => { setConfirming(false); setMonths(v); }}
+                  <Combobox inline options={MONTHS} value={[...months][0] ?? ""} placeholder="Month…" emptyText="No matches."
+                    onSelect={(v) => { setConfirming(false); setMonths(v ? new Set([v]) : new Set()); }}
                     inputClassName={combo} inputStyle={arrow} />)}
                 {cell("start",
                   <input type="date" className={input} value={singleMonth || months.size === 0 ? fields.start_date : ""}
