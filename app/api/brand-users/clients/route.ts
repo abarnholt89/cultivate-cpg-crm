@@ -41,18 +41,16 @@ export async function GET(req: Request) {
   if (profErr) return NextResponse.json({ error: profErr.message }, { status: 500 });
   const profById = new Map(((profs ?? []) as { id: string; full_name: string | null; role: string | null }[]).map((p) => [p.id, p]));
 
-  const clients: { id: string; name: string }[] = [];
+  const clients: { id: string; name: string; email: string | null }[] = [];
   for (const id of ids) {
     const p = profById.get(id);
     const role = (p?.role ?? "").toLowerCase();
     if (role === "admin" || role === "rep") continue;
-    let name = p?.full_name?.trim() || "";
-    if (!name) {
-      // No name on the profile: fall back to the login email.
-      const { data } = await admin.auth.admin.getUserById(id);
-      name = data?.user?.email ?? "Unnamed client";
-    }
-    clients.push({ id, name });
+    const { data } = await admin.auth.admin.getUserById(id);
+    const email = data?.user?.email ?? null;
+    // No name on the profile: fall back to the login email.
+    const name = p?.full_name?.trim() || email || "Unnamed client";
+    clients.push({ id, name, email });
   }
   clients.sort((a, b) => a.name.localeCompare(b.name));
   return NextResponse.json({ clients });

@@ -19,6 +19,7 @@ function tabFor(pathname: string, brandId: string): BrandTab | null {
   if (pathname === `${base}/products`) return "products";
   if (pathname === `${base}/category-review`) return "category-review";
   if (pathname === `${base}/promotions`) return "promotions";
+  if (pathname === `${base}/contacts`) return "contacts";
   return null; // other brand pages (retailer detail, …) keep their own header
 }
 
