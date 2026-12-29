@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState, Suspense } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState, Suspense } from "react";
 import { supabase } from "@/lib/supabaseClient";
 import BulkAddSheet from "@/components/promotions/BulkAddSheet";
 import AddPromotionSheet, { type AddPromotionInitial } from "@/components/promotions/AddPromotionSheet";
@@ -694,11 +694,26 @@ function PromotionsInner() {
     [promotions, activeBrandIds]
   );
 
+  // Brand filter: match the brand's id as well as its name, so promotions saved under a
+  // slightly different brand name (extra space, case, old name) still show on the brand page.
+  const brandFilterId = useMemo(
+    () => (brandFilter === "all" ? null : allBrands.find((b) => b.name === brandFilter)?.id ?? null),
+    [brandFilter, allBrands]
+  );
+  const matchesBrand = useCallback(
+    (r: PromotionRow) =>
+      brandFilter === "all" ||
+      r.brand_name === brandFilter ||
+      (!!brandFilterId && r.brand_id === brandFilterId) ||
+      (r.brand_name ?? "").trim().toLowerCase() === brandFilter.trim().toLowerCase(),
+    [brandFilter, brandFilterId]
+  );
+
   // ── Filter effect ──────────────────────────────────────────────────────────
 
   useEffect(() => {
     let rows = [...promotionsActive];
-    if (brandFilter !== "all") rows = rows.filter((r) => r.brand_name === brandFilter);
+    if (brandFilter !== "all") rows = rows.filter(matchesBrand);
     if (retailerFilter !== "all") rows = rows.filter((r) => r.retailer_name === retailerFilter);
     if (monthFilter !== "all") rows = rows.filter((r) => String(r.promo_month) === monthFilter);
     // The clickable years in the toolbar (calYear) set the year for both views.
@@ -709,7 +724,7 @@ function PromotionsInner() {
     if (scopeFilter === "distributor") rows = rows.filter(isDistributorRow);
     else if (scopeFilter === "retailer") rows = rows.filter((r) => !isDistributorRow(r));
     setFiltered(rows);
-  }, [promotionsActive, brandFilter, retailerFilter, monthFilter, statusFilter, repFilter, scopeFilter, calYear, distributorFilter]);
+  }, [promotionsActive, brandFilter, matchesBrand, retailerFilter, monthFilter, statusFilter, repFilter, scopeFilter, calYear, distributorFilter]);
 
   // ── Filter options ─────────────────────────────────────────────────────────
 
@@ -745,7 +760,7 @@ function PromotionsInner() {
         !isDistributorRow(r) &&
         passesMonthScope(r, monthFilter, scopeFilter) &&
         (!hideEdlp || !isEdlpEdlc(r)) &&
-        (brandFilter === "all" || r.brand_name === brandFilter) &&
+        matchesBrand(r) &&
         (retailerFilter === "all" || r.retailer_name === retailerFilter) &&
         (statusFilter === "all" || r.promo_status === statusFilter) &&
         (repFilter === "all" || (r.cultivate_rep || "") === repFilter) &&
@@ -814,7 +829,7 @@ function PromotionsInner() {
               .map(([sku, { upc, months }]) => ({ sku, upc, months })),
           })),
       }));
-  }, [promotionsActive, calYear, hideEdlp, brandFilter, retailerFilter, statusFilter, repFilter, distributorFilter, monthFilter, scopeFilter]);
+  }, [promotionsActive, calYear, hideEdlp, brandFilter, matchesBrand, retailerFilter, statusFilter, repFilter, distributorFilter, monthFilter, scopeFilter]);
 
   const oiMatrixData = useMemo(() => {
     if (!showOis && role !== "client") return [];
@@ -825,7 +840,7 @@ function PromotionsInner() {
         passesMonthScope(r, monthFilter, scopeFilter) &&
         (retailerFilter === "all" || r.retailer_name === retailerFilter) &&
         (!hideEdlp || !isEdlpEdlc(r)) &&
-        (brandFilter === "all" || r.brand_name === brandFilter) &&
+        matchesBrand(r) &&
         (statusFilter === "all" || r.promo_status === statusFilter) &&
         (repFilter === "all" || (r.cultivate_rep || "") === repFilter) &&
         (!distributorFilter.length || distributorFilter.includes(rowDistributor(r)))
@@ -866,7 +881,7 @@ function PromotionsInner() {
               .map(([sku, { upc, months }]) => ({ sku, upc, months })),
           })),
       }));
-  }, [promotionsActive, calYear, showOis, role, hideEdlp, brandFilter, retailerFilter, statusFilter, repFilter, distributorFilter, monthFilter, scopeFilter]);
+  }, [promotionsActive, calYear, showOis, role, hideEdlp, brandFilter, matchesBrand, retailerFilter, statusFilter, repFilter, distributorFilter, monthFilter, scopeFilter]);
 
   // allBrands is already limited to non-archived brands.
   // Typeable dropdown options for the Add Promotion and Bulk Add sheets.
@@ -1571,7 +1586,7 @@ function PromotionsInner() {
       passesMonthScope(r, monthFilter, scopeFilter) &&
       (retailerFilter === "all" || r.retailer_name === retailerFilter) &&
       (!hideEdlp || !isEdlpEdlc(r)) &&
-      (brandFilter === "all" || r.brand_name === brandFilter) &&
+      matchesBrand(r) &&
       (statusFilter === "all" || r.promo_status === statusFilter) &&
       (repFilter === "all" || (r.cultivate_rep || "") === repFilter) &&
       (!distributorFilter.length || distributorFilter.includes(rowDistributor(r)));
@@ -1588,7 +1603,7 @@ function PromotionsInner() {
       ],
       retailerRows: promotionsActive.filter((r) => base(r) && !isDistributorRow(r)),
     };
-  }, [promotionsActive, calYear, hideEdlp, brandFilter, retailerFilter, statusFilter, repFilter, distributorFilter, monthFilter, scopeFilter]);
+  }, [promotionsActive, calYear, hideEdlp, brandFilter, matchesBrand, retailerFilter, statusFilter, repFilter, distributorFilter, monthFilter, scopeFilter]);
   const brandLabel = brandFilter === "all" ? "All Brands" : brandFilter;
 
   // Filters in use, shown as chips under the toolbar and in the export title.
